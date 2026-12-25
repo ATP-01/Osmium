@@ -4,7 +4,8 @@ import SwiftUI
 public struct OsmiumApp: App {
     @State private var container = AppContainer.makeDefault(
         walletRootAccess: SystemWalletRootAccess(),
-        systemAccess: LiveSystemTweakAccessProvider()
+        systemAccess: LiveSystemTweakAccessProvider(),
+        appearanceAuthorization: SystemAppearanceAuthorizationProvider()
     )
     @State private var router = AppRouter()
     @AppStorage("osmium.appearance") private var appearanceRaw: String = AppAppearance.system.rawValue

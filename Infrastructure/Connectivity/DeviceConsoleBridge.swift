@@ -862,6 +862,9 @@ public actor DevicePairingSession {
     public private(set) var vpnState: LoopbackVPNState = .unknown
     public private(set) var lastMessage: String?
 
+    public var backendAvailable: Bool { console.isAvailable }
+    public var hasClassicPairing: Bool { store.hasImportedClassic() }
+
     private let console: DeviceConsole
     private let store: DevicePairingStore
     private let advertiser: PairableHostAdvertising
@@ -894,9 +897,11 @@ public actor DevicePairingSession {
         if let existing, await store.currentPairingPath() != nil {
             self.record = existing
             self.state = .paired(existing)
+            self.lastMessage = nil
         } else if store.hasImportedClassic() {
             self.record = nil
             self.state = .paired(nil)
+            self.lastMessage = nil
         } else if existing != nil {
             self.record = existing
             self.state = .idle
@@ -904,6 +909,7 @@ public actor DevicePairingSession {
         } else {
             self.record = nil
             self.state = .idle
+            self.lastMessage = nil
         }
     }
 
@@ -1012,6 +1018,8 @@ public actor DevicePairingSession {
 
     public func importClassicPairing(from url: URL) throws {
         try store.importClassic(from: url)
+        activePin = nil
+        lastMessage = nil
         state = .paired(record)
     }
 
