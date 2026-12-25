@@ -126,6 +126,7 @@
 "files.locations.probe.readable_writable" = "Readable · Writable";
 "files.locations.probe.unavailable" = "Unavailable";
 "files.locations.probe.partial" = "Partially available";
+"files.locations.probe.unverified" = "Not verified yet";
 "files.locations.probe.root_unavailable" = "This root cannot be granted as a whole; narrower locations remain available through their own features.";
 "files.locations.unavailable.title" = "Privileged access not granted";
 "files.locations.unavailable.message" = "Every privileged directory probe failed, so Osmium currently has no system access. On a certificate install this usually means the bundle ID does not match the certificate's application-identifier. Reinstall with the certificate's bundle ID, then re-probe.";
@@ -1155,6 +1156,7 @@
 "tweaks.activation.restart_only" = "Restart the device. Do not reload the Home Screen separately.";
 "tweaks.activation.restart" = "Restart the device to apply the changes.";
 "tweaks.changes_written_and_verified" = "Changes written and verified.";
+"tweaks.glass.sb_global_only" = "SB* keys were written to Global only; the SpringBoard domain is not writable on this install, so some may be ignored by the system.";
 "tweaks.opacity" = "Opacity";
 "tweaks.custom_highlight_opacity" = "Custom highlight opacity";
 "tweaks.custom_border_opacity" = "Custom border opacity";
