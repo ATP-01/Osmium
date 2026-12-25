@@ -32,16 +32,16 @@ public enum FileLocationAccess: Hashable, Sendable {
 /// One entry on the Files tab root: a place the user can actually open,
 /// with the absolute path shown up front instead of hidden behind a
 /// sandbox-only browser.
-public struct FileLocation: Identifiable, Hashable, Sendable {
-    public let id: String
-    public let titleKey: String
-    public let systemImage: String
+struct FileLocation: Identifiable, Hashable, Sendable {
+    let id: String
+    let titleKey: String
+    let systemImage: String
     /// Absolute path displayed on the row. For Documents this is the real
     /// sandbox path; for an unresolved App Group it is the group identifier.
-    public let displayPath: String
-    public let access: FileLocationAccess
+    let displayPath: String
+    let access: FileLocationAccess
 
-    public init(
+    init(
         id: String,
         titleKey: String,
         systemImage: String,
@@ -62,8 +62,8 @@ public struct FileLocation: Identifiable, Hashable, Sendable {
 /// Passes/Cards, and the app-container roots are the ones the app directory
 /// and cache engines resolve. Listing a root here only means the engine will
 /// be asked for it; the probe result decides what the row claims.
-public enum FileLocationCatalog {
-    public static func locations(
+enum FileLocationCatalog {
+    static func locations(
         documentsRootURL: URL,
         appGroupIdentifier: String,
         appGroupContainerURL: URL?
@@ -164,7 +164,7 @@ public enum FileLocationCatalog {
 /// called readable after a listing succeeded, and writable only after an
 /// access check made while the lease was held; failures keep the engine's
 /// own error text.
-public enum FileLocationProbe: Equatable, Sendable {
+enum FileLocationProbe: Equatable, Sendable {
     case notProbed
     case probing
     case available(routeName: String?, writable: Bool, entryCount: Int)
@@ -173,16 +173,16 @@ public enum FileLocationProbe: Equatable, Sendable {
 
 @MainActor
 @Observable
-public final class FileLocationsModel {
-    public let locations: [FileLocation]
-    public private(set) var probes: [String: FileLocationProbe] = [:]
-    public private(set) var isProbing = false
+final class FileLocationsModel {
+    let locations: [FileLocation]
+    private(set) var probes: [String: FileLocationProbe] = [:]
+    private(set) var isProbing = false
 
     private let documentsRootURL: URL
     private let access: any SystemAccess
     private let routes: SystemAccessRouteStore
 
-    public init(
+    init(
         documentsRootURL: URL,
         appGroupIdentifier: String,
         access: any SystemAccess = AuthorizedSystemAccess(),
@@ -203,7 +203,7 @@ public final class FileLocationsModel {
     /// True only after every privileged location was really probed and
     /// every one failed — the state a mismatched certificate install
     /// produces. Never true while a probe is still pending.
-    public var allPrivilegedUnavailable: Bool {
+    var allPrivilegedUnavailable: Bool {
         let privileged = locations.filter { $0.access.isPrivileged }
         guard !privileged.isEmpty else { return false }
         return privileged.allSatisfy { location in
@@ -215,7 +215,7 @@ public final class FileLocationsModel {
     /// Probes every location in turn. Sequential on purpose: acquisitions
     /// already serialize inside the engine, and one slow target must not
     /// starve the rows above it of their result.
-    public func probeAll() async {
+    func probeAll() async {
         guard !isProbing else { return }
         isProbing = true
         defer { isProbing = false }
@@ -225,7 +225,7 @@ public final class FileLocationsModel {
         }
     }
 
-    public func probe(_ location: FileLocation) async -> FileLocationProbe {
+    func probe(_ location: FileLocation) async -> FileLocationProbe {
         switch location.access {
         case .documents:
             return probeDocuments()
@@ -284,8 +284,8 @@ public final class FileLocationsModel {
 /// subdirectories of the App Group container stay on the App Group target
 /// with relative components, so a sandbox-served container is never asked
 /// of a system route.
-public enum PrivilegedDirectoryAccess {
-    public static func acquire(
+enum PrivilegedDirectoryAccess {
+    static func acquire(
         access locationAccess: FileLocationAccess,
         path: String,
         using access: any SystemAccess,
@@ -308,7 +308,7 @@ public enum PrivilegedDirectoryAccess {
 
     /// Pure mapping from a location + absolute path to the engine request,
     /// split out so tests can pin it without a device.
-    public static func request(
+    static func request(
         access locationAccess: FileLocationAccess,
         path: String,
         route: AccessRoute
@@ -334,11 +334,11 @@ public enum PrivilegedDirectoryAccess {
     /// Lexical containment: the path must be the root or a descendant, with
     /// no empty, "." or ".." components that could walk out of the location
     /// the user opened.
-    public static func validate(path: String, inside rootPath: String) throws {
+    static func validate(path: String, inside rootPath: String) throws {
         _ = try relativeComponents(path: path, inside: rootPath)
     }
 
-    public static func relativeComponents(path: String, inside rootPath: String) throws -> [String] {
+    static func relativeComponents(path: String, inside rootPath: String) throws -> [String] {
         guard path.hasPrefix("/"), rootPath.hasPrefix("/"),
               !path.contains("\0"), !rootPath.contains("\0")
         else { throw SystemAccessError.invalidPath }
@@ -360,13 +360,13 @@ public enum PrivilegedDirectoryAccess {
     }
 
     /// Joins a child name onto an absolute directory path.
-    public static func childPath(parent: String, name: String) -> String {
+    static func childPath(parent: String, name: String) -> String {
         parent == "/" ? "/" + name : parent + "/" + name
     }
 
     /// Validates a name the user typed for creation. Mirrors the engine's
     /// own rules so the sheet can fail fast with the same boundary.
-    public static func validateNewItemName(_ rawName: String) throws -> String {
+    static func validateNewItemName(_ rawName: String) throws -> String {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name != ".", name != "..",
               !name.contains("/"), !name.contains("\\"), !name.contains("\0"),
@@ -377,16 +377,16 @@ public enum PrivilegedDirectoryAccess {
 }
 
 /// One row in a privileged directory listing.
-public struct PrivilegedEntry: Identifiable, Hashable, Sendable {
-    public let name: String
-    public let absolutePath: String
-    public let isDirectory: Bool
-    public let bytes: Int64
-    public let modifiedAt: Date
+struct PrivilegedEntry: Identifiable, Hashable, Sendable {
+    let name: String
+    let absolutePath: String
+    let isDirectory: Bool
+    let bytes: Int64
+    let modifiedAt: Date
 
-    public var id: String { absolutePath }
+    var id: String { absolutePath }
 
-    public init(
+    init(
         name: String,
         absolutePath: String,
         isDirectory: Bool,
@@ -403,16 +403,16 @@ public struct PrivilegedEntry: Identifiable, Hashable, Sendable {
 
 @MainActor
 @Observable
-public final class PrivilegedDirectoryModel {
-    public let locationAccess: FileLocationAccess
-    public let path: String
+final class PrivilegedDirectoryModel {
+    let locationAccess: FileLocationAccess
+    let path: String
 
-    public private(set) var entries: [PrivilegedEntry] = []
-    public private(set) var isLoading = false
-    public private(set) var routeName: String?
-    public private(set) var writable: Bool?
-    public var errorMessage: String?
-    public var statusMessage: String?
+    private(set) var entries: [PrivilegedEntry] = []
+    private(set) var isLoading = false
+    private(set) var routeName: String?
+    private(set) var writable: Bool?
+    var errorMessage: String?
+    var statusMessage: String?
 
     private let access: any SystemAccess
     private let routes: SystemAccessRouteStore
@@ -421,7 +421,7 @@ public final class PrivilegedDirectoryModel {
     /// Dropping the lease releases the grant through `DirectoryGrant.deinit`.
     private var lease: (any AccessLease)?
 
-    public init(
+    init(
         locationAccess: FileLocationAccess,
         path: String,
         access: any SystemAccess = AuthorizedSystemAccess(),
@@ -433,11 +433,11 @@ public final class PrivilegedDirectoryModel {
         self.routes = routes
     }
 
-    public var title: String {
+    var title: String {
         URL(fileURLWithPath: path).lastPathComponent
     }
 
-    public func load() async {
+    func load() async {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
@@ -470,7 +470,7 @@ public final class PrivilegedDirectoryModel {
 
     /// Creates a folder in this directory through the held lease. The
     /// caller shows `path` in the sheet, so where it lands is never a guess.
-    public func createFolder(named rawName: String) async -> String? {
+    func createFolder(named rawName: String) async -> String? {
         do {
             let name = try PrivilegedDirectoryAccess.validateNewItemName(rawName)
             guard !entries.contains(where: { $0.name == name }) else {
@@ -488,7 +488,7 @@ public final class PrivilegedDirectoryModel {
 
     /// Creates a text file through the engine's staged write + atomic
     /// replace, refusing to overwrite an existing entry.
-    public func createTextFile(named rawName: String, content: String) async -> String? {
+    func createTextFile(named rawName: String, content: String) async -> String? {
         do {
             let name = try PrivilegedDirectoryAccess.validateNewItemName(rawName)
             guard !entries.contains(where: { $0.name == name }) else {
@@ -535,22 +535,22 @@ public final class PrivilegedDirectoryModel {
 /// existing engine; granted only when that listing succeeds.
 @MainActor
 @Observable
-public final class PrivilegedAccessModel {
-    public enum State: Equatable, Sendable {
+final class PrivilegedAccessModel {
+    enum State: Equatable, Sendable {
         case checking
         case granted(routeName: String)
         case notGranted(message: String)
     }
 
-    public private(set) var state: State = .checking
+    private(set) var state: State = .checking
     /// Last line of the bridge diagnostics log in Documents, when present.
-    public private(set) var lastLogLine: String?
+    private(set) var lastLogLine: String?
 
     private let access: any SystemAccess
     private let routes: SystemAccessRouteStore
     private let documentsRootURL: URL?
 
-    public init(
+    init(
         access: any SystemAccess = AuthorizedSystemAccess(),
         routes: SystemAccessRouteStore = .shared,
         documentsRootURL: URL? = nil
@@ -560,7 +560,7 @@ public final class PrivilegedAccessModel {
         self.documentsRootURL = documentsRootURL
     }
 
-    public func check() async {
+    func check() async {
         state = .checking
         do {
             let lease = try await PrivilegedDirectoryAccess.acquire(
