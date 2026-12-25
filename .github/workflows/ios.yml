@@ -61,7 +61,7 @@ jobs:
           command -v cmake >/dev/null || brew install cmake
           command -v nasm >/dev/null || brew install nasm
           cd Native/DeviceConsole
-          ./build-xcframework.sh
+          bash ./build-xcframework.sh
 
       - name: Generate Xcode project
         run: xcodegen generate
