@@ -289,7 +289,7 @@ final class AppearanceModulePageTests: XCTestCase {
 
         await model.apply()
         XCTAssertNotNil(model.failure)
-        XCTAssertEqual(try env.readPlistDictionary(at: iconURL)["iconLists"] as? [[Any]]?.count, 2)
+        XCTAssertEqual((try env.readPlistDictionary(at: iconURL)["iconLists"] as? [[Any]])?.count, 2)
         let journalsAfterBlockedApply = try await env.journalStore.allJournals()
         XCTAssertTrue(journalsAfterBlockedApply.isEmpty)
 

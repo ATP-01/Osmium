@@ -400,8 +400,22 @@ final class OsmiumUITests: XCTestCase {
 
         let detail = app.descendants(matching: .any)[detailID].firstMatch
         XCTAssertTrue(detail.waitForExistence(timeout: 5), "Detail view \(detailID) should load")
-        if ["statusAppearance", "mobileGestalt", "systemTweaks", "camera"].contains(String(detailID.split(separator: ".").last ?? "")) {
-            XCTAssertTrue(app.descendants(matching: .any)["tweaks.authorization"].firstMatch.waitForExistence(timeout: 3))
+        let detailKey = String(detailID.split(separator: ".").last ?? "")
+        if detailKey == "statusAppearance" {
+            let authorizedHub = app.descendants(matching: .any)["status.config"].firstMatch
+            let authorizationRow = app.descendants(matching: .any)["tweaks.authorization"].firstMatch
+            XCTAssertTrue(
+                authorizedHub.waitForExistence(timeout: 3) || authorizationRow.waitForExistence(timeout: 3),
+                "Status & Appearance should expose subpages or report missing authorization"
+            )
+            XCTAssertFalse(app.buttons["tweaks.apply"].exists)
+        } else if ["mobileGestalt", "systemTweaks", "camera"].contains(detailKey) {
+            let feedback = app.descendants(matching: .any)["tweaks.feedback"].firstMatch
+            let authorizationRow = app.descendants(matching: .any)["tweaks.authorization"].firstMatch
+            XCTAssertTrue(
+                feedback.waitForExistence(timeout: 5) || authorizationRow.waitForExistence(timeout: 3),
+                "System tweak page \(detailKey) should report real access feedback or missing authorization"
+            )
             XCTAssertFalse(app.buttons["tweaks.apply"].exists)
             if rowID == "module.row.mobileGestalt" {
                 XCTAssertTrue(app.buttons["gestalt.inspect"].exists)
