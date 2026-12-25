@@ -151,11 +151,13 @@ public struct FileLocationsView: View {
 
                 Spacer(minLength: 0)
 
-                Image(systemName: "chevron.right")
+                if !FileLocationsModel.structurallyUnavailableIDs.contains(location.id) {
+                    Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
                     .padding(.top, 6)
                     .accessibilityHidden(true)
+                }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -165,6 +167,7 @@ public struct FileLocationsView: View {
             )
         }
         .buttonStyle(.plain)
+        .disabled(FileLocationsModel.structurallyUnavailableIDs.contains(location.id))
         .accessibilityIdentifier("files.location.\(location.id)")
     }
 

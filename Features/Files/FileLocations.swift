@@ -186,10 +186,13 @@ enum FileLocationProbe: Equatable, Sendable {
 final class PrivilegedProbeCache: @unchecked Sendable {
     static let shared = PrivilegedProbeCache()
     static let ttl: TimeInterval = 300
+    /// Transient verdicts cache briefly: long enough to stop every
+    /// appearance re-probing a loaded daemon, short enough to recover.
+    static let transientTTL: TimeInterval = 60
 
     private let lock = NSLock()
-    private var banner: (state: PrivilegedAccessModel.State, at: Date)?
-    private var locations: (probes: [String: FileLocationProbe], at: Date)?
+    private var banner: (state: PrivilegedAccessModel.State, at: Date, ttl: TimeInterval)?
+    private var locations: (probes: [String: FileLocationProbe], at: Date, ttl: TimeInterval)?
     private var grantedAreas: (areas: [String], at: Date)?
     private var generation = 0
     /// Shared single-flight: Home banner and Files models join the
@@ -201,28 +204,28 @@ final class PrivilegedProbeCache: @unchecked Sendable {
 
     func bannerState(now: Date = Date()) -> PrivilegedAccessModel.State? {
         lock.lock(); defer { lock.unlock() }
-        guard let banner, now.timeIntervalSince(banner.at) < Self.ttl else { return nil }
+        guard let banner, now.timeIntervalSince(banner.at) < banner.ttl else { return nil }
         return banner.state
     }
 
     func storeBanner(_ state: PrivilegedAccessModel.State, at date: Date = Date(),
-                     generation expected: Int? = nil) {
+                     generation expected: Int? = nil, ttl: TimeInterval = PrivilegedProbeCache.ttl) {
         lock.lock(); defer { lock.unlock() }
         if let expected, expected != generation { return }
-        banner = (state, date)
+        banner = (state, date, ttl)
     }
 
     func locationProbes(now: Date = Date()) -> [String: FileLocationProbe]? {
         lock.lock(); defer { lock.unlock() }
-        guard let locations, now.timeIntervalSince(locations.at) < Self.ttl else { return nil }
+        guard let locations, now.timeIntervalSince(locations.at) < locations.ttl else { return nil }
         return locations.probes
     }
 
     func storeLocations(_ probes: [String: FileLocationProbe], at date: Date = Date(),
-                        generation expected: Int? = nil) {
+                        generation expected: Int? = nil, ttl: TimeInterval = PrivilegedProbeCache.ttl) {
         lock.lock(); defer { lock.unlock() }
         if let expected, expected != generation { return }
-        locations = (probes, date)
+        locations = (probes, date, ttl)
     }
 
     /// Freshly granted areas only (retained areas never refresh the
@@ -240,29 +243,42 @@ final class PrivilegedProbeCache: @unchecked Sendable {
         grantedAreas = areas.isEmpty ? nil : (areas, Date())
     }
 
-    func joinBannerTask() -> Task<Void, Never>? {
-        lock.lock(); defer { lock.unlock() }; return bannerTask?.task
-    }
-    @discardableResult
-    func setBannerTask(_ task: Task<Void, Never>) -> UUID {
-        let id = UUID()
-        lock.lock(); defer { lock.unlock() }; bannerTask = (id, task); return id
-    }
     func clearBannerTask(id: UUID) {
         lock.lock(); defer { lock.unlock() }
         if bannerTask?.id == id { bannerTask = nil }
     }
-    func joinLocationsTask() -> Task<Void, Never>? {
-        lock.lock(); defer { lock.unlock() }; return locationsTask?.task
-    }
-    @discardableResult
-    func setLocationsTask(_ task: Task<Void, Never>) -> UUID {
-        let id = UUID()
-        lock.lock(); defer { lock.unlock() }; locationsTask = (id, task); return id
-    }
     func clearLocationsTask(id: UUID) {
         lock.lock(); defer { lock.unlock() }
         if locationsTask?.id == id { locationsTask = nil }
+    }
+
+    /// Atomic join-or-claim: returns the in-flight task to join, or
+    /// installs `make()`'s task as the single flight. Creating the
+    /// task under the lock is safe (its @MainActor body is enqueued,
+    /// never run synchronously here) and closes the force-after-join
+    /// race where two joiners both fell through and started
+    /// concurrent probe rounds.
+    @MainActor
+    func claimLocationsTask(
+        _ make: @MainActor () -> Task<Void, Never>
+    ) -> (task: Task<Void, Never>, id: UUID, claimed: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        if let locationsTask { return (locationsTask.task, locationsTask.id, false) }
+        let task = make()
+        let id = UUID()
+        locationsTask = (id, task)
+        return (task, id, true)
+    }
+    @MainActor
+    func claimBannerTask(
+        _ make: @MainActor () -> Task<Void, Never>
+    ) -> (task: Task<Void, Never>, id: UUID, claimed: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        if let bannerTask { return (bannerTask.task, bannerTask.id, false) }
+        let task = make()
+        let id = UUID()
+        bannerTask = (id, task)
+        return (task, id, true)
     }
 
     func clear() {
@@ -341,29 +357,38 @@ final class FileLocationsModel {
     ]
 
     func probeAll(force: Bool = false) async {
-        if let inFlight = probeCache.joinLocationsTask() {
-            await inFlight.value
+        // Join-or-claim loop: exactly one probe round runs at a time
+        // across model instances. A force caller that joined someone
+        // else's round loops and claims its own round afterwards
+        // (sequential, never concurrent); a non-force caller takes
+        // the joined round's cached verdict when one exists.
+        while true {
             if !force, let cached = probeCache.locationProbes() {
                 probes = cached
                 return
             }
-            // Force after joining, or the joined round left no cached
-            // verdict (transient results are not cached, or the cache
-            // was generation-cleared mid-round): fall through to the
-            // cache-or-probe below instead of returning verdict-less.
+            let generation = probeCache.currentGeneration
+            let claim = probeCache.claimLocationsTask {
+                Task { @MainActor in await self.performProbeAll(generation: generation) }
+            }
+            if claim.claimed {
+                isProbing = true
+                defer { isProbing = false }
+                await claim.task.value
+                probeCache.clearLocationsTask(id: claim.id)
+                return
+            }
+            await claim.task.value
+            if !force {
+                if let cached = probeCache.locationProbes() {
+                    probes = cached
+                    return
+                }
+                // Joined round left no cached verdict (transient or
+                // generation-cleared): loop to claim a fresh round
+                // instead of returning verdict-less.
+            }
         }
-        guard !isProbing else { return }
-        if !force, let cached = probeCache.locationProbes() {
-            probes = cached
-            return
-        }
-        isProbing = true
-        defer { isProbing = false }
-        let generation = probeCache.currentGeneration
-        let probe = Task { @MainActor in await self.performProbeAll(generation: generation) }
-        let taskID = probeCache.setLocationsTask(probe)
-        await probe.value
-        probeCache.clearLocationsTask(id: taskID)
     }
 
     private func performProbeAll(generation: Int) async {
@@ -379,16 +404,17 @@ final class FileLocationsModel {
             probes[location.id] = await probe(location)
         }
         applyLibraryFallback()
-        // Transient verdicts are not cached for five minutes as hard
-        // denials; next appearance re-probes (negative cache in the
-        // engine still throttles the daemon).
+        // Transient verdicts cache only briefly (never five minutes
+        // as hard denials, never zero — that re-probed every
+        // appearance and joiners claimed a second full round).
         let hasUnverified = probes.values.contains {
             if case .unverified = $0 { return true }
             return false
         }
-        if !hasUnverified {
-            probeCache.storeLocations(probes, generation: generation)
-        }
+        probeCache.storeLocations(
+            probes, generation: generation,
+            ttl: hasUnverified ? PrivilegedProbeCache.transientTTL
+                               : PrivilegedProbeCache.ttl)
     }
 
     /// Library root denied while SpringBoard/Preferences work is a
@@ -889,41 +915,42 @@ final class PrivilegedAccessModel {
     private var isChecking = false
 
     func check(force: Bool = false) async {
-        if let inFlight = probeCache.joinBannerTask() {
-            await inFlight.value
+        // Join-or-claim loop, same discipline as probeAll: one
+        // banner round at a time across instances; force after
+        // joining claims a sequential fresh round.
+        while true {
             if !force, let cached = probeCache.bannerState() {
                 state = cached
                 return
             }
-            // Force after joining, or the joined round left no cached
-            // verdict (transient results are not cached, or the cache
-            // was generation-cleared mid-round): fall through to the
-            // cache-or-probe below instead of staying .checking.
+            isChecking = true
+            state = .checking
+            // Shield the probe from caller cancellation. The banner's
+            // SwiftUI `.task` is cancelled whenever the view disappears or
+            // its identity changes; device evidence 2026-12-25 showed that
+            // cancellation landing mid-probe converted already-granted
+            // areas (Library, App Groups — grants visible in the bridge
+            // log) into a latched total-failure verdict carrying
+            // CancellationError. An unstructured task does not inherit
+            // cancellation, so the probe always reaches a real per-area
+            // verdict and the banner never latches a cancelled state.
+            let generation = probeCache.currentGeneration
+            let claim = probeCache.claimBannerTask {
+                Task { @MainActor in await self.performCheck(generation: generation) }
+            }
+            if claim.claimed {
+                await claim.task.value
+                probeCache.clearBannerTask(id: claim.id)
+                isChecking = false
+                return
+            }
+            await claim.task.value
+            isChecking = false
+            if !force, let cached = probeCache.bannerState() {
+                state = cached
+                return
+            }
         }
-        guard !isChecking else { return }
-        if !force, let cached = probeCache.bannerState() {
-            state = cached
-            return
-        }
-        isChecking = true
-        state = .checking
-        // Shield the probe from caller cancellation. The banner's
-        // SwiftUI `.task` is cancelled whenever the view disappears or
-        // its identity changes; device evidence 2026-12-25 showed that
-        // cancellation landing mid-probe converted already-granted
-        // areas (Library, App Groups — grants visible in the bridge
-        // log) into a latched total-failure verdict carrying
-        // CancellationError. An unstructured task does not inherit
-        // cancellation, so the probe always reaches a real per-area
-        // verdict and the banner never latches a cancelled state.
-        let generation = probeCache.currentGeneration
-        let probe = Task { @MainActor in
-            await self.performCheck(generation: generation)
-        }
-        let taskID = probeCache.setBannerTask(probe)
-        await probe.value
-        probeCache.clearBannerTask(id: taskID)
-        isChecking = false
     }
 
     private enum ProbeKind {
@@ -1030,11 +1057,13 @@ final class PrivilegedAccessModel {
             routeName: routeName ?? routes.route.displayName,
             firstFailure: firstFailure ?? ""
         )
-        // Transient verdicts are not cached: a loaded daemon must
-        // not pin an unverified banner for the full TTL.
-        if transient.isEmpty {
-            probeCache.storeBanner(state, generation: generation)
-        }
+        // Transient verdicts cache briefly only: a loaded daemon
+        // must not pin an unverified banner for the full TTL, nor
+        // be re-probed on every appearance.
+        probeCache.storeBanner(
+            state, generation: generation,
+            ttl: transient.isEmpty ? PrivilegedProbeCache.ttl
+                                   : PrivilegedProbeCache.transientTTL)
         lastLogLine = readLastLogLine()
     }
 
