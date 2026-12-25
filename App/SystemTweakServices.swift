@@ -34,10 +34,10 @@ struct SystemTweakServices: Sendable {
         self.preferences = preferences
         camera = CameraPatchEngine(repository: preferences)
         glass = GlassPolicyEngine(repository: preferences)
-        badges = BadgeRepository(databaseURL: access.badgeDatabase, storageDirectory: storage, executor: executor)
+        badges = BadgeRepository(databaseURL: access.badgeDatabase, storageDirectory: storage, executor: executor, writeStrategy: .inPlace)
         status = StatusOverrideEngine(
             springBoardDirectoryURL: access.springBoardDirectory, storageDirectory: storage,
-            executor: executor, format: .defaultFor()
+            executor: executor, format: .defaultFor(), writeStrategy: .inPlace
         )
         deviceID = access.deviceID
         gestalt = GestaltRepository(

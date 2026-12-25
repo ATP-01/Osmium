@@ -97,15 +97,24 @@ public struct GestaltDocument: @unchecked Sendable {
         }
         let offset = descriptor.index * 8
         let slot = data[offset..<(offset + 8)]
-        if descriptor.type == 11 {
+        switch descriptor.type {
+        case 11:
+            // Boolean slot: one 0/1 byte, rest zero.
             guard slot.first.map({ $0 <= 1 }) == true,
                   slot.dropFirst().allSatisfy({ $0 == 0 }) else {
                 return nil
             }
-            return (.integer(Int64(slot.first ?? 0)), false)
+            return (.boolean((slot.first ?? 0) != 0), false)
+        case 2:
+            // Integer slot.
+            let raw = slot.withUnsafeBytes { $0.loadUnaligned(as: Int64.self) }
+            return (.integer(Int64(littleEndian: raw)), false)
+        default:
+            // Unknown slot type (string/data/pointer-like): the 8 bytes
+            // are not an integer answer. Report no effective value
+            // instead of garbage.
+            return nil
         }
-        let raw = slot.withUnsafeBytes { $0.loadUnaligned(as: Int64.self) }
-        return (.integer(Int64(littleEndian: raw)), false)
     }
 
     public func originalEntry(for key: String) throws -> OriginalPlistEntry {

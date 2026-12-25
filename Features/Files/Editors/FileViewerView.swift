@@ -11,6 +11,7 @@ public struct FileViewerView: View {
     @State private var showClosePrompt = false
     @State private var pendingMode: EditorOpenMode?
     @State private var showShareSheet = false
+    @State private var shareURL: URL?
     @State private var didCopy = false
     @State private var copyError: String?
 
@@ -65,8 +66,8 @@ public struct FileViewerView: View {
                 Text("editor.close.message")
             }
             .sheet(isPresented: $showShareSheet) {
-                if let target = model.target {
-                    ActivityShareSheet(items: [target.url])
+                if let shareURL {
+                    ActivityShareSheet(items: [shareURL])
                 }
             }
             .alert(
@@ -172,7 +173,13 @@ public struct FileViewerView: View {
         case .media:
             MediaPlayerPage(url: target.url, services: model.services)
         case .quickLook:
-            QuickLookPage(url: target.url)
+            if target.isInsideDocuments {
+                QuickLookPage(url: target.url)
+            } else {
+                // QuickLook runs in another process that cannot read a
+                // privileged path; hand it a staged sandbox copy instead.
+                StagedQuickLookPage(target: target)
+            }
         case .inspector:
             List {
                 Section("editor.mode.inspector") {
@@ -247,11 +254,11 @@ public struct FileViewerView: View {
             .accessibilityIdentifier("files.editor.copy")
 
             Button {
-                showShareSheet = true
+                prepareShare()
             } label: {
                 Label("files.action.share", systemImage: "square.and.arrow.up")
             }
-            .disabled(model.target == nil)
+            .disabled(model.target == nil || model.handle.isDirty)
             .accessibilityIdentifier("files.editor.share")
 
             if model.handle.isDirty {
@@ -304,6 +311,16 @@ public struct FileViewerView: View {
             return
         }
         do {
+            // Check the size before loading: a huge privileged file must
+            // not be pulled into memory just to be refused.
+            let attributes = try FileManager.default.attributesOfItem(
+                atPath: target.url.path
+            )
+            let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? Int64.max
+            guard fileSize <= 2_000_000 else {
+                copyError = NSLocalizedString("editor.action.copy_content_failed", comment: "")
+                return
+            }
             let data = try Data(contentsOf: target.url)
             guard data.count <= 2_000_000,
                   let text = String(data: data, encoding: .utf8)
@@ -316,6 +333,36 @@ public struct FileViewerView: View {
         } catch {
             copyError = error.localizedDescription
         }
+    }
+
+    /// Share targets run in other processes: a privileged URL would be
+    /// unreadable there (and a dirty draft is not on disk at all), so
+    /// stage a sandbox copy first. Documents files share directly.
+    private func prepareShare() {
+        guard let target = model.target, !model.handle.isDirty else { return }
+        if target.isInsideDocuments {
+            shareURL = target.url
+            showShareSheet = true
+            return
+        }
+        do {
+            shareURL = try Self.stageCopy(of: target.url)
+            showShareSheet = true
+        } catch {
+            copyError = error.localizedDescription
+        }
+    }
+
+    static func stageCopy(of url: URL) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osmium-share-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        let staged = directory.appendingPathComponent(url.lastPathComponent)
+        try FileManager.default.copyItem(at: url, to: staged)
+        return staged
     }
 
     private func copyPath() {
@@ -351,5 +398,34 @@ public struct FileViewerView: View {
             return
         }
         model.requestMode(mode)
+    }
+}
+
+/// QuickLook over a staged sandbox copy of a privileged file.
+private struct StagedQuickLookPage: View {
+    let target: EditorFileTarget
+    @State private var stagedURL: URL?
+    @State private var failure: String?
+
+    var body: some View {
+        Group {
+            if let stagedURL {
+                QuickLookPage(url: stagedURL)
+            } else if let failure {
+                Text(failure)
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+                    .padding()
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: target.url) {
+            do {
+                stagedURL = try FileViewerView.stageCopy(of: target.url)
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
     }
 }

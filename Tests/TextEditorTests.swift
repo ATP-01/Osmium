@@ -152,6 +152,38 @@ final class TextEditorTests: XCTestCase {
         XCTAssertNotNil(model.loadFailure)
     }
 
+    func testInPlaceWritePreservesInodeAndMode() throws {
+        let url = documents.appendingPathComponent("inplace.txt")
+        try EditorTestSupport.write(Data("before".utf8), to: url)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o640],
+            ofItemAtPath: url.path
+        )
+        let before = try FileManager.default.attributesOfItem(atPath: url.path)
+
+        var mutated = false
+        try services.journalBridge.writeInPlace(
+            Data("after-longer".utf8),
+            to: url,
+            expectedGeneration: nil,
+            mutated: &mutated
+        )
+
+        XCTAssertTrue(mutated)
+        let after = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual(
+            before[.systemFileNumber] as? NSNumber,
+            after[.systemFileNumber] as? NSNumber,
+            "in-place write must keep the same inode"
+        )
+        XCTAssertEqual(
+            (after[.posixPermissions] as? NSNumber)?.intValue,
+            0o640,
+            "in-place write must keep the file mode"
+        )
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "after-longer")
+    }
+
     @MainActor
     func testLineIndexCountsRealLines() {
         let index = TextLineIndex(text: "a\nb\nc")

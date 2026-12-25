@@ -223,6 +223,7 @@
 "version.restore.confirm_message" = "The current file state will be backed up first, then replaced and verified with SHA-256.";
 "version.restore.confirm_absent_message" = "The current file will be backed up first, then removed to restore its absent baseline.";
 "version.restore.editor_file_unavailable" = "Restore is not available for files outside Documents yet. This version is kept for reference and cannot be written back from here.";
+"version.restore.unavailable_here" = "This version cannot be restored from the Version Library. Restore it from the module that created it.";
 "version.direction.pre_write_backup" = "Backup";
 "version.direction.post_write_commit" = "Committed";
 "version.direction.pre_restore_backup" = "Pre-Restore";
@@ -244,6 +245,7 @@
 "recovery.sheet.after_sha" = "Expected After";
 "recovery.sheet.observed_sha" = "Observed On Disk";
 "recovery.sheet.warning" = "The file on disk matches neither the pre-write baseline nor the intended output. Automatic overwrite was blocked to prevent data loss.";
+"recovery.sheet.non_local_warning" = "This transaction targets a location generic recovery cannot access. Restore it from its module, or keep the current state here to unblock the asset without verifying the file.";
 "recovery.sheet.actions" = "Resolution";
 "recovery.choice.keep_external" = "Keep External File";
 "recovery.choice.force_restore" = "Backup External & Restore Pre-Write";
@@ -585,6 +587,9 @@
 "cleaner.action.select_all" = "Select All Selectable";
 "cleaner.action.clear_selection" = "Clear Selection";
 "cleaner.action.apply" = "Apply";
+"cleaner.confirm.message_format" = "This permanently deletes the contents of %lld selected cache entries (about %@). Items modified after the scan are kept.";
+"cleaner.confirm.delete" = "Delete";
+"cleaner.confirm.title" = "Delete selected caches?";
 "cleaner.action.retry_apply" = "Retry Apply";
 "cleaner.action.discard" = "Discard Changes";
 "cleaner.authorization_required" = "Container access is not authorized. Scanning and cleaning other apps' caches stay disabled until an authorized app-root provider is connected.";
@@ -1421,6 +1426,9 @@
 "editor.commit.verified" = "Applied and verified · %@ · %@";
 "editor.commit.verified_no_receipt" = "Applied and verified.";
 "editor.commit.in_progress" = "Applying changes. Wait for verification before editing.";
+"editor.commit.saved_reopen_failed" = "Saved, but reopening failed: %@. Reopen the file to continue editing.";
+"editor.sqlite.saved_restat_changed" = "Database saved and verified, but its file state changed on restat. Reopen it before editing again.";
+"editor.sqlite.saved_journal_failed" = "Database saved and verified, but the version journal could not be completed: %@";
 "editor.header.locked" = "Locked";
 "editor.header.truncated" = "Truncated preview";
 "editor.mode.auto" = "Automatic";
@@ -1980,3 +1988,10 @@
 "shortcuts.inbox.unavailable" = "The share inbox is unavailable: no shared app-group container could be opened. Attachments can only be added inside Osmium; there is no share extension.";
 "config.resume.none" = "No interrupted migration is waiting to resume.";
 "config.store.tools.stored_only" = "Imported tool configurations are stored for migration and export only; they are not applied to Osmium's own settings.";
+
+"home.access.partial.title" = "Privileged access is partial";
+"home.access.partial.message" = "Some system areas are reachable and some are not, so the signing certificate does grant access. Reinstalling with a different bundle ID is not the fix; the denied areas below are what is missing.";
+"home.access.partial.granted_format" = "Reachable: %@";
+"home.access.partial.denied_format" = "Denied: %@";
+
+"settings.recovery.blocked_format" = "%lld interrupted transaction(s) need manual resolution.";

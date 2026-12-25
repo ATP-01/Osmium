@@ -36,6 +36,7 @@ public final class SQLiteEditorModel {
     public private(set) var exportURL: URL?
 
     public let controller = EditorDraftController()
+    private var pendingSaveWarning: String?
 
     private let services: EditorEngineServices
 
@@ -347,17 +348,33 @@ public final class SQLiteEditorModel {
         guard controller.canApply, let session else { return }
 
         await controller.commit({
-            let receipt = try await session.save(
-                backupRootURL: nil,
-                context: target.writeContext(note: "SQLite transactional save"),
-                journalBridge: services.journalBridge
-            )
-            // Verify the installed file family before reporting success.
-            guard let installed = SQLiteFamilyManager.sourceState(at: target.url),
-                  installed == receipt.newSourceState
-            else {
-                throw EditorError.verificationFailed(
-                    "The saved database did not match the committed source state on restat."
+            let receipt = try await PrivilegedDirectoryAccess.withAncestorLease(
+                forFileAt: target.url,
+                isInsideDocuments: target.isInsideDocuments
+            ) {
+                try await session.save(
+                    backupRootURL: nil,
+                    context: target.writeContext(note: "SQLite transactional save"),
+                    journalBridge: services.journalBridge
+                )
+            }
+            // The save already verified the installed database read-only.
+            // A restat mismatch or journal failure after that point is a
+            // saved-with-warning, never a plain failure that traps the
+            // draft as dirty.
+            if let journalError = receipt.journalErrorMessage {
+                self.pendingSaveWarning = String(
+                    format: NSLocalizedString(
+                        "editor.sqlite.saved_journal_failed",
+                        comment: ""
+                    ),
+                    journalError
+                )
+            } else if SQLiteFamilyManager.sourceState(at: target.url)
+                        != receipt.newSourceState {
+                self.pendingSaveWarning = NSLocalizedString(
+                    "editor.sqlite.saved_restat_changed",
+                    comment: ""
                 )
             }
             return receipt.commitReceipt
@@ -368,5 +385,10 @@ public final class SQLiteEditorModel {
             await session.close()
             try await self.openFreshSession(rethrow: true, resetDraft: false)
         })
+        if !controller.isDirty, let pendingSaveWarning {
+            controller.failureMessage = pendingSaveWarning
+            controller.successMessage = nil
+        }
+        pendingSaveWarning = nil
     }
 }

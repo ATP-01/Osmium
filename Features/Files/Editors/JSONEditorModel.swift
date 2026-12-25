@@ -117,12 +117,19 @@ public final class JSONEditorModel {
                     limit: TextEditorModel.maxEditableBytes
                 )
             }
-            let result = try await services.journalBridge.saveDocumentData(
-                encoded,
-                to: target.url,
-                expectedGeneration: expectedGeneration,
-                context: target.writeContext(note: "JSON source save")
-            )
+            let result = try await PrivilegedDirectoryAccess.withAncestorLease(
+                forFileAt: target.url,
+                isInsideDocuments: target.isInsideDocuments
+            ) {
+                try await services.journalBridge.saveDocumentData(
+                    encoded,
+                    to: target.url,
+                    expectedGeneration: expectedGeneration,
+                    context: target.writeContext(note: "JSON source save")
+                )
+            }
+            self.generation = result.generation
+            baselineText = text
             return result.receipt
         }, reopen: { [weak self] in
             guard let self else { return }

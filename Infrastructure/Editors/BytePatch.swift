@@ -310,6 +310,17 @@ public struct BytePatch: BytePatchProtocol, Sendable {
             originalRuns.append(BytePatchRun(offset: run.offset, data: original))
         }
 
+        // Above the whole-file backup cap there is no honest version
+        // record to write: recording existed=false for a file that does
+        // exist would fake history and break restore. Refuse instead.
+        if journalBridge != nil,
+           lockedGeneration.size > UInt64(DocumentCodec.maxSerializedBytes) {
+            throw EditorError.sizeLimitExceeded(
+                limitBytes: DocumentCodec.maxSerializedBytes,
+                actualBytes: Int(min(lockedGeneration.size, UInt64(Int.max)))
+            )
+        }
+
         let writeContext = context ?? EditorWriteContext.forFileURL(canonical, note: "Hex fixed-length byte patch")
         var prepared: EditorPreparedTransaction?
 

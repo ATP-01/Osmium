@@ -47,6 +47,35 @@ public struct PrivilegedAccessBanner: View {
                     .accessibilityLabel(Text("files.locations.reprobe"))
                 }
                 .accessibilityIdentifier("home.access.granted")
+            case .partial(let grantedAreas, let deniedAreas):
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("home.access.partial.title", systemImage: "lock.fill")
+                        .font(.headline)
+                        .foregroundStyle(.orange)
+                    Text("home.access.partial.message")
+                        .font(.subheadline)
+                    Text(
+                        String(
+                            format: NSLocalizedString("home.access.partial.granted_format", comment: ""),
+                            grantedAreas.joined(separator: ", ")
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Text(
+                        String(
+                            format: NSLocalizedString("home.access.partial.denied_format", comment: ""),
+                            deniedAreas.joined(separator: ", ")
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Button("files.locations.reprobe") {
+                        Task { await model.check() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .accessibilityIdentifier("home.access.partial")
             case .notGranted(let message):
                 VStack(alignment: .leading, spacing: 8) {
                     Label("home.access.not_granted.title", systemImage: "lock.fill")

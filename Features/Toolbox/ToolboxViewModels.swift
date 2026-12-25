@@ -1060,6 +1060,7 @@ public final class CleanerViewModel {
 
         let engine = service
         let request = scanRequest()
+        let scannedAt = report?.scannedAt
         do {
             try engine.requireRootAccessProvider()
             let cleanOutcome = try await withSession { active in
@@ -1068,7 +1069,8 @@ public final class CleanerViewModel {
                     request: AppCacheCleanRequest(
                         entries: entriesToClean,
                         exclusions: request.exclusions,
-                        customTargets: []
+                        customTargets: [],
+                        scannedAt: scannedAt
                     ),
                     rescan: request,
                     cancellation: token

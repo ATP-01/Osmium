@@ -442,4 +442,30 @@ final class SQLiteEditorTests: XCTestCase {
 
         await model.close()
     }
+
+    func testVerifyInstalledComparesInstalledAgainstCopy() throws {
+        let installed = documents.appendingPathComponent("installed.db")
+        let copy = documents.appendingPathComponent("copy.db")
+        for (url, name) in [(installed, "alpha"), (copy, "beta")] {
+            try EditorTestSupport.makeSQLiteDatabase(
+                at: url,
+                statements: [
+                    "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)",
+                    "INSERT INTO items (name) VALUES ('\(name)')"
+                ]
+            )
+        }
+        // Same schema, different rows: must not verify.
+        XCTAssertThrowsError(
+            try SQLiteFamilyManager.verifyInstalled(
+                installedURL: installed,
+                againstCopyURL: copy
+            )
+        )
+        // Identical logical content verifies.
+        try SQLiteFamilyManager.verifyInstalled(
+            installedURL: installed,
+            againstCopyURL: installed
+        )
+    }
 }

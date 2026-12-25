@@ -178,6 +178,29 @@ final class PairingDiagnosticsViewModelTests: XCTestCase {
         XCTAssertEqual(recovery.count, 1)
     }
 
+    func testClassicImportFailureKeepsPreviousFile() async throws {
+        let store = DevicePairingStore(
+            directory: tempRoot.appendingPathComponent("Pairing", isDirectory: true),
+            device: "test-device"
+        )
+        let good = try makeClassicPairing()
+        try store.importClassic(from: good)
+        let installed = try Data(contentsOf: URL(fileURLWithPath: store.importedClassicPath))
+
+        let bad = tempRoot.appendingPathComponent("Bad.plist")
+        try Data("not a plist".utf8).write(to: bad)
+        XCTAssertThrowsError(try store.importClassic(from: bad))
+        XCTAssertEqual(
+            try Data(contentsOf: URL(fileURLWithPath: store.importedClassicPath)),
+            installed
+        )
+
+        try store.removeImportedClassic()
+        XCTAssertFalse(store.hasImportedClassic())
+        // Removing an absent classic file is not an error.
+        try store.removeImportedClassic()
+    }
+
     private func makeSession() -> DevicePairingSession {
         DevicePairingSession(
             console: DeviceConsole(backend: UnavailableDeviceConsoleBackend()),

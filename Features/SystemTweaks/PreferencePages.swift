@@ -118,12 +118,24 @@ struct PreferencePageModel {
         }
         let repository: any PreferenceRepositoryProtocol = services.preferences
         var result = PreferenceDraft()
-        for domain in Set(items.map(\.domain)) {
-            let values = try await repository.readDictionary(for: domain)
-            for item in items where item.domain == domain {
-                result.states[item.key] = item.onValue == nil
-                    ? item.matches(in: values) : values[item.key] == item.effectiveOnValue
+        // A tweak with companion domains is only "on" when the primary
+        // AND every companion domain agree. Reading the primary alone
+        // hides divergence (e.g. Global set, SpringBoard missing) and
+        // makes Apply a no-op that can never repair it.
+        var dictionaries: [PreferenceDomain: [String: PlistTypedValue]] = [:]
+        for item in items {
+            var isOn = true
+            for domain in [item.domain] + item.companionDomains {
+                if dictionaries[domain] == nil {
+                    dictionaries[domain] = try await repository.readDictionary(for: domain)
+                }
+                let values = dictionaries[domain] ?? [:]
+                let matches = item.onValue == nil
+                    ? item.matches(in: values)
+                    : values[item.key] == item.effectiveOnValue
+                isOn = isOn && matches
             }
+            result.states[item.key] = isOn
         }
         return result
     }

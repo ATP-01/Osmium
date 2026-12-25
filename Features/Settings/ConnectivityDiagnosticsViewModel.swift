@@ -315,17 +315,27 @@ final class ConnectivityDiagnosticsViewModel {
     func clearLog() async {
         actionMessage = nil
         actionError = nil
-        await sessionLog.clear()
+        do {
+            try await sessionLog.clear()
+        } catch {
+            actionError = error.localizedDescription
+        }
         await refreshLog()
-        if logEntryCount == 0 {
-            actionMessage = NSLocalizedString("diagnostics.log.cleared", comment: "")
-        } else {
-            actionError = NSLocalizedString("diagnostics.log.clear_failed", comment: "")
+        if actionError == nil {
+            if logEntryCount == 0 {
+                actionMessage = NSLocalizedString("diagnostics.log.cleared", comment: "")
+            } else {
+                actionError = NSLocalizedString("diagnostics.log.clear_failed", comment: "")
+            }
         }
     }
 
     func markAnomalyReportSeen() async {
-        await sessionLog.markAnomalyReportSeen()
+        do {
+            try await sessionLog.markAnomalyReportSeen()
+        } catch {
+            actionError = error.localizedDescription
+        }
         await refreshLog()
     }
 

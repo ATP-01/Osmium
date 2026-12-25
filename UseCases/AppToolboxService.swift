@@ -203,15 +203,19 @@ public struct AppCacheCleanRequest: Sendable, Hashable {
     public let entries: [CacheScanEntry]
     public let exclusions: CacheExclusionPolicy
     public let customTargets: [CacheCustomTarget]
+    /// Scan start time; items modified after it are kept.
+    public let scannedAt: Date?
 
     public init(
         entries: [CacheScanEntry],
         exclusions: CacheExclusionPolicy = CacheExclusionPolicy(),
-        customTargets: [CacheCustomTarget] = []
+        customTargets: [CacheCustomTarget] = [],
+        scannedAt: Date? = nil
     ) {
         self.entries = entries
         self.exclusions = exclusions
         self.customTargets = customTargets
+        self.scannedAt = scannedAt
     }
 }
 
@@ -746,13 +750,31 @@ public final class AppToolboxService: Sendable {
             includeGroups: false,
             cancellation: cancellation
         )
-        let report = session.cacheScanner.scan(
+        let scanned = session.cacheScanner.scan(
             instances: instances,
             customTargets: request.customTargets,
             crashLogPaths: request.includeCrashLogs ? session.grant.crashLogPaths : [],
             exclusions: request.exclusions,
             minimumDisplayBytes: request.minimumDisplayBytes,
             cancellation: cancellation
+        )
+        // Denied roots are named in the report: an empty section caused
+        // by a refused root must not read as "nothing to clean".
+        let deniedNotes = session.grant.deniedRoots.map { state in
+            "\(state.name) (\(state.path)) unavailable: \(state.reason ?? "access denied")"
+        }
+        let report = deniedNotes.isEmpty ? scanned : CacheScanReport(
+            entries: scanned.entries,
+            checkedContainers: scanned.checkedContainers,
+            limitedContainers: scanned.limitedContainers,
+            excludedCount: scanned.excludedCount,
+            totalReclaimableLogicalBytes: scanned.totalReclaimableLogicalBytes,
+            totalReclaimableAllocatedBytes: scanned.totalReclaimableAllocatedBytes,
+            totalHardLinkDuplicatesSkipped: scanned.totalHardLinkDuplicatesSkipped,
+            completed: scanned.completed,
+            cancelled: scanned.cancelled,
+            notes: scanned.notes + deniedNotes,
+            scannedAt: scanned.scannedAt
         )
         return AppCacheScanOutcome(report: report, instances: instances)
     }
@@ -768,7 +790,8 @@ public final class AppToolboxService: Sendable {
             entries: request.entries,
             exclusions: request.exclusions,
             activeCustomTargets: request.customTargets.isEmpty ? nil : request.customTargets,
-            cancellation: cancellation
+            cancellation: cancellation,
+            scannedAt: request.scannedAt
         )
         let outcome = try await scanCaches(
             session: session,

@@ -51,7 +51,7 @@ final class EditorDraftControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testReopenFailureKeepsTheDraftAfterARealWrite() async {
+    func testReopenFailureAfterSaveMovesBaselineAndReportsSaved() async {
         let controller = EditorDraftController()
         controller.markDraftChanged()
 
@@ -60,8 +60,15 @@ final class EditorDraftControllerTests: XCTestCase {
             reopen: { throw EditorError.verificationFailed("Reopen mismatch.") }
         )
 
-        XCTAssertTrue(controller.isDirty)
-        XCTAssertEqual(controller.failureMessage, "Reopen mismatch.")
+        // The save landed: the draft must not stay dirty, or a retry would
+        // fail against the moved generation forever.
+        XCTAssertFalse(controller.isDirty)
+        XCTAssertEqual(controller.appliedCount, 1)
+        XCTAssertNil(controller.successMessage)
+        XCTAssertTrue(
+            controller.failureMessage?.contains("Reopen mismatch.") == true,
+            "expected saved-but-reopen-failed message, got \(controller.failureMessage ?? "nil")"
+        )
     }
 
     @MainActor

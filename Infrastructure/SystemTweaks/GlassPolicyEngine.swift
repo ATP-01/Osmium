@@ -26,18 +26,34 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
         self.environment = environment
     }
 
-    /// Merged live state. `SB*` toggles reflect the springboard domain only —
-    /// that is the value SpringBoard actually reads, so a stale
-    /// `.GlobalPreferences`-only `true` must not present as "on". All other
-    /// keys (SwiftUI/Solarium switches and the opacity values) live in
-    /// `.GlobalPreferences`.
+    /// Merged live state. An `SB*` toggle is only "on" when the
+    /// springboard primary, the `.GlobalPreferences` mirror and every
+    /// companion key agree; divergence loads as off so toggling it on
+    /// rewrites (repairs) both domains instead of Apply seeing no
+    /// change. All other keys live in `.GlobalPreferences` with their
+    /// companions.
     public func load() async throws -> GlassPolicyState {
         let global = try await repository.readDictionary(for: .globalPreferences)
         let springboard = try await repository.readDictionary(for: .springboard)
         var toggles: [String: Bool] = [:]
         for item in GlassPolicyCatalog.allSwitches {
-            let source = item.key.hasPrefix("SB") ? springboard : global
-            toggles[item.key] = source[item.key]?.boolValue == true
+            if item.key.hasPrefix("SB") {
+                var isOn = springboard[item.key]?.boolValue == true
+                    && global[item.key]?.boolValue == true
+                for companion in item.companionKeys {
+                    isOn = isOn && global[companion]?.boolValue == true
+                    if companion.hasPrefix("SB") {
+                        isOn = isOn && springboard[companion]?.boolValue == true
+                    }
+                }
+                toggles[item.key] = isOn
+            } else {
+                var isOn = global[item.key]?.boolValue == true
+                for companion in item.companionKeys {
+                    isOn = isOn && global[companion]?.boolValue == true
+                }
+                toggles[item.key] = isOn
+            }
         }
         let specVal = global[GlassPolicyCatalog.specularOpacityKey]?.doubleValue
         let borderVal = global[GlassPolicyCatalog.borderOpacityKey]?.doubleValue

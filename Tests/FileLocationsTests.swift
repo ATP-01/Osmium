@@ -8,11 +8,17 @@ import XCTest
 private actor FileLocationsAccessSpy: SystemAccess {
     let root: URL
     let failure: SystemAccessError?
+    let failingTargetNames: Set<String>
     private(set) var acquisitions: [String] = []
 
-    init(root: URL, failure: SystemAccessError? = nil) {
+    init(
+        root: URL,
+        failure: SystemAccessError? = nil,
+        failingTargetNames: Set<String> = []
+    ) {
         self.root = root
         self.failure = failure
+        self.failingTargetNames = failingTargetNames
     }
 
     func acquire(
@@ -25,6 +31,9 @@ private actor FileLocationsAccessSpy: SystemAccess {
     ) async throws -> any AccessLease {
         acquisitions.append(String(describing: target))
         if let failure { throw failure }
+        if failingTargetNames.contains(where: { String(describing: target).contains($0) }) {
+            throw SystemAccessError.permissionDenied
+        }
         let grant = try DirectoryGrant(source: route, url: root, directory: directory)
         let lease = DirectoryWorkspace(grant: grant, actions: actions, lifetime: lifetime)
         await lease.scheduleExpiry()
@@ -88,8 +97,37 @@ final class FileLocationsTests: XCTestCase {
         guard case .privateDirectory(let path) = subdir.target else {
             return XCTFail("expected privateDirectory target")
         }
-        XCTAssertEqual(path, "/private/var/mobile/Library/SpringBoard")
+        // Leaf directories are granted at their ancestor root and reached
+        // by relative components, never by consuming a leaf extension.
+        XCTAssertEqual(path, "/private/var/mobile/Library")
+        XCTAssertEqual(subdir.directory, ["SpringBoard"])
         XCTAssertEqual(subdir.route, .hotd0g)
+
+        for (root, leaf, expectedDirectory) in [
+            ("/private/var/mobile/Containers/Data/Application",
+             "/private/var/mobile/Containers/Data/Application/ABC/Documents",
+             ["ABC", "Documents"]),
+            ("/private/var/mobile/Containers/Shared/AppGroup",
+             "/private/var/mobile/Containers/Shared/AppGroup/ABC",
+             ["ABC"]),
+            ("/private/var/containers/Shared/SystemGroup",
+             "/private/var/containers/Shared/SystemGroup/systemgroup.example",
+             ["systemgroup.example"]),
+            ("/private/var/containers/Bundle/Application",
+             "/private/var/containers/Bundle/Application/ABC",
+             ["ABC"])
+        ] {
+            let mapped = try PrivilegedDirectoryAccess.request(
+                access: .privateDirectory(rootPath: root),
+                path: leaf,
+                route: .auto
+            )
+            guard case .privateDirectory(let granted) = mapped.target else {
+                return XCTFail("expected privateDirectory target for \(leaf)")
+            }
+            XCTAssertEqual(granted, root)
+            XCTAssertEqual(mapped.directory, expectedDirectory)
+        }
 
         let passes = FileLocationAccess.passes(
             rootPath: "/private/var/mobile/Library/Passes/Cards"
@@ -102,6 +140,17 @@ final class FileLocationsTests: XCTestCase {
         guard case .passes = cards.target else {
             return XCTFail("expected passes target at the cards root")
         }
+        XCTAssertEqual(cards.directory, [])
+
+        let passSubdir = try PrivilegedDirectoryAccess.request(
+            access: passes,
+            path: "/private/var/mobile/Library/Passes/Cards/pass-1",
+            route: .auto
+        )
+        guard case .passes = passSubdir.target else {
+            return XCTFail("expected passes target for a pass subdirectory")
+        }
+        XCTAssertEqual(passSubdir.directory, ["pass-1"])
 
         let group = FileLocationAccess.appGroup(
             identifier: "group.atp01.osmium",
@@ -284,5 +333,17 @@ final class FileLocationsTests: XCTestCase {
         }
         XCTAssertEqual(message, SystemAccessError.permissionDenied.localizedDescription)
         XCTAssertEqual(denied.lastLogLine, "[hotd0g] probe line")
+
+        // Mixed results are partial, not a binary not-granted verdict.
+        let partial = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(root: root, failingTargetNames: ["passes"]),
+            documentsRootURL: root
+        )
+        await partial.check()
+        guard case .partial(let grantedAreas, let deniedAreas) = partial.state else {
+            return XCTFail("expected partial, got \(partial.state)")
+        }
+        XCTAssertTrue(grantedAreas.contains("Library"))
+        XCTAssertEqual(deniedAreas, ["Wallet Passes"])
     }
 }

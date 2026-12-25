@@ -295,21 +295,21 @@ public struct PairingDiagnosticsModuleView: View {
                 } label: {
                     Label("diagnostics.action.import_classic", systemImage: "doc.badge.plus")
                 }
-                .disabled(model.isPairingActionRunning)
+                .disabled(model.isPairingActionRunning || model.isPairingActive)
                 .accessibilityIdentifier("diagnostics.importClassic")
 
                 if model.hasClassicPairing {
                     Button("diagnostics.action.remove_classic", role: .destructive) {
                         Task { await model.removeClassicPairing() }
                     }
-                    .disabled(model.isPairingActionRunning)
+                    .disabled(model.isPairingActionRunning || model.isPairingActive)
                 }
 
                 if model.record != nil || model.hasClassicPairing {
                     Button("diagnostics.action.forget_pairing", role: .destructive) {
                         showForgetConfirmation = true
                     }
-                    .disabled(model.isPairingActionRunning)
+                    .disabled(model.isPairingActionRunning || model.isPairingActive)
                 }
 
                 Button {

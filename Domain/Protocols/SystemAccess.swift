@@ -92,6 +92,13 @@ struct AccessEntry: Sendable {
 
 protocol AccessLease: WorkspaceFileSystemProtocol {
     var route: AccessRoute { get }
+    /// True once the lease expired or was closed; holders must re-acquire
+    /// instead of reusing a dead lease forever.
+    var isEnded: Bool { get async }
+    /// Moves a staged file onto a target that must not already exist.
+    /// Throws `.alreadyExists` instead of overwriting a file that appeared
+    /// after the caller checked.
+    func atomicCreateExclusive(stagedRelativePath: String, targetRelativePath: String) async throws
     var capabilities: [AccessAction: AccessCapability] { get async }
     func list() async throws -> [AccessEntry]
     func read(_ name: String) async throws -> Data

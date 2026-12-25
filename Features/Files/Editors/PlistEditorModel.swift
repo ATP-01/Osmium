@@ -239,14 +239,19 @@ public final class PlistEditorModel {
         let expectedGeneration = snapshot.sourceGeneration
 
         await controller.commit({
-            let result = try await services.documentCodec.savePlist(
-                value,
-                format: snapshot.format,
-                to: target.url,
-                expectedGeneration: expectedGeneration,
-                context: target.writeContext(note: "Property list save"),
-                writer: services.journalBridge
-            )
+            let result = try await PrivilegedDirectoryAccess.withAncestorLease(
+                forFileAt: target.url,
+                isInsideDocuments: target.isInsideDocuments
+            ) {
+                try await services.documentCodec.savePlist(
+                    value,
+                    format: snapshot.format,
+                    to: target.url,
+                    expectedGeneration: expectedGeneration,
+                    context: target.writeContext(note: "Property list save"),
+                    writer: services.journalBridge
+                )
+            }
             return result.receipt
         }, reopen: { [weak self] in
             guard let self else { return }

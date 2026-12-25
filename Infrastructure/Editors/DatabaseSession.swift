@@ -583,6 +583,138 @@ public enum SQLiteFamilyManager {
         guard rc == SQLITE_OK else {
             throw EditorError.sqliteError(code: rc, message: sqliteErrorMessage(destDB))
         }
+        // Fold any destination WAL back into the main file explicitly, so
+        // the installed database is self-contained and a later read-only
+        // verification (which may not be able to create -shm) sees the
+        // same content. If another connection keeps the checkpoint busy,
+        // the read-only verification that follows is the arbiter: it
+        // either sees the WAL content and passes, or fails and the save
+        // rolls back. Throwing here would misreport a written database
+        // as a plain failure.
+        _ = runPragmaInts(db: destDB, sql: "PRAGMA wal_checkpoint(TRUNCATE)", count: 3)
+    }
+
+    /// Verifies the installed database through a fresh read-only
+    /// connection: quick_check plus a logical comparison (schema and
+    /// per-table row sets) against the edited copy. Reading the copy
+    /// back instead would only prove the copy is self-consistent.
+    static func verifyInstalled(
+        installedURL: URL,
+        againstCopyURL copyURL: URL
+    ) throws {
+        let canonical = POSIXFileIO.canonicalVarURL(installedURL)
+        var db: OpaquePointer?
+        let openRC = canonical.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+            guard let ptr else { return SQLITE_CANTOPEN }
+            return sqlite3_open_v2(
+                ptr,
+                &db,
+                SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW,
+                nil
+            )
+        }
+        guard openRC == SQLITE_OK, let db else {
+            let msg = db.map(sqliteErrorMessage) ?? sqliteString(sqlite3_errstr(openRC))
+            if let db { sqlite3_close(db) }
+            throw EditorError.verificationFailed(
+                "Could not open installed database read-only for verification: \(msg)"
+            )
+        }
+        defer { sqlite3_close(db) }
+
+        if let problem = quickCheck(db: db) {
+            throw EditorError.sqliteIntegrityFailed(
+                "Installed database failed SQLite quick_check: \(problem)"
+            )
+        }
+
+        let copyURI = URL(fileURLWithPath: copyURL.path).absoluteString + "?mode=ro"
+        let quoted = "'" + copyURI.replacingOccurrences(of: "'", with: "''") + "'"
+        guard sqlite3_exec(db, "ATTACH DATABASE \(quoted) AS osmium_copy", nil, nil, nil) == SQLITE_OK else {
+            throw EditorError.verificationFailed(
+                "Could not attach edited copy for comparison: \(sqliteErrorMessage(db))"
+            )
+        }
+        defer { sqlite3_exec(db, "DETACH DATABASE osmium_copy", nil, nil, nil) }
+
+        func differenceCount(_ sql: String) throws -> Int64 {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw EditorError.verificationFailed(
+                    "Installed database comparison failed: \(sqliteErrorMessage(db))"
+                )
+            }
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_step(stmt) == SQLITE_ROW else {
+                throw EditorError.verificationFailed(
+                    "Installed database comparison failed: \(sqliteErrorMessage(db))"
+                )
+            }
+            return sqlite3_column_int64(stmt, 0)
+        }
+
+        let schemaDiff = try differenceCount(
+            """
+            SELECT
+              (SELECT COUNT(*) FROM (
+                 SELECT type, name, tbl_name, sql FROM main.sqlite_master
+                 EXCEPT
+                 SELECT type, name, tbl_name, sql FROM osmium_copy.sqlite_master))
+              +
+              (SELECT COUNT(*) FROM (
+                 SELECT type, name, tbl_name, sql FROM osmium_copy.sqlite_master
+                 EXCEPT
+                 SELECT type, name, tbl_name, sql FROM main.sqlite_master))
+            """
+        )
+        guard schemaDiff == 0 else {
+            throw EditorError.verificationFailed(
+                "Installed database schema does not match the edited copy."
+            )
+        }
+
+        var tables: [String] = []
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            db,
+            "SELECT name FROM main.sqlite_master WHERE type = 'table' ORDER BY name",
+            -1,
+            &stmt,
+            nil
+        ) == SQLITE_OK, let stmt else {
+            throw EditorError.verificationFailed(
+                "Could not list installed tables: \(sqliteErrorMessage(db))"
+            )
+        }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let text = sqlite3_column_text(stmt, 0) {
+                tables.append(sqliteString(UnsafeRawPointer(text).assumingMemoryBound(to: CChar.self)))
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        for table in tables {
+            let quotedTable = quoteIdentifier(table)
+            let diff = try differenceCount(
+                """
+                SELECT
+                  (SELECT COUNT(*) FROM (
+                     SELECT * FROM main.\(quotedTable)
+                     EXCEPT
+                     SELECT * FROM osmium_copy.\(quotedTable)))
+                  +
+                  (SELECT COUNT(*) FROM (
+                     SELECT * FROM osmium_copy.\(quotedTable)
+                     EXCEPT
+                     SELECT * FROM main.\(quotedTable)))
+                """
+            )
+            guard diff == 0 else {
+                throw EditorError.verificationFailed(
+                    "Installed table \(table) does not match the edited copy."
+                )
+            }
+        }
     }
 
     private static func writeDataReplacingFile(_ data: Data, to targetURL: URL) throws {
@@ -1217,29 +1349,52 @@ public actor DatabaseSession: DatabaseSessionProtocol {
             )
         }
 
+        var installed = false
         do {
             if let prepared, let journalBridge {
                 try await journalBridge.markWriting(transactionID: prepared.transactionID)
             }
             try SQLiteFamilyManager.installCopy(handle, into: sourceURL)
-            if let prepared, let journalBridge {
-                try await journalBridge.markVerifying(transactionID: prepared.transactionID)
-            }
+            installed = true
+
+            // Verify the installed database itself, read-only, against
+            // the edited copy — not the copy against itself.
+            try SQLiteFamilyManager.verifyInstalled(
+                installedURL: sourceURL,
+                againstCopyURL: copyURL
+            )
 
             guard let updatedState = SQLiteFamilyManager.sourceState(at: sourceURL) else {
                 throw EditorError.verificationFailed("Could not restat saved SQLite database.")
             }
 
+            // From here the database is written and verified. A journal
+            // failure must not be reported as a plain save failure.
             var commitReceipt: EditorCommitReceipt?
+            var journalErrorMessage: String?
             if let prepared, let journalBridge {
-                let committedData = try Data(contentsOf: copyURL, options: .uncached)
-                commitReceipt = try await journalBridge.completeTransaction(
-                    prepared,
-                    context: writeContext,
-                    committedData: committedData,
-                    companionAfterEntries: [],
-                    commitDirection: .postWriteCommit
-                )
+                do {
+                    try await journalBridge.markVerifying(transactionID: prepared.transactionID)
+                    // Version blob is the logical content (the copy);
+                    // verification above already checked the installed
+                    // file independently. Reading only the main file
+                    // here would miss any frames still in -wal.
+                    let committedData = try Data(contentsOf: copyURL, options: .uncached)
+                    commitReceipt = try await journalBridge.completeTransaction(
+                        prepared,
+                        context: writeContext,
+                        committedData: committedData,
+                        companionAfterEntries: [],
+                        commitDirection: .postWriteCommit
+                    )
+                } catch {
+                    journalErrorMessage = error.localizedDescription
+                    await journalBridge.failTransaction(
+                        prepared,
+                        errorMessage: "Database installed and verified, but journal completion failed: \(error.localizedDescription)",
+                        needsManualResolution: true
+                    )
+                }
             }
 
             sourceState = updatedState
@@ -1248,9 +1403,59 @@ public actor DatabaseSession: DatabaseSessionProtocol {
                 newSourceState: updatedState,
                 backupDirectoryURL: backupUnitDir,
                 logicalBackupMainURL: logicalBackupMainURL,
-                commitReceipt: commitReceipt
+                commitReceipt: commitReceipt,
+                journalErrorMessage: journalErrorMessage
             )
         } catch {
+            if installed {
+                // Verification (or restat) failed after the install:
+                // roll the previous logical backup back in and verify
+                // that, instead of leaving a bad database behind.
+                do {
+                    var backupDB: OpaquePointer?
+                    let openRC = logicalTempURL.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+                        guard let ptr else { return SQLITE_CANTOPEN }
+                        return sqlite3_open_v2(
+                            ptr,
+                            &backupDB,
+                            SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW,
+                            nil
+                        )
+                    }
+                    guard openRC == SQLITE_OK, let backupDB else {
+                        if let backupDB { sqlite3_close(backupDB) }
+                        throw EditorError.sqliteError(code: openRC, message: "Could not open rollback backup.")
+                    }
+                    defer { sqlite3_close(backupDB) }
+                    try SQLiteFamilyManager.installCopy(backupDB, into: sourceURL)
+                    try SQLiteFamilyManager.verifyInstalled(
+                        installedURL: sourceURL,
+                        againstCopyURL: logicalTempURL
+                    )
+                    sourceState = SQLiteFamilyManager.sourceState(at: sourceURL)
+                    if let prepared, let journalBridge {
+                        await journalBridge.failTransaction(
+                            prepared,
+                            errorMessage: "Rolled back after install verification error: \(error.localizedDescription)",
+                            needsManualResolution: false
+                        )
+                    }
+                } catch let rollbackError {
+                    sourceState = SQLiteFamilyManager.sourceState(at: sourceURL)
+                    if let prepared, let journalBridge {
+                        await journalBridge.failTransaction(
+                            prepared,
+                            errorMessage: "Rollback failed: \(rollbackError.localizedDescription)",
+                            needsManualResolution: true
+                        )
+                    }
+                    throw EditorError.rollbackFailed(
+                        original: error.localizedDescription,
+                        rollback: rollbackError.localizedDescription
+                    )
+                }
+                throw error
+            }
             if let prepared, let journalBridge {
                 await journalBridge.failTransaction(
                     prepared,

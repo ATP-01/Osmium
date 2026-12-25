@@ -128,6 +128,7 @@ public final class TextEditorModel {
         let codec = services.documentCodec
         let bridge = services.journalBridge
 
+        let insideDocuments = target.isInsideDocuments
         await controller.commit({
             let encoded = try codec.encodeText(text, preserving: metadata)
             guard Int64(encoded.count) <= Self.maxEditableBytes else {
@@ -136,12 +137,23 @@ public final class TextEditorModel {
                     limit: Self.maxEditableBytes
                 )
             }
-            let result = try await bridge.saveDocumentData(
-                encoded,
-                to: url,
-                expectedGeneration: expectedGeneration,
-                context: context
-            )
+            // Renew the ancestor lease right before writing: the directory
+            // lease held by the browser may have expired while editing.
+            let result = try await PrivilegedDirectoryAccess.withAncestorLease(
+                forFileAt: url,
+                isInsideDocuments: insideDocuments
+            ) {
+                try await bridge.saveDocumentData(
+                    encoded,
+                    to: url,
+                    expectedGeneration: expectedGeneration,
+                    context: context
+                )
+            }
+            // Move the baseline now that the save landed, so a reopen
+            // failure does not leave a stale generation behind.
+            self.generation = result.generation
+            self.baselineText = text
             return result.receipt
         }, reopen: { [weak self] in
             guard let self else { return }

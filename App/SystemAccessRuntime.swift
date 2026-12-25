@@ -51,14 +51,16 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
         // the operation walks.
         let acquireRoot: URL
         switch location {
-        case .carPlayWallpaperCache:
+        case .carPlayWallpaperCache, .posterBoardContainer:
+            // Both containers live under Data/Application; grant that
+            // ancestor like CarPlay instead of the container leaf.
             acquireRoot = URL(
                 fileURLWithPath: "/private/var/mobile/Containers/Data/Application",
                 isDirectory: true)
         case .springBoard, .webClips:
             acquireRoot = URL(
                 fileURLWithPath: "/private/var/mobile/Library", isDirectory: true)
-        case .posterBoardContainer, .custom:
+        case .custom:
             acquireRoot = root
         }
         let lease = try await access.acquire(
@@ -295,10 +297,9 @@ struct LiveSystemTweakAccessProvider: SystemTweakAccessProvider {
 /// each container root through the existing SystemAccess engine and holds the
 /// leases for the grant's lifetime, so plain path access by the app engines
 /// is covered by the consumed extensions (same pattern as the appearance
-/// authorizer). The application data root is required: if it cannot be
-/// acquired the honest engine error is surfaced instead of an empty catalog.
-/// Secondary roots are best-effort; a root that refuses simply enumerates
-/// empty through `DirectPosixContainerAccess`.
+/// authorizer). Roots are independently optional and each outcome is
+/// carried on the grant; acquisition only fails when every root refuses,
+/// so a partial grant never masquerades as an empty catalog.
 actor SystemAppRootAccessProvider: AppRootAccessProvider {
     private let access: any SystemAccess
     private let routes: SystemAccessRouteStore
@@ -319,29 +320,66 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
     func acquireAppRoots() async throws -> AppAuthorizedRootGrant {
         let route = routes.route
         var leases: [any AccessLease] = []
-        do {
-            leases.append(try await acquireRoot(roots.applicationDataRoot, route: route))
-        } catch {
-            throw AppRootAccessError.denied(error.localizedDescription)
-        }
-        for path in [roots.pluginDataRoot, roots.appGroupRoot, roots.bundleRoot] {
-            if let lease = try? await acquireRoot(path, route: route) {
-                leases.append(lease)
+        // Roots are independently optional: a refused application-data
+        // root must not discard a granted bundle/app-group root, and
+        // every refusal is carried on the grant with its reason.
+        let namedRoots: [(name: String, path: String)] = [
+            ("App Data", roots.applicationDataRoot),
+            ("Plug-ins", roots.pluginDataRoot),
+            ("App Groups", roots.appGroupRoot),
+            ("App Bundles", roots.bundleRoot)
+        ]
+        var rootStates: [AppRootAccessState] = []
+        for root in namedRoots {
+            do {
+                leases.append(try await acquireRoot(root.path, route: route))
+                rootStates.append(AppRootAccessState(
+                    name: root.name, path: root.path, granted: true
+                ))
+            } catch {
+                rootStates.append(AppRootAccessState(
+                    name: root.name, path: root.path, granted: false,
+                    reason: error.localizedDescription
+                ))
             }
         }
+        guard rootStates.contains(where: \.granted) else {
+            let reasons = rootStates.compactMap { state in
+                state.reason.map { "\(state.name): \($0)" }
+            }.joined(separator: "; ")
+            throw AppRootAccessError.denied(reasons)
+        }
         // Crash logs: try the leaf directory first, then the Library
-        // ancestor grant iOS accepts for refused Library leaves. Failure is
-        // reported on the grant so the Cleaner can disable its toggle with
-        // a reason instead of scanning nothing.
+        // ancestor grant iOS accepts for refused Library leaves. The
+        // directory is listed before availability is claimed; a lease
+        // alone does not prove the CrashReporter directory is readable.
+        // Failure is reported on the grant so the Cleaner can disable
+        // its toggle with a reason instead of scanning nothing.
         var crashLogPaths: [String] = []
         var crashLogUnavailableReason: String?
         do {
-            leases.append(try await acquireRoot(AppCrashLogLocation.directoryPath, route: route))
-            crashLogPaths = [AppCrashLogLocation.directoryPath]
+            let lease = try await acquireRoot(AppCrashLogLocation.directoryPath, route: route)
+            do {
+                _ = try await lease.list()
+                leases.append(lease)
+                crashLogPaths = [AppCrashLogLocation.directoryPath]
+            } catch {
+                await lease.close()
+                throw error
+            }
         } catch {
             do {
-                leases.append(try await acquireRoot(AppCrashLogLocation.libraryRootPath, route: route))
-                crashLogPaths = [AppCrashLogLocation.directoryPath]
+                let lease = try await acquireRoot(AppCrashLogLocation.libraryRootPath, route: route)
+                do {
+                    _ = try FileManager.default.contentsOfDirectory(
+                        atPath: AppCrashLogLocation.directoryPath
+                    )
+                    leases.append(lease)
+                    crashLogPaths = [AppCrashLogLocation.directoryPath]
+                } catch {
+                    await lease.close()
+                    throw error
+                }
             } catch {
                 crashLogUnavailableReason = error.localizedDescription
             }
@@ -353,7 +391,8 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
             access: containerAccess,
             crashLogPaths: crashLogPaths,
             protectedSystemPrefixes: AppCrashLogLocation.protectedSystemPrefixes,
-            crashLogUnavailableReason: crashLogUnavailableReason
+            crashLogUnavailableReason: crashLogUnavailableReason,
+            rootStates: rootStates
         )
     }
 

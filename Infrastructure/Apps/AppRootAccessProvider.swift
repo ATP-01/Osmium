@@ -26,6 +26,23 @@ public enum AppCrashLogLocation {
     ]
 }
 
+/// Per-root outcome of an app-root acquisition. Roots are independent:
+/// one refused root must not hide the others, and a denied root must be
+/// visible where its absence would otherwise look like an empty catalog.
+public struct AppRootAccessState: Sendable, Equatable, Hashable {
+    public let name: String
+    public let path: String
+    public let granted: Bool
+    public let reason: String?
+
+    public init(name: String, path: String, granted: Bool, reason: String? = nil) {
+        self.name = name
+        self.path = path
+        self.granted = granted
+        self.reason = reason
+    }
+}
+
 public struct AppAuthorizedRootGrant: Sendable {
     public let roots: AppContainerRoots
     public let access: any AppContainerAccessProtocol
@@ -35,19 +52,25 @@ public struct AppAuthorizedRootGrant: Sendable {
     /// empty because acquisition failed. Surfaced in the Cleaner instead of
     /// letting the toggle silently do nothing.
     public let crashLogUnavailableReason: String?
+    /// Granted/denied outcome per root, in acquisition order.
+    public let rootStates: [AppRootAccessState]
+
+    public var deniedRoots: [AppRootAccessState] { rootStates.filter { !$0.granted } }
 
     public init(
         roots: AppContainerRoots,
         access: any AppContainerAccessProtocol,
         crashLogPaths: [String] = [],
         protectedSystemPrefixes: Set<String> = [],
-        crashLogUnavailableReason: String? = nil
+        crashLogUnavailableReason: String? = nil,
+        rootStates: [AppRootAccessState] = []
     ) {
         self.roots = roots
         self.access = access
         self.crashLogPaths = crashLogPaths
         self.protectedSystemPrefixes = protectedSystemPrefixes
         self.crashLogUnavailableReason = crashLogUnavailableReason
+        self.rootStates = rootStates
     }
 }
 

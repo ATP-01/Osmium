@@ -223,6 +223,7 @@
 "version.restore.confirm_message" = "将先备份当前文件状态，再原子恢复并校验 SHA-256。";
 "version.restore.confirm_absent_message" = "将先备份当前文件，再移除目标文件以恢复其初始缺失状态。";
 "version.restore.editor_file_unavailable" = "暂不支持恢复 Documents 之外文件的版本。此版本仅保留供查看，无法在此写回。";
+"version.restore.unavailable_here" = "此版本无法从版本库恢复，请在创建它的模块中恢复。";
 "version.direction.pre_write_backup" = "写前备份";
 "version.direction.post_write_commit" = "已提交";
 "version.direction.pre_restore_backup" = "恢复前备份";
@@ -244,6 +245,7 @@
 "recovery.sheet.after_sha" = "预期写入后";
 "recovery.sheet.observed_sha" = "磁盘当前值";
 "recovery.sheet.warning" = "磁盘当前内容既不匹配写入前基线，也不匹配预期写入结果。已阻止自动覆盖以避免数据丢失。";
+"recovery.sheet.non_local_warning" = "此事务的目标位置无法通过通用恢复访问。请在对应模块中恢复，或在此保留当前状态以解除阻塞（不会校验文件）。";
 "recovery.sheet.actions" = "处理方式";
 "recovery.choice.keep_external" = "保留外部文件";
 "recovery.choice.force_restore" = "备份外部状态并恢复写前备份";
@@ -585,6 +587,9 @@
 "cleaner.action.select_all" = "全选可选项";
 "cleaner.action.clear_selection" = "清空选择";
 "cleaner.action.apply" = "应用";
+"cleaner.confirm.message_format" = "将永久删除所选 %lld 个缓存条目的内容（约 %@）。扫描后修改的项目会被保留。";
+"cleaner.confirm.delete" = "删除";
+"cleaner.confirm.title" = "删除所选缓存？";
 "cleaner.action.retry_apply" = "重试应用";
 "cleaner.action.discard" = "放弃更改";
 "cleaner.authorization_required" = "尚未获得容器访问授权。接入已授权的应用根目录提供方之前，扫描与清理其他应用缓存保持禁用。";
@@ -1421,6 +1426,9 @@
 "editor.commit.verified" = "已写入并校验 · %@ · %@";
 "editor.commit.verified_no_receipt" = "已写入并校验。";
 "editor.commit.in_progress" = "正在应用并校验，请等待完成后再编辑。";
+"editor.commit.saved_reopen_failed" = "已保存，但重新打开失败：%@。请重新打开文件再继续编辑。";
+"editor.sqlite.saved_restat_changed" = "数据库已保存并校验，但重新检查时文件状态已变化。请重新打开后再编辑。";
+"editor.sqlite.saved_journal_failed" = "数据库已保存并校验，但版本日志未能完成：%@";
 "editor.header.locked" = "已锁定";
 "editor.header.truncated" = "截断预览";
 "editor.mode.auto" = "自动识别";
@@ -1980,3 +1988,10 @@
 "shortcuts.inbox.unavailable" = "分享收件箱不可用：无法打开共享 App Group 容器。附件只能在 Osmium 内添加，没有分享扩展。";
 "config.resume.none" = "没有等待恢复的中断迁移。";
 "config.store.tools.stored_only" = "导入的工具配置仅用于迁移与导出存储，不会应用到 Osmium 自身设置。";
+
+"home.access.partial.title" = "特权访问不完整";
+"home.access.partial.message" = "部分系统区域可达、部分不可达，说明签名证书确实授予了访问权限。换 bundle ID 重装解决不了问题；缺失的是下面列出的被拒区域。";
+"home.access.partial.granted_format" = "可达：%@";
+"home.access.partial.denied_format" = "被拒：%@";
+
+"settings.recovery.blocked_format" = "%lld 个中断事务需要手动处理。";

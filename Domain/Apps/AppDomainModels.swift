@@ -850,6 +850,8 @@ public struct CacheScanReport: Codable, Sendable, Hashable {
     public let completed: Bool
     public let cancelled: Bool
     public let notes: [String]
+    /// When the scan started; cleaning skips items modified after this.
+    public let scannedAt: Date?
 
     public init(
         entries: [CacheScanEntry],
@@ -861,7 +863,8 @@ public struct CacheScanReport: Codable, Sendable, Hashable {
         totalHardLinkDuplicatesSkipped: Int = 0,
         completed: Bool,
         cancelled: Bool,
-        notes: [String] = []
+        notes: [String] = [],
+        scannedAt: Date? = nil
     ) {
         self.entries = entries
         self.checkedContainers = checkedContainers
@@ -873,6 +876,7 @@ public struct CacheScanReport: Codable, Sendable, Hashable {
         self.completed = completed
         self.cancelled = cancelled
         self.notes = notes
+        self.scannedAt = scannedAt
     }
 }
 

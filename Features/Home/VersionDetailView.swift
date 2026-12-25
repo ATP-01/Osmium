@@ -25,13 +25,16 @@ public struct VersionDetailView: View {
         version.assetID.hasPrefix("documents:")
     }
 
-    /// Privileged editor files (outside Documents) record versions under an
-    /// `editor-file:` asset. Neither restore route can write those back: the
-    /// document route is confined to Documents and the validation route would
-    /// target a same-named validation file. Restore stays honestly disabled
-    /// for them instead of silently restoring the wrong file.
-    private func isEditorFileAsset(_ version: VersionRecord) -> Bool {
-        version.assetID.hasPrefix("editor-file:")
+    /// Only Documents files and write-validation assets can be restored
+    /// from here. Every other asset (privileged editor files, Wallet
+    /// cards, preference domains, appearance files, ...) records
+    /// versions too, but neither restore route can write those back:
+    /// the document route is confined to Documents and the validation
+    /// route would target a same-named validation file and report a
+    /// fake verified restore. Restore stays honestly disabled for them.
+    private func isRestorableHere(_ version: VersionRecord) -> Bool {
+        version.assetID.hasPrefix("documents:")
+            || version.assetID.hasPrefix("write-validation:")
     }
 
     public var body: some View {
@@ -118,10 +121,10 @@ public struct VersionDetailView: View {
                                     .frame(maxWidth: .infinity, minHeight: 44)
                             }
                         }
-                        .disabled(isRestoring || isLoadingContent || isEditorFileAsset(version))
+                        .disabled(isRestoring || isLoadingContent || !isRestorableHere(version))
                     } footer: {
-                        if isEditorFileAsset(version) {
-                            Text("version.restore.editor_file_unavailable")
+                        if !isRestorableHere(version) {
+                            Text("version.restore.unavailable_here")
                         }
                     }
                 }
@@ -174,9 +177,9 @@ public struct VersionDetailView: View {
         errorMessage = nil
         defer { isLoadingContent = false }
         do {
-            // No snapshot route exists for editor-file assets; fetching one
-            // would read an unrelated validation file with the same name.
-            currentSnapshot = isEditorFileAsset(version)
+            // No snapshot route exists for non-restorable assets; fetching
+            // one would read an unrelated validation file with the same name.
+            currentSnapshot = !isRestorableHere(version)
                 ? nil
                 : try await fetchCurrentSnapshot(for: version)
             if version.existed {
@@ -193,8 +196,8 @@ public struct VersionDetailView: View {
 
     private func prepareRestoreConfirmation(for version: VersionRecord) async {
         errorMessage = nil
-        guard !isEditorFileAsset(version) else {
-            errorMessage = NSLocalizedString("version.restore.editor_file_unavailable", comment: "")
+        guard isRestorableHere(version) else {
+            errorMessage = NSLocalizedString("version.restore.unavailable_here", comment: "")
             return
         }
         if currentSnapshot == nil {
@@ -209,8 +212,8 @@ public struct VersionDetailView: View {
     }
 
     private func performRestore(version: VersionRecord) async {
-        guard !isEditorFileAsset(version) else {
-            errorMessage = NSLocalizedString("version.restore.editor_file_unavailable", comment: "")
+        guard isRestorableHere(version) else {
+            errorMessage = NSLocalizedString("version.restore.unavailable_here", comment: "")
             return
         }
         isRestoring = true

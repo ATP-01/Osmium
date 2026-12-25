@@ -148,6 +148,34 @@ final class ConnectivityFileActionTests: XCTestCase {
         XCTAssertEqual(try inbox.entries().count, 1)
     }
 
+    func testForbiddenContainerCheckResolvesSymlinks() throws {
+        // A symlink outside the home container pointing into it (outside
+        // Documents) is forbidden, including for a not-yet-existing
+        // destination under the symlinked parent.
+        let home = tempRoot.appendingPathComponent("Home", isDirectory: true)
+        let library = home.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        let link = tempRoot.appendingPathComponent("escape", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: library)
+
+        XCTAssertTrue(IntentPathValidator.isForbiddenPrivateContainerPath(
+            link.appendingPathComponent("secret.txt").path,
+            appHomeDirectory: home.path
+        ))
+        XCTAssertTrue(IntentPathValidator.isForbiddenPrivateContainerPath(
+            link.appendingPathComponent("new-folder/file.txt").path,
+            appHomeDirectory: home.path
+        ))
+        let documents = home.appendingPathComponent("Documents", isDirectory: true)
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        let docsLink = tempRoot.appendingPathComponent("docs-link", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: docsLink, withDestinationURL: documents)
+        XCTAssertFalse(IntentPathValidator.isForbiddenPrivateContainerPath(
+            docsLink.appendingPathComponent("file.txt").path,
+            appHomeDirectory: home.path
+        ))
+    }
+
     @MainActor
     private func makeModel(
         policy: IntentAuthorizationPolicy = .defaultRestricted,

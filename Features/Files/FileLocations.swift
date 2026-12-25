@@ -204,7 +204,13 @@ final class FileLocationsModel {
     /// every one failed — the state a mismatched certificate install
     /// produces. Never true while a probe is still pending.
     var allPrivilegedUnavailable: Bool {
-        let privileged = locations.filter { $0.access.isPrivileged }
+        // The own App Group is sandbox-served, not privileged: counting it
+        // would mask a certificate mismatch behind a container that always
+        // opens.
+        let privileged = locations.filter { location in
+            if case .appGroup = location.access { return false }
+            return location.access.isPrivileged
+        }
         guard !privileged.isEmpty else { return false }
         return privileged.allSatisfy { location in
             if case .unavailable = probes[location.id] ?? .notProbed { return true }
@@ -280,10 +286,10 @@ final class FileLocationsModel {
 }
 
 /// Shared lease acquisition for one absolute directory inside a location.
-/// Subdirectories of a system location are acquired by their full path;
-/// subdirectories of the App Group container stay on the App Group target
-/// with relative components, so a sandbox-served container is never asked
-/// of a system route.
+/// Subdirectories of a system location are granted at their ancestor root
+/// and reached by relative components; subdirectories of the App Group
+/// container stay on the App Group target with relative components, so a
+/// sandbox-served container is never asked of a system route.
 enum PrivilegedDirectoryAccess {
     static func acquire(
         access locationAccess: FileLocationAccess,
@@ -318,16 +324,69 @@ enum PrivilegedDirectoryAccess {
             throw SystemAccessError.invalidPath
         case .privateDirectory(let rootPath):
             try validate(path: path, inside: rootPath)
-            return (.privateDirectory(path), [], route)
-        case .passes(let rootPath):
-            try validate(path: path, inside: rootPath)
-            if path == rootPath {
-                return (.passes, [], route)
+            // Grant the ancestor root, not the exact leaf: an extension
+            // consumed for a leaf directory does not cover siblings the
+            // engines open next, and re-acquiring per leaf churns leases.
+            // The relative components are walked descriptor-by-descriptor
+            // (O_NOFOLLOW) inside the grant, so containment is preserved.
+            if let ancestor = ancestorRoot(for: path) {
+                let components = try relativeComponents(path: path, inside: ancestor)
+                return (.privateDirectory(ancestor), components, route)
             }
             return (.privateDirectory(path), [], route)
+        case .passes(let rootPath):
+            let components = try relativeComponents(path: path, inside: rootPath)
+            return (.passes, components, route)
         case .appGroup(let identifier, let rootPath):
             let components = try relativeComponents(path: path, inside: rootPath)
             return (.appGroup(identifier), components, .auto)
+        }
+    }
+
+    /// Ancestor roots an extension is consumed for. A path under one of
+    /// these is granted at the root and reached by relative components;
+    /// anything else keeps its exact path.
+    static let ancestorRoots: [String] = [
+        "/private/var/mobile/Library",
+        "/private/var/mobile/Containers/Data/Application",
+        "/private/var/mobile/Containers/Shared/AppGroup",
+        "/private/var/containers/Shared/SystemGroup",
+        "/private/var/containers/Bundle/Application"
+    ]
+
+    static func ancestorRoot(for path: String) -> String? {
+        ancestorRoots.first { root in
+            path == root || path.hasPrefix(root + "/")
+        }
+    }
+
+    /// Runs `operation` under a freshly acquired ancestor lease when the
+    /// file lives under a privileged root, so a save does not depend on a
+    /// directory lease that may have expired while editing. Documents and
+    /// unknown roots run without a lease, exactly as before.
+    @MainActor
+    static func withAncestorLease<T>(
+        forFileAt url: URL,
+        isInsideDocuments: Bool,
+        operation: @MainActor () async throws -> T
+    ) async throws -> T {
+        let parent = url.deletingLastPathComponent().path
+        guard !isInsideDocuments, ancestorRoot(for: parent) != nil else {
+            return try await operation()
+        }
+        let lease = try await acquire(
+            access: .privateDirectory(rootPath: parent),
+            path: parent,
+            using: AuthorizedSystemAccess(),
+            route: SystemAccessRouteStore.shared.route
+        )
+        do {
+            let result = try await operation()
+            await lease.close()
+            return result
+        } catch {
+            await lease.close()
+            throw error
         }
     }
 
@@ -442,8 +501,9 @@ final class PrivilegedDirectoryModel {
         isLoading = true
         defer { isLoading = false }
         do {
-            let lease = try await currentLease()
-            let listed = try await lease.list()
+            let (lease, listed) = try await withLease { lease in
+                (lease, try await lease.list())
+            }
             entries = listed.map { entry in
                 PrivilegedEntry(
                     name: entry.file.relativePath,
@@ -476,8 +536,9 @@ final class PrivilegedDirectoryModel {
             guard !entries.contains(where: { $0.name == name }) else {
                 throw SystemAccessError.alreadyExists
             }
-            let lease = try await currentLease()
-            try await lease.createDirectory(name: name)
+            try await withLease { lease in
+                try await lease.createDirectory(name: name)
+            }
             statusMessage = nil
             await load()
             return nil
@@ -486,28 +547,37 @@ final class PrivilegedDirectoryModel {
         }
     }
 
-    /// Creates a text file through the engine's staged write + atomic
-    /// replace, refusing to overwrite an existing entry.
+    /// Creates a text file through the engine's staged write + exclusive
+    /// create, refusing to overwrite an existing entry.
     func createTextFile(named rawName: String, content: String) async -> String? {
         do {
             let name = try PrivilegedDirectoryAccess.validateNewItemName(rawName)
             guard !entries.contains(where: { $0.name == name }) else {
                 throw SystemAccessError.alreadyExists
             }
-            let lease = try await currentLease()
-            let staged = try await lease.writeStagedFile(
-                data: Data(content.utf8),
-                transactionID: UUID()
-            )
-            do {
-                _ = try await lease.verifyStagedFile(stagedRelativePath: staged)
-                try await lease.atomicReplace(
-                    stagedRelativePath: staged,
-                    targetRelativePath: name
+            let data = Data(content.utf8)
+            try await withLease { lease in
+                let staged = try await lease.writeStagedFile(
+                    data: data,
+                    transactionID: UUID()
                 )
-            } catch {
-                await lease.removeStagedFile(stagedRelativePath: staged)
-                throw error
+                do {
+                    let verified = try await lease.verifyStagedFile(
+                        stagedRelativePath: staged
+                    )
+                    guard verified.sha256 == TextDiffEngine.sha256Hex(data),
+                          verified.bytes == Int64(data.count)
+                    else { throw SystemAccessError.invalidPath }
+                    // Exclusive create: a file that appeared after the
+                    // listing must not be clobbered by the staged replace.
+                    try await lease.atomicCreateExclusive(
+                        stagedRelativePath: staged,
+                        targetRelativePath: name
+                    )
+                } catch {
+                    await lease.removeStagedFile(stagedRelativePath: staged)
+                    throw error
+                }
             }
             statusMessage = nil
             await load()
@@ -518,7 +588,8 @@ final class PrivilegedDirectoryModel {
     }
 
     private func currentLease() async throws -> any AccessLease {
-        if let lease { return lease }
+        if let lease, !(await lease.isEnded) { return lease }
+        lease = nil
         let acquired = try await PrivilegedDirectoryAccess.acquire(
             access: locationAccess,
             path: path,
@@ -528,17 +599,36 @@ final class PrivilegedDirectoryModel {
         lease = acquired
         return acquired
     }
+
+    /// Runs `operation` under the held lease, re-acquiring once when the
+    /// lease expired or was closed underneath us (15-minute lifetime), so
+    /// a directory left open does not become permanently unusable.
+    private func withLease<T>(
+        _ operation: @MainActor (any AccessLease) async throws -> T
+    ) async throws -> T {
+        do {
+            return try await operation(try await currentLease())
+        } catch SystemAccessError.expired, SystemAccessError.closed {
+            lease = nil
+            return try await operation(try await currentLease())
+        }
+    }
 }
 
-/// Launch-time privileged access check for the Home banner. One real
-/// acquisition + listing of `/private/var/mobile/Library` through the
-/// existing engine; granted only when that listing succeeds.
+/// Launch-time privileged access check for the Home banner. Real
+/// acquisition + listing probes across independent areas through the
+/// existing engine, so partial privilege is reported as partial instead
+/// of a binary granted/not-granted verdict from one directory.
 @MainActor
 @Observable
 final class PrivilegedAccessModel {
     enum State: Equatable, Sendable {
         case checking
         case granted(routeName: String)
+        /// Some areas work and some do not: the certificate clearly
+        /// grants something, so a bundle-ID reinstall prescription would
+        /// be wrong. Area names are proper nouns, shown as-is.
+        case partial(grantedAreas: [String], deniedAreas: [String])
         case notGranted(message: String)
     }
 
@@ -560,26 +650,60 @@ final class PrivilegedAccessModel {
         self.documentsRootURL = documentsRootURL
     }
 
+    private var isChecking = false
+
     func check() async {
+        guard !isChecking else { return }
+        isChecking = true
+        defer { isChecking = false }
         state = .checking
-        do {
-            let lease = try await PrivilegedDirectoryAccess.acquire(
-                access: .privateDirectory(rootPath: "/private/var/mobile/Library"),
-                path: "/private/var/mobile/Library",
-                using: access,
-                route: routes.route
-            )
+        // Probe a subset of independent areas: a single Library result
+        // cannot distinguish "no privilege at all" from "partial
+        // privilege", and the remedies for those are different.
+        let probes: [(name: String, access: FileLocationAccess, path: String)] = [
+            ("Library", .privateDirectory(rootPath: "/private/var/mobile/Library"),
+             "/private/var/mobile/Library"),
+            ("App Groups", .privateDirectory(rootPath: "/private/var/mobile/Containers/Shared/AppGroup"),
+             "/private/var/mobile/Containers/Shared/AppGroup"),
+            ("MobileGestalt", .privateDirectory(rootPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"),
+             "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"),
+            ("Wallet Passes", .passes(rootPath: "/private/var/mobile/Library/Passes/Cards"),
+             "/private/var/mobile/Library/Passes/Cards"),
+            ("App Data", .privateDirectory(rootPath: "/private/var/mobile/Containers/Data/Application"),
+             "/private/var/mobile/Containers/Data/Application")
+        ]
+        var granted: [String] = []
+        var denied: [String] = []
+        var routeName: String?
+        var firstFailure: String?
+        for probe in probes {
             do {
-                _ = try await lease.list()
-                let routeName = lease.route.displayName
-                await lease.close()
-                state = .granted(routeName: routeName)
+                let lease = try await PrivilegedDirectoryAccess.acquire(
+                    access: probe.access,
+                    path: probe.path,
+                    using: access,
+                    route: routes.route
+                )
+                do {
+                    _ = try await lease.list()
+                    if routeName == nil { routeName = lease.route.displayName }
+                    await lease.close()
+                    granted.append(probe.name)
+                } catch {
+                    await lease.close()
+                    throw error
+                }
             } catch {
-                await lease.close()
-                throw error
+                denied.append(probe.name)
+                if firstFailure == nil { firstFailure = error.localizedDescription }
             }
-        } catch {
-            state = .notGranted(message: error.localizedDescription)
+        }
+        if denied.isEmpty {
+            state = .granted(routeName: routeName ?? routes.route.displayName)
+        } else if granted.isEmpty {
+            state = .notGranted(message: firstFailure ?? "")
+        } else {
+            state = .partial(grantedAreas: granted, deniedAreas: denied)
         }
         lastLogLine = readLastLogLine()
     }

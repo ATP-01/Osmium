@@ -110,7 +110,7 @@ final class ConnectivityDiagnosticsTests: XCTestCase {
         XCTAssertNotNil(result.finishedAt)
     }
 
-    func testSessionLogRedactsSecretsAndReloadsFromDisk() async {
+    func testSessionLogRedactsSecretsAndReloadsFromDisk() async throws {
         let directory = tempRoot.appendingPathComponent("Logs", isDirectory: true)
         let log = ConnectivitySessionLog(directory: directory)
         await log.append(
@@ -130,7 +130,7 @@ final class ConnectivityDiagnosticsTests: XCTestCase {
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries.first?.level, .warning)
 
-        await reloaded.clear()
+        try await reloaded.clear()
         let cleared = ConnectivitySessionLog(directory: directory)
         let clearedEntries = await cleared.allEntries()
         XCTAssertTrue(clearedEntries.isEmpty)

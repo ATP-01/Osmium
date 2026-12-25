@@ -36,17 +36,43 @@ public final class TransactionRecoveryUseCase: Sendable {
                 continue
             }
 
-            let outcome = try await coordinator.withAssetLock(for: existing.assetID) { [self] in
-                try await self.recoverSingleTransaction(existing)
+            // Journals for privileged/module targets cannot be recovered
+            // through the local workspace file system: their relativePath
+            // is not a local file. Isolate them as blocked instead of
+            // letting one throw and abort recovery of everything else.
+            guard Self.isLocalScope(existing) else {
+                var journal = existing
+                journal.needsManualResolution = true
+                journal.recoveryDiagnosis = .nonLocalScope
+                journal.errorMessage = "This transaction targets a location generic recovery cannot access. Resolve it from its module, or acknowledge it here to unblock the asset."
+                journal.updatedAt = Date()
+                try? await journalStore.save(journal)
+                blocked.append(journal)
+                continue
             }
 
-            switch outcome {
-            case .completed(let updatedJournal):
-                autoCompleted.append(updatedJournal.id)
-            case .rolledBack(let updatedJournal):
-                autoRolledBack.append(updatedJournal.id)
-            case .blocked(let updatedJournal):
-                blocked.append(updatedJournal)
+            // Per-item isolation: one journal's failure must not abort
+            // recovery of the remaining journals.
+            do {
+                let outcome = try await coordinator.withAssetLock(for: existing.assetID) { [self] in
+                    try await self.recoverSingleTransaction(existing)
+                }
+
+                switch outcome {
+                case .completed(let updatedJournal):
+                    autoCompleted.append(updatedJournal.id)
+                case .rolledBack(let updatedJournal):
+                    autoRolledBack.append(updatedJournal.id)
+                case .blocked(let updatedJournal):
+                    blocked.append(updatedJournal)
+                }
+            } catch {
+                var journal = existing
+                journal.needsManualResolution = true
+                journal.errorMessage = "Recovery failed: \(error.localizedDescription)"
+                journal.updatedAt = Date()
+                try? await journalStore.save(journal)
+                blocked.append(journal)
             }
         }
 
@@ -66,6 +92,17 @@ public final class TransactionRecoveryUseCase: Sendable {
         )
     }
 
+    /// Only Documents and write-validation journals name a file the
+    /// local workspace can snapshot/restore.
+    static func isLocalScope(_ journal: WriteTransactionJournal) -> Bool {
+        guard journal.assetID.hasPrefix("documents:")
+                || journal.assetID.hasPrefix("write-validation:")
+        else { return false }
+        let path = journal.relativePath
+        return !path.isEmpty && !path.hasPrefix("/")
+            && !path.split(separator: "/").contains("..")
+    }
+
     public func resolveManually(
         transactionID: UUID,
         choice: ManualRecoveryChoice
@@ -75,6 +112,31 @@ public final class TransactionRecoveryUseCase: Sendable {
         }
         guard initialJournal.needsManualResolution else {
             throw OsmiumError.transactionNotBlocked(transactionID)
+        }
+
+        if !Self.isLocalScope(initialJournal) {
+            // Generic recovery cannot read or restore this target.
+            // Force-restore is refused honestly; keep-external is an
+            // explicit user acknowledgement that unblocks the asset
+            // without claiming the file state was verified.
+            guard choice == .keepExternal else {
+                throw OsmiumError.ioFailed(
+                    "Generic recovery cannot restore this target; restore it from its module instead."
+                )
+            }
+            var journal = initialJournal
+            journal.needsManualResolution = false
+            journal.phase = .failed
+            journal.errorMessage = "Resolved manually: acknowledged without generic recovery access to the target."
+            journal.updatedAt = Date()
+            try await journalStore.save(journal)
+            await updateLinkedTask(
+                taskID: journal.taskID,
+                state: .failed,
+                resultVersionID: nil,
+                errorSummary: journal.errorMessage
+            )
+            return journal
         }
 
         let targetAssetID = initialJournal.assetID

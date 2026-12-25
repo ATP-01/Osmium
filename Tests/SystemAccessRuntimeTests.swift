@@ -345,11 +345,17 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
             return path
         }
         XCTAssertEqual(acquiredPaths, [
-            roots.applicationDataRoot, roots.pluginDataRoot, roots.appGroupRoot, roots.bundleRoot
+            roots.applicationDataRoot, roots.pluginDataRoot, roots.appGroupRoot,
+            roots.bundleRoot, AppCrashLogLocation.directoryPath
         ])
+        XCTAssertEqual(grant.rootStates.count, 4)
+        XCTAssertTrue(grant.rootStates.allSatisfy(\.granted))
+        XCTAssertTrue(grant.deniedRoots.isEmpty)
+        // Crash-log availability is claimed only after listing succeeds.
+        XCTAssertEqual(grant.crashLogPaths, [AppCrashLogLocation.directoryPath])
 
         let leases = await access.leases
-        XCTAssertEqual(leases.count, 4)
+        XCTAssertEqual(leases.count, 5)
         for lease in leases {
             _ = try await lease.list()
         }
@@ -398,7 +404,7 @@ final class GestaltEffectiveValueTests: XCTestCase {
         XCTAssertNil(try document.typedValue(for: "A62OafQ85EJAiiqKn4agtg"))
         let ai = try XCTUnwrap(document.effectiveValue(
             for: "A62OafQ85EJAiiqKn4agtg", using: layout))
-        XCTAssertEqual(ai.value, .integer(0))
+        XCTAssertEqual(ai.value, .boolean(false))
         XCTAssertFalse(ai.isOverride)
         let siri = try XCTUnwrap(document.effectiveValue(
             for: GestaltKeys.siriMode, using: layout))

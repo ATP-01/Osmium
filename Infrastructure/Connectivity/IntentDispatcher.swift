@@ -388,10 +388,13 @@ public actor IntentDispatcher {
         guard let normalized = IntentPathValidator.normalizedAbsolutePath(raw) else {
             throw IntentDispatchError.invalidPath(raw)
         }
-        if IntentPathValidator.isForbiddenPrivateContainerPath(normalized, appHomeDirectory: appHomeDirectory) {
+        // Operate on the symlink-resolved path so the checked location
+        // and the touched location are the same file.
+        let resolved = IntentPathValidator.resolvedPath(normalized)
+        if IntentPathValidator.isForbiddenPrivateContainerPath(resolved, appHomeDirectory: appHomeDirectory) {
             throw IntentDispatchError.privateContainerForbidden(normalized)
         }
-        return normalized
+        return resolved
     }
 
     private func validateArguments(for action: IntentAction) throws -> IntentAction {
@@ -401,10 +404,13 @@ public actor IntentDispatcher {
         case .getFile(let path):
             return .getFile(path: try validatePath(path))
         case .saveFile(let localFilePath, let folderPath, let name, let replace):
-            guard !localFilePath.isEmpty else { throw IntentDispatchError.invalidPath(localFilePath) }
+            // The source is validated like every other path: an
+            // unvalidated source could read the private container
+            // through a symlink and save it somewhere readable.
+            let cleanSource = try validatePath(localFilePath)
             let cleanFolder = try validatePath(folderPath)
             guard IntentPathValidator.isValidName(name) else { throw IntentDispatchError.invalidName(name) }
-            return .saveFile(localFilePath: localFilePath, folderPath: cleanFolder, name: name, replace: replace)
+            return .saveFile(localFilePath: cleanSource, folderPath: cleanFolder, name: name, replace: replace)
         case .copy(let sourcePath, let destinationFolder):
             return .copy(sourcePath: try validatePath(sourcePath), destinationFolder: try validatePath(destinationFolder))
         case .move(let sourcePath, let destinationFolder):
@@ -600,13 +606,20 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
             guard scan.instances.contains(where: { $0.bundleID == bundleID && !$0.isGroupContainer }) else {
                 throw IntentDispatchError.notFound(bundleID)
             }
-            let entries = scan.report.entries.filter {
-                $0.bundleID == bundleID && !$0.excluded && !$0.limited
+            let matching = scan.report.entries.filter { $0.bundleID == bundleID }
+            let entries = matching.filter { !$0.excluded && !$0.limited }
+            if entries.isEmpty {
+                // Nothing cleanable: only a real zero when the app has no
+                // cache entries at all. Limited/excluded entries are a
+                // partial result, not a fake 0-byte success.
+                if matching.isEmpty { return 0 }
+                throw IntentDispatchError.executionFailed(
+                    "Cache clean was partial: \(matching.count) entr\(matching.count == 1 ? "y" : "ies") for \(bundleID) could not be cleaned (limited or excluded)."
+                )
             }
-            guard !entries.isEmpty else { return 0 }
             let outcome = try await service.cleanCaches(
                 session: session,
-                request: AppCacheCleanRequest(entries: entries),
+                request: AppCacheCleanRequest(entries: entries, scannedAt: scan.report.scannedAt),
                 rescan: request
             )
             try Self.requireFullyCleaned(outcome)
@@ -620,10 +633,15 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
             let request = AppCacheScanRequest()
             let scan = try await service.scanCaches(session: session, request: request)
             let entries = scan.report.entries.filter { !$0.excluded && !$0.limited }
-            guard !entries.isEmpty else { return 0 }
+            if entries.isEmpty {
+                if scan.report.entries.isEmpty { return 0 }
+                throw IntentDispatchError.executionFailed(
+                    "Cache clean was partial: \(scan.report.entries.count) entries could not be cleaned (limited or excluded)."
+                )
+            }
             let outcome = try await service.cleanCaches(
                 session: session,
-                request: AppCacheCleanRequest(entries: entries),
+                request: AppCacheCleanRequest(entries: entries, scannedAt: scan.report.scannedAt),
                 rescan: request
             )
             try Self.requireFullyCleaned(outcome)

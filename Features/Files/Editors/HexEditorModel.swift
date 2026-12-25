@@ -240,10 +240,15 @@ public final class HexEditorModel {
         let expectedSize = fileSize
 
         await controller.commit({
-            let receipt = try await session.save(
-                context: target.writeContext(note: "Hex fixed-length byte patch"),
-                journalBridge: services.journalBridge
-            )
+            let receipt = try await PrivilegedDirectoryAccess.withAncestorLease(
+                forFileAt: target.url,
+                isInsideDocuments: target.isInsideDocuments
+            ) {
+                try await session.save(
+                    context: target.writeContext(note: "Hex fixed-length byte patch"),
+                    journalBridge: services.journalBridge
+                )
+            }
             return receipt.commitReceipt
         }, reopen: { [weak self] in
             guard let self else { return }

@@ -928,6 +928,7 @@ public struct CleanerModuleView: View {
     @State private var isCleaningLocalTemp = false
     @State private var localTempSummary: String?
     @State private var localTempError: String?
+    @State private var showCleanConfirmation = false
 
     public init(container: AppContainer) {
         self.container = container
@@ -1190,12 +1191,30 @@ public struct CleanerModuleView: View {
                     Button(LocalizedStringKey(
                         model.outcome?.isFailure == true ? "cleaner.action.retry_apply" : "cleaner.action.apply"
                     )) {
-                        Task { await model.apply() }
+                        showCleanConfirmation = true
                     }
                     .disabled(!model.canApply)
                     .accessibilityIdentifier("cleaner.apply")
                 }
             }
+        }
+        .confirmationDialog(
+            "cleaner.confirm.title",
+            isPresented: $showCleanConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("cleaner.confirm.delete", role: .destructive) {
+                Task { await model.apply() }
+            }
+            Button("common.cancel", role: .cancel) {}
+        } message: {
+            Text(
+                String(
+                    format: NSLocalizedString("cleaner.confirm.message_format", comment: ""),
+                    Int64(model.selectedEntries.count),
+                    AppSizeFormatter.text(model.dryRunAllocatedBytes)
+                )
+            )
         }
         .task {
             await refreshTempSize()
