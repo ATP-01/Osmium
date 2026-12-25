@@ -6,29 +6,16 @@ public struct SettingsTabView: View {
     private let container: AppContainer
     private let router: AppRouter
 
-    @AppStorage("osmium.appearance") private var appearanceRaw: String = AppAppearance.system.rawValue
-    @AppStorage("osmium.files.sortOption") private var defaultSortRaw: String = FileSortOption.name.rawValue
-    @AppStorage("osmium.files.foldersFirst") private var foldersFirst: Bool = true
-    @AppStorage("osmium.files.confirmDelete") private var confirmDelete: Bool = true
-
+    @State private var preferences: SettingsPreferencesViewModel
     @State private var isScanning = false
 
     public init(container: AppContainer, router: AppRouter) {
         self.container = container
         self.router = router
-    }
-
-    private var appearanceBinding: Binding<AppAppearance> {
-        Binding(
-            get: { AppAppearance(rawValue: appearanceRaw) ?? .system },
-            set: { appearanceRaw = $0.rawValue }
-        )
-    }
-
-    private var sortBinding: Binding<FileSortOption> {
-        Binding(
-            get: { FileSortOption(rawValue: defaultSortRaw) ?? .name },
-            set: { defaultSortRaw = $0.rawValue }
+        _preferences = State(
+            initialValue: SettingsPreferencesViewModel(
+                store: container.settingsPreferenceStore
+            )
         )
     }
 
@@ -44,22 +31,60 @@ public struct SettingsTabView: View {
 
     public var body: some View {
         List {
-            Section("settings.section.preferences") {
-                Picker("settings.appearance", selection: appearanceBinding) {
+            Section {
+                Picker("settings.appearance", selection: Binding(
+                    get: { preferences.draft.appearance },
+                    set: { preferences.draft.appearance = $0 }
+                )) {
                     ForEach(AppAppearance.allCases) { option in
                         Text(option.titleKey).tag(option)
                     }
                 }
+                .accessibilityIdentifier("settings.appearance")
 
-                Picker("settings.files.default_sort", selection: sortBinding) {
+                Picker("settings.files.default_sort", selection: Binding(
+                    get: { preferences.draft.fileSort },
+                    set: { preferences.draft.fileSort = $0 }
+                )) {
                     Text("files.sort.name").tag(FileSortOption.name)
                     Text("files.sort.date").tag(FileSortOption.modifiedDate)
                     Text("files.sort.size").tag(FileSortOption.size)
                     Text("files.sort.kind").tag(FileSortOption.kind)
                 }
+                .accessibilityIdentifier("settings.files.defaultSort")
 
-                Toggle("files.sort.folders_first", isOn: $foldersFirst)
-                Toggle("settings.files.confirm_delete", isOn: $confirmDelete)
+                Toggle("files.sort.folders_first", isOn: Binding(
+                    get: { preferences.draft.foldersFirst },
+                    set: { preferences.draft.foldersFirst = $0 }
+                ))
+                    .accessibilityIdentifier("settings.files.foldersFirst")
+
+                Toggle("settings.files.confirm_delete", isOn: Binding(
+                    get: { preferences.draft.confirmDelete },
+                    set: { preferences.draft.confirmDelete = $0 }
+                ))
+                    .accessibilityIdentifier("settings.files.confirmDelete")
+
+                if let applyError = preferences.applyError {
+                    Text(applyError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("settings.preferences.error")
+                }
+                if preferences.didVerifyLastApply {
+                    StatusBadge(
+                        "settings.preferences.verified",
+                        systemImage: "checkmark.seal.fill",
+                        tone: .positive
+                    )
+                    .accessibilityIdentifier("settings.preferences.verified")
+                }
+                if preferences.hasModifiedDraft {
+                    Button("common.revert", role: .destructive) {
+                        preferences.discardDraft()
+                    }
+                    .accessibilityIdentifier("settings.preferences.revert")
+                }
 
                 Button {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -73,6 +98,34 @@ public struct SettingsTabView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.row.language")
+            } header: {
+                Text("settings.section.preferences")
+            } footer: {
+                Text("settings.footer.preferences")
+            }
+            .disabled(preferences.isApplying)
+
+            Section("settings.section.transfer") {
+                NavigationLink(value: AppRoute.module(.themeLibrary)) {
+                    ModuleRow(
+                        "module.e5.theme_library",
+                        subtitle: "module.e5.theme_library.subtitle",
+                        systemImage: "paintbrush.pointed.fill",
+                        tint: .pink
+                    )
+                }
+                .accessibilityIdentifier("module.row.themeLibrary")
+
+                NavigationLink(value: AppRoute.module(.configTransfer)) {
+                    ModuleRow(
+                        "module.e6.config_transfer",
+                        subtitle: "module.e6.config_transfer.subtitle",
+                        systemImage: "arrow.left.arrow.right.square.fill",
+                        tint: .teal
+                    )
+                }
+                .accessibilityIdentifier("module.row.configTransfer")
             }
 
             Section("settings.section.system_extensions") {
@@ -178,5 +231,17 @@ public struct SettingsTabView: View {
         .listStyle(.insetGrouped)
         .accessibilityIdentifier("settings.list")
         .navigationTitle("tab.settings")
+        .toolbar {
+            if preferences.hasModifiedDraft {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("common.apply") {
+                        Task { await preferences.apply() }
+                    }
+                    .disabled(!preferences.canApply)
+                    .accessibilityIdentifier("settings.preferences.apply")
+                }
+            }
+        }
+        .task { await preferences.reloadIfNeeded() }
     }
 }

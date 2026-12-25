@@ -22,6 +22,9 @@ public final class AppContainer {
     public let appearanceServices: AppearanceServices?
     public let appToolboxService: AppToolboxService
     public let mediaServices: MediaEngineServices
+    public let themeRepository: any ThemeRepositoryProtocol
+    public let configMigrationEngine: any ConfigMigrationProtocol
+    public let settingsPreferenceStore: any SettingsPreferenceStoreProtocol
     let connectivitySessionLog: ConnectivitySessionLog
     let connectivityConsoleController: ConnectivityConsoleController
     let connectivityDiagnosticsEngine: ConnectivityDiagnosticsEngine
@@ -73,6 +76,9 @@ public final class AppContainer {
         appRootAccessProvider: (any AppRootAccessProvider)? = nil,
         mediaRootProvider: (any MediaRootProviding)? = nil,
         mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
+        themeRepository: (any ThemeRepositoryProtocol)? = nil,
+        configMigrationEngine: (any ConfigMigrationProtocol)? = nil,
+        settingsPreferenceStore: (any SettingsPreferenceStoreProtocol)? = nil,
         pairingSession: DevicePairingSession? = nil,
         intentPolicyStore: (any IntentPolicyStore)? = nil,
         intentDispatcher: IntentDispatcher? = nil,
@@ -152,6 +158,11 @@ public final class AppContainer {
             rootProvider: mediaRootProvider,
             captureProvider: mediaCaptureProvider
         )
+        self.themeRepository = themeRepository
+            ?? LocalThemeRepository(rootDirectory: paths.stateDirectory.appendingPathComponent("themes", isDirectory: true))
+        self.configMigrationEngine = configMigrationEngine
+            ?? ConfigMigrationEngine(rootDirectory: paths.stateDirectory.appendingPathComponent("config", isDirectory: true))
+        self.settingsPreferenceStore = settingsPreferenceStore ?? UserDefaultsSettingsPreferenceStore()
         self.mediaServices = mediaServices
         let resolvedIntentPolicyStore = intentPolicyStore ?? UserDefaultsIntentPolicyStore()
         self.intentPolicyStore = resolvedIntentPolicyStore
