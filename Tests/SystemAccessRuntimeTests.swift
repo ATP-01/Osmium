@@ -70,7 +70,7 @@ final class SystemAccessRuntimeTests: XCTestCase {
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let key = "route"
-        let store = SystemAccessRouteStore(defaults: defaults, key: key, resetBackend: {})
+        let store = SystemAccessRouteStore(defaults: defaults, key: key, resetBackend: { _ in })
         XCTAssertEqual(store.route, .auto)
 
         store.set(.worseQuery)
@@ -79,7 +79,7 @@ final class SystemAccessRuntimeTests: XCTestCase {
         store.set(.appGroup)
         XCTAssertEqual(store.route, .worseQuery)
 
-        let restored = SystemAccessRouteStore(defaults: defaults, key: key, resetBackend: {})
+        let restored = SystemAccessRouteStore(defaults: defaults, key: key, resetBackend: { _ in })
         XCTAssertEqual(restored.route, .worseQuery)
     }
 
@@ -120,7 +120,7 @@ final class SystemAccessRuntimeTests: XCTestCase {
     func testRouteDraftApplyAndDiscard() throws {
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = SystemAccessRouteStore(defaults: defaults, resetBackend: {})
+        let store = SystemAccessRouteStore(defaults: defaults, resetBackend: { _ in })
         let model = SystemAccessViewModel(routes: store)
         XCTAssertFalse(model.dirty)
 
@@ -141,7 +141,7 @@ final class SystemAccessRuntimeTests: XCTestCase {
     func testActiveTasksBlockRouteChange() throws {
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = SystemAccessRouteStore(defaults: defaults, resetBackend: {})
+        let store = SystemAccessRouteStore(defaults: defaults, resetBackend: { _ in })
         let model = SystemAccessViewModel(routes: store, hasActiveTasks: { true })
         model.draftRoute = .containerManager
         model.applyRoute()
@@ -160,7 +160,7 @@ final class SystemAccessRuntimeTests: XCTestCase {
 
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = SystemAccessRouteStore(defaults: defaults, resetBackend: {})
+        let store = SystemAccessRouteStore(defaults: defaults, resetBackend: { _ in })
         let model = SystemAccessViewModel(routes: store)
         await model.probe(.selectedDirectory(root), for: .systemGroup)
 
@@ -177,7 +177,7 @@ final class SystemAccessRuntimeTests: XCTestCase {
     func testLiveSystemTweakProviderUsesVerifiedSystemLocations() throws {
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = SystemAccessRouteStore(defaults: defaults, resetBackend: {})
+        let store = SystemAccessRouteStore(defaults: defaults, resetBackend: { _ in })
         let provider = LiveSystemTweakAccessProvider(routes: store, deviceID: "test-device")
         XCTAssertEqual(provider.preferencesDirectory.path, "/private/var/mobile/Library/Preferences")
         XCTAssertEqual(provider.springBoardDirectory.path, "/private/var/mobile/Library/SpringBoard")
@@ -194,7 +194,7 @@ final class SystemAccessRuntimeTests: XCTestCase {
 
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let routes = SystemAccessRouteStore(defaults: defaults, key: "route", resetBackend: {})
+        let routes = SystemAccessRouteStore(defaults: defaults, key: "route", resetBackend: { _ in })
         routes.set(.worseQuery)
         let access = AppearanceAccessSpy(root: temporaryRoot)
         let container = URL(
@@ -286,7 +286,7 @@ final class SystemAccessRuntimeTests: XCTestCase {
 
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let routes = SystemAccessRouteStore(defaults: defaults, key: "route", resetBackend: {})
+        let routes = SystemAccessRouteStore(defaults: defaults, key: "route", resetBackend: { _ in })
         let access = AppearanceAccessSpy(root: temporaryRoot)
         let authorizer = SystemAppearanceLocationAuthorizer(access: access, routes: routes)
 
@@ -344,7 +344,7 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
         let suite = "AppRootAccessTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let routes = SystemAccessRouteStore(defaults: defaults, key: "route", resetBackend: {})
+        let routes = SystemAccessRouteStore(defaults: defaults, key: "route", resetBackend: { _ in })
         let access = AppearanceAccessSpy(root: temporaryRoot)
         let roots = AppContainerRoots(deviceID: "test-device")
         let provider = SystemAppRootAccessProvider(access: access, routes: routes, roots: roots)
