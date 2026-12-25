@@ -430,6 +430,10 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
                 needsManualResolution: rollbackFailed,
                 errorMessage: rollbackFailed ? "Rollback incomplete after: \(error.localizedDescription)" : error.localizedDescription
             )
+            if rollbackFailed {
+                throw AppearanceError.ioFailed(
+                    "Rollback incomplete; icon state may be partially applied. Original error: \(error.localizedDescription)")
+            }
             throw error
         }
     }
@@ -598,6 +602,10 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
                 needsManualResolution: rollbackFailed,
                 errorMessage: rollbackFailed ? "Rollback incomplete after: \(error.localizedDescription)" : error.localizedDescription
             )
+            if rollbackFailed {
+                throw AppearanceError.ioFailed(
+                    "Rollback incomplete; icon state may be partially applied. Original error: \(error.localizedDescription)")
+            }
             throw error
         }
     }
@@ -828,6 +836,10 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
                 needsManualResolution: rollbackFailed,
                 errorMessage: rollbackFailed ? "Rollback incomplete after: \(error.localizedDescription)" : error.localizedDescription
             )
+            if rollbackFailed {
+                throw AppearanceError.ioFailed(
+                    "Rollback incomplete; icon state may be partially applied. Original error: \(error.localizedDescription)")
+            }
             throw error
         }
     }
