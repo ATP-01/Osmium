@@ -266,8 +266,13 @@ public actor ConnectivityConsoleController {
             message = failure
             state = .failed(failure)
             await sessionLog?.append(failure, category: "console", level: .failure)
-        } else if state != .failed {
-            state = .stopped
+        } else {
+            switch state {
+            case .failed:
+                break
+            default:
+                state = .stopped
+            }
         }
     }
 }
