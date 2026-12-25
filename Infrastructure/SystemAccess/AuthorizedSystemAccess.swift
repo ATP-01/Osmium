@@ -91,12 +91,22 @@ actor AcquireGate {
     /// Test seam: how many callers are queued behind the slot.
     var waiterCount: Int { waiters.count }
 
-    func acquire() async throws {
+    func acquire(timeout: Duration = .seconds(20)) async throws {
         if !busy {
             busy = true
             return
         }
         let id = UUID()
+        // Waiters get a deadline too: a zombie bridge call holding the
+        // slot must not queue later callers (and their UI) forever, and
+        // a nested acquire self-deadlocks into a timedOut, not a hang.
+        let timer = Task {
+            try? await Task.sleep(for: timeout, clock: .continuous)
+            if !Task.isCancelled {
+                await self.cancelWaiter(id, error: SystemAccessError.timedOut)
+            }
+        }
+        defer { timer.cancel() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Void, any Error>) in
@@ -107,13 +117,13 @@ actor AcquireGate {
                 }
             }
         } onCancel: {
-            Task { await self.cancelWaiter(id) }
+            Task { await self.cancelWaiter(id, error: CancellationError()) }
         }
     }
 
-    private func cancelWaiter(_ id: UUID) {
+    private func cancelWaiter(_ id: UUID, error: any Error) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
-        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+        waiters.remove(at: index).continuation.resume(throwing: error)
     }
 
     func release() {
@@ -125,8 +135,8 @@ actor AcquireGate {
         }
     }
 
-    func withSlot<T>(_ operation: () async throws -> T) async throws -> T {
-        try await acquire()
+    func withSlot<T: Sendable>(timeout: Duration = .seconds(20), _ operation: @Sendable () async throws -> T) async throws -> T {
+        try await acquire(timeout: timeout)
         if Task.isCancelled {
             release()
             throw CancellationError()
@@ -165,8 +175,14 @@ final class AncestorGrantCache: @unchecked Sendable {
     /// daemon just refused is not re-asked for a few seconds, so probe
     /// rounds cannot hammer a refusing daemon.
     private var failures: [String: (error: SystemAccessError, expiresAt: ContinuousClock.Instant)] = [:]
+    private var mgStrikes: [String: ContinuousClock.Instant] = [:]
     private let capacity: Int
     private let ttl: Duration
+    /// Bumped on removeAll (route switch): in-flight acquires from the
+    /// old route must not refill the cleared cache.
+    private var generation = 0
+
+    var currentGeneration: Int { lock.lock(); defer { lock.unlock() }; return generation }
 
     init(capacity: Int = 8, ttl: Duration = .seconds(600)) {
         self.capacity = capacity
@@ -223,7 +239,11 @@ final class AncestorGrantCache: @unchecked Sendable {
     func negativeError(for path: String, route: AccessRoute) -> SystemAccessError? {
         lock.lock()
         defer { lock.unlock() }
-        let key = path + "|" + route.rawValue
+        // Route is not part of the key: route switches clear the cache,
+        // and .auto vs manual spelling of the same refusal must not
+        // re-hammer the daemon.
+        _ = route
+        let key = path
         guard let failure = failures[key] else { return nil }
         if failure.expiresAt <= ContinuousClock.now {
             failures.removeValue(forKey: key)
@@ -232,26 +252,40 @@ final class AncestorGrantCache: @unchecked Sendable {
         return failure.error
     }
 
-    func storeFailure(_ error: SystemAccessError, for path: String, route: AccessRoute) {
-        // MobileGestalt race failures are retried once by callers;
-        // negative-caching them would defeat that retry.
-        guard !path.contains("mobilegestaltcache") else { return }
+    func storeFailure(_ error: SystemAccessError, for path: String, route: AccessRoute,
+                      generation expected: Int? = nil) {
+        _ = route
         lock.lock()
+        if let expected, expected != generation { lock.unlock(); return }
+        // MG race: first failure may be retried once immediately;
+        // second failure inside the window negative-caches, so force
+        // reprobes cannot re-run the full race unbounded.
+        if path.contains("mobilegestaltcache") {
+            if let strike = mgStrikes[path], strike > ContinuousClock.now {
+                mgStrikes.removeValue(forKey: path)
+            } else {
+                mgStrikes[path] = ContinuousClock.now.advanced(by: .seconds(5))
+                lock.unlock()
+                return
+            }
+        }
         if failures.count > 64 {
             let now = ContinuousClock.now
             failures = failures.filter { $0.value.expiresAt > now }
             if failures.count > 64 { failures.removeAll() }
         }
-        failures[path + "|" + route.rawValue] = (
+        failures[path] = (
             error, ContinuousClock.now.advanced(by: .seconds(5)))
         lock.unlock()
     }
 
-    func store(_ grant: DirectoryGrant, for path: String, route: AccessRoute) {
+    func store(_ grant: DirectoryGrant, for path: String, route: AccessRoute,
+               generation expected: Int? = nil) {
         lock.lock()
+        if let expected, expected != generation { lock.unlock(); return }
         let pruned = pruneExpiredLocked()
         let replaced = entries[path]?.grant
-        _ = grant.retain()
+        guard grant.retain() else { lock.unlock(); pruned.forEach { $0.release() }; return }
         entries[path] = Entry(
             grant: grant, route: route,
             expiresAt: ContinuousClock.now.advanced(by: ttl)
@@ -270,9 +304,11 @@ final class AncestorGrantCache: @unchecked Sendable {
 
     func removeAll() {
         lock.lock()
+        generation += 1
         let all = entries.values.map(\.grant)
         entries.removeAll()
         failures.removeAll()
+        mgStrikes.removeAll()
         lock.unlock()
         for grant in all { grant.release() }
     }
@@ -364,7 +400,7 @@ struct AuthorizedSystemAccess: SystemAccess {
     /// Serializes every bridge acquisition process-wide, including the
     /// synchronous tweak lease that bypasses the async gate. Held only
     /// for the bridge call itself, never across caller work.
-    static let bridgeSemaphore = DispatchSemaphore(value: 1)
+    nonisolated(unsafe) static let bridgeSemaphore = DispatchSemaphore(value: 1)
 
     static func acquireExtension(
         path: String, route: AccessRoute,
@@ -390,7 +426,20 @@ struct AuthorizedSystemAccess: SystemAccess {
         }
         var actual = route.bridgeIndex
         var failure: NSError?
+        // Cooperative bridge deadline: loops check between attempts
+        // so a zombie cannot hold the semaphore for minutes.
+        let epochDeadline: Double
+        if let deadline {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            epochDeadline = Date().timeIntervalSince1970
+                + Double(remaining.components.seconds)
+                + Double(remaining.components.attoseconds) / 1e18
+        } else {
+            epochDeadline = Date().timeIntervalSince1970 + 20
+        }
+        OSMSystemAccessSetDeadline(epochDeadline)
         let handle = OSMSystemAccessAcquire(path, route.bridgeIndex, &actual, &failure)
+        OSMSystemAccessSetDeadline(0)
         if handle < 0 { throw mapFailure(handle: handle, actualRoute: actual, error: failure) }
         return SandboxExtension(handle: handle, route: AccessRoute(bridgeIndex: actual) ?? route)
     }
@@ -458,7 +507,8 @@ struct AuthorizedSystemAccess: SystemAccess {
     /// never time spent queued behind another caller.
     static func acquireSystemGrant(
         url: URL, directory: [String], route: AccessRoute, timeout: Duration,
-        cache: AncestorGrantCache = .shared, gate: AcquireGate = .shared
+        cache: AncestorGrantCache = .shared, gate: AcquireGate = .shared,
+        bypassNegativeCache: Bool = false
     ) async throws -> DirectoryGrant {
         // Cached ancestor coverage first: no daemon call at all. If the
         // descriptor walk fails (extension covers only its own
@@ -466,31 +516,16 @@ struct AuthorizedSystemAccess: SystemAccess {
         // acquisition of the exact path instead of failing.
         // Wallet Cards keeps its leaf grant: a cached Library ancestor
         // covering the path does not prove Passes subtree writability.
-        let isWalletCards = url.path == passesCardsPath
-        if !isWalletCards,
-           let hit = cache.retainedGrantCovering(path: url.path, route: route) {
-            do {
-                return try DirectoryGrant(
-                    parent: hit.grant, directory: hit.relative + directory)
-            } catch is CancellationError {
+        let canonicalPath = url.path.hasPrefix("/var/")
+            ? "/private" + url.path : url.path
+        let isWalletCards = canonicalPath == passesCardsPath
+            || canonicalPath.hasPrefix(passesCardsPath + "/")
+        if let hit = cache.retainedGrantCovering(path: url.path, route: route) {
+            // Wallet: only an exact Cards leaf hit counts; a Library
+            // ancestor hit does not prove Passes writability.
+            if isWalletCards, !hit.relative.isEmpty {
                 hit.grant.release()
-                throw CancellationError()
-            } catch {
-                hit.grant.release()
-            }
-        }
-        if let negative = cache.negativeError(for: url.path, route: route) {
-            throw negative
-        }
-        return try await gate.withSlot {
-            // Recheck inside the slot: waiters queued behind a failed
-            // attempt passed the pre-gate check before the negative
-            // entry existed and would each re-hammer a refusing daemon.
-            if let negative = cache.negativeError(for: url.path, route: route) {
-                throw negative
-            }
-            if !isWalletCards,
-               let hit = cache.retainedGrantCovering(path: url.path, route: route) {
+            } else {
                 do {
                     return try DirectoryGrant(
                         parent: hit.grant, directory: hit.relative + directory)
@@ -499,6 +534,41 @@ struct AuthorizedSystemAccess: SystemAccess {
                     throw CancellationError()
                 } catch {
                     hit.grant.release()
+                    // Exact-root hit: re-acquiring the same root
+                    // cannot fix a deterministic directory walk
+                    // failure, and repeating it per call hammers
+                    // the daemon bypassing every cache.
+                    if hit.relative.isEmpty { throw error }
+                }
+            }
+        }
+        if !bypassNegativeCache,
+           let negative = cache.negativeError(for: url.path, route: route) {
+            throw negative
+        }
+        let generation = cache.currentGeneration
+        return try await gate.withSlot {
+            // Recheck inside the slot: waiters queued behind a failed
+            // attempt passed the pre-gate check before the negative
+            // entry existed and would each re-hammer a refusing daemon.
+            if !bypassNegativeCache,
+               let negative = cache.negativeError(for: url.path, route: route) {
+                throw negative
+            }
+            if let hit = cache.retainedGrantCovering(path: url.path, route: route) {
+                if isWalletCards, !hit.relative.isEmpty {
+                    hit.grant.release()
+                } else {
+                    do {
+                        return try DirectoryGrant(
+                            parent: hit.grant, directory: hit.relative + directory)
+                    } catch is CancellationError {
+                        hit.grant.release()
+                        throw CancellationError()
+                    } catch {
+                        hit.grant.release()
+                        if hit.relative.isEmpty { throw error }
+                    }
                 }
             }
             do {
@@ -511,21 +581,26 @@ struct AuthorizedSystemAccess: SystemAccess {
                         extensionHandle: consumed.handle
                     )
                 }
-                cache.store(root, for: url.path, route: root.source)
+                // Store before the child walk: if the walk fails
+                // deterministically, the cached root makes the next
+                // call fail at the walk (relative empty -> throw)
+                // instead of re-acquiring from the daemon every time.
+                cache.store(root, for: url.path, route: root.source,
+                            generation: generation)
                 do {
-                    // Creator retain transfers to the child; the cache
-                    // holds its own retain from store(). Releasing here
-                    // would share one retain between cache and child:
-                    // closing the lease would kill the cached grant,
-                    // and cache eviction would kill the live lease.
-                    return try DirectoryGrant(parent: root, directory: directory)
+                    let child = try DirectoryGrant(parent: root, directory: directory)
+                    // Creator retain transferred to child (init(parent:)
+                    // takes ownership); cache holds its own retain.
+                    // Releasing here killed the cached grant when the
+                    // first lease closed.
+                    return child
                 } catch {
                     root.release()
                     throw error
                 }
             } catch let error as SystemAccessError {
                 if case .acquisitionFailed = error {
-                    cache.storeFailure(error, for: url.path, route: route)
+                    cache.storeFailure(error, for: url.path, route: route, generation: generation)
                 }
                 throw error
             }
@@ -797,6 +872,8 @@ enum SystemAccessDiagnostics {
         var actual = route.bridgeIndex
         var failure: NSError?
         let handle = OSMSystemAccessAcquire(path, route.bridgeIndex, &actual, &failure)
+        // Callers only need the code/error; do not leak the extension.
+        if handle >= 0 { OSMSystemAccessRelease(handle) }
         return (handle, actual, failure)
     }
 }
