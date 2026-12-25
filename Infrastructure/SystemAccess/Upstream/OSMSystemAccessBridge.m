@@ -35,7 +35,7 @@ static int64_t OSMAcquireViaWorseQuery(NSString *path, NSInteger *actualRoute, N
         NSURL *root = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
         if ([GXMGTokenAccess isProtectedAppGroup:group containerPath:root.path]) continue;
         handle = worse_query(path, group, false, true);
-        if (handle == -4 && root) {
+        if (handle == -4 && root && !OSMSystemAccessDeadlineExceeded()) {
             NSString *caches = [root.path stringByAppendingPathComponent:@"Library/Caches"];
             [NSFileManager.defaultManager createDirectoryAtPath:caches
                                     withIntermediateDirectories:YES
@@ -66,6 +66,13 @@ static NSString *OSMAncestorRootForPath(NSString *path) {
     NSString *canonical = path.stringByStandardizingPath;
     if ([canonical hasPrefix:@"/var/"]) canonical = [@"/private" stringByAppendingString:canonical];
     if ([canonical hasPrefix:@"/private/var/mobile/Library/"]) {
+        // Wallet Passes keeps its exact leaf grant: a Library ancestor
+        // grant does not prove Passes subtree writability, and caching
+        // it under the Cards key would fake a granted lease.
+        if ([canonical hasPrefix:@"/private/var/mobile/Library/Passes/"] ||
+            [canonical isEqualToString:@"/private/var/mobile/Library/Passes"]) {
+            return nil;
+        }
         return @"/private/var/mobile/Library";
     }
     NSString *dataRoot = @"/private/var/mobile/Containers/Data/Application";
@@ -82,6 +89,7 @@ static NSString *OSMAncestorRootForPath(NSString *path) {
 /// back to another mechanism.
 static int64_t OSMAcquireViaHotd0g(NSString *path, NSInteger *actualRoute, NSError **error) {
     OSMSetRoute(actualRoute, OSMAccessRouteHotd0g);
+    NSDate *backoffBefore = [GXHotd0gAccess retryBackoffDeadline];
     int64_t handle = [GXHotd0gAccess acquirePath:path];
     if (handle >= 0) return handle;
     if (OSMSystemAccessDeadlineExceeded()) {
@@ -89,7 +97,13 @@ static int64_t OSMAcquireViaHotd0g(NSString *path, NSInteger *actualRoute, NSErr
         return -2;
     }
     NSString *ancestor = OSMAncestorRootForPath(path);
-    if (ancestor) {
+    // Clear only a backoff the leaf attempt itself armed: the
+    // ancestor attempt is the whole point of the fallback, don't let
+    // that backoff kill it before it starts. A pre-existing backoff
+    // that rejected the leaf keeps blocking the ancestor too —
+    // clearing it unconditionally defeated the 60s backoff for every
+    // ancestor-covered path.
+    if (ancestor && [GXHotd0gAccess clearRetryBackoffArmedSince:backoffBefore]) {
         int64_t ancestorHandle = [GXHotd0gAccess acquirePath:ancestor];
         if (ancestorHandle >= 0) return ancestorHandle;
     }
@@ -141,8 +155,8 @@ static int64_t OSMAcquireMobileGestalt(NSString *path, NSInteger route,
     return handle;
 }
 
-int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
-                               NSInteger *actualRoute, NSError **error) {
+static int64_t OSMSystemAccessAcquireImpl(NSString *path, NSInteger route,
+                                          NSInteger *actualRoute, NSError **error) {
     OSMSetRoute(actualRoute, route);
     if (error) *error = nil;
     if (![path isKindOfClass:NSString.class] || path.length == 0 ||
@@ -180,7 +194,7 @@ int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
     }
 
     int64_t hotError = GXHotd0gErrorUnsupported;
-    if ([GXHotd0gAccess supported]) {
+    if ([GXHotd0gAccess supported] && !OSMSystemAccessDeadlineExceeded()) {
         hotError = OSMAcquireViaHotd0g(path, NULL, NULL);
         if (hotError >= 0) {
             OSMSetRoute(actualRoute, OSMAccessRouteHotd0g);
@@ -192,7 +206,7 @@ int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
     // only adds daemon load and -6 noise (upstream WQFiles skips it).
     NSError *worseError = nil;
     int64_t worseHandle = GXHotd0gErrorUnsupported;
-    if (!OSMNeedsMobileGestaltRace()) {
+    if (!OSMNeedsMobileGestaltRace() && !OSMSystemAccessDeadlineExceeded()) {
         worseHandle = OSMAcquireViaWorseQuery(path, NULL, &worseError);
     }
     if (worseHandle >= 0) {
@@ -221,6 +235,24 @@ int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
         return headline;
     }
     return hotError != GXHotd0gErrorUnsupported ? hotError : worseHandle;
+}
+
+int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
+                               NSInteger *actualRoute, NSError **error) {
+    int64_t handle = OSMSystemAccessAcquireImpl(path, route, actualRoute, error);
+    // Propagate the deadline marker on every route: several paths
+    // (auto's joined reasons, worse_query, the MG race) otherwise
+    // report a deadline abort as a plain refusal, and the Swift
+    // negative cache — which keys off the marker — would pin a
+    // transient abort as a daemon verdict. The original code and
+    // reasons are preserved; only the marker is appended.
+    if (handle < 0 && error && *error && OSMSystemAccessDeadlineExceeded() &&
+        ![(*error).localizedDescription localizedCaseInsensitiveContainsString:@"deadline"]) {
+        *error = OSMAccessError((*error).code,
+                                [(*error).localizedDescription
+                                    stringByAppendingString:@"\nAcquisition deadline exceeded."]);
+    }
+    return handle;
 }
 
 void OSMSystemAccessRelease(int64_t handle) {

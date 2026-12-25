@@ -63,6 +63,16 @@ NSString *GXAccessRouteName(GXAccessRoute route);
 /// Connected AND the harness control call replied. Cached; `reset` clears it.
 + (BOOL)available;
 + (void)reset;
+/// Current 60s no-scope retry backoff deadline, if armed. Snapshot
+/// before a leaf attempt so the ancestor fallback can tell a backoff
+/// that attempt armed from one that was already in force.
++ (NSDate *_Nullable)retryBackoffDeadline;
+/// Clears the retry backoff only when it was armed after `previous`
+/// was snapshotted (i.e. by the leaf attempt itself): the ancestor
+/// fallback in the same bridge call must not be blocked by the leaf
+/// failure, but a pre-existing backoff that rejected the leaf must
+/// keep blocking the ancestor too. Returns NO in that case.
++ (BOOL)clearRetryBackoffArmedSince:(NSDate *_Nullable)previous;
 
 /// Consume a scope for `path`. Returns a sandbox extension handle (>= 0) or GXHotd0gError.
 + (int64_t)acquirePath:(NSString *)path;

@@ -769,9 +769,16 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     gLastSweep = [NSDate timeIntervalSinceReferenceDate];
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:6];
     char buffer[4096];
+    BOOL completed = YES;
+    BOOL callerAborted = NO;
     for (uint64_t inode = 1; inode <= upper; inode++) {
         @autoreleasepool {
-            if (!(inode % 4096) && deadline.timeIntervalSinceNow < 0) break;
+            if (!(inode % 4096) &&
+                (deadline.timeIntervalSinceNow < 0 || OSMSystemAccessDeadlineExceeded())) {
+                completed = NO;
+                callerAborted = OSMSystemAccessDeadlineExceeded();
+                break;
+            }
             if (GXHDFsGetPath(buffer, sizeof(buffer), volume.f_fsid, inode) <= 0) continue;
             NSString *name = [NSString stringWithUTF8String:buffer];
             if (!name.length) continue;
@@ -782,7 +789,15 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
         }
     }
     NSNumber *found = gInodeMap[path];
-    if (!found) gInodeMisses[path] = @YES;
+    // Only a completed sweep proves the path has no inode. Recording
+    // a miss for an aborted sweep would block the path until reset
+    // even though its inode may sit past the abort point.
+    if (!found && completed) gInodeMisses[path] = @YES;
+    // A caller-deadline abort proves nothing about sweep cost either:
+    // don't consume the 60s throttle, the next caller (fresh
+    // deadline) may finish the sweep. The sweep's own 6s cap keeps
+    // the throttle, since an immediate retry would abort again.
+    if (callerAborted) gLastSweep = 0;
     GXHLog(@"inode lookup for %@: %@ (%lu paths cached)", path, found ?: @"miss", (unsigned long)gInodeMap.count);
     return found;
 }
@@ -830,6 +845,34 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     gNextRetry = nil;
     atomic_store(&gInterrupted, false);
     [lock unlock];
+}
+
++ (NSDate *)retryBackoffDeadline {
+    NSLock *lock = GXHDLock();
+    [lock lock];
+    NSDate *deadline = gNextRetry;
+    [lock unlock];
+    return deadline;
+}
+
++ (BOOL)clearRetryBackoffArmedSince:(NSDate *)previous {
+    NSLock *lock = GXHDLock();
+    [lock lock];
+    // Identity, not equality: the same NSDate object means the leaf
+    // attempt never re-armed the backoff. If that object is still in
+    // the future, the leaf was rejected BY the pre-existing backoff
+    // and the ancestor must respect it too. A different object was
+    // armed by the leaf attempt itself; clearing it is the whole
+    // point of the ancestor fallback. Same-but-expired/nil blocks
+    // nothing (leaf failed for another reason, e.g. no inode).
+    if (gNextRetry == previous) {
+        BOOL inForce = gNextRetry && [gNextRetry timeIntervalSinceNow] > 0;
+        [lock unlock];
+        return !inForce;
+    }
+    gNextRetry = nil;
+    [lock unlock];
+    return YES;
 }
 
 + (NSString *)plannedRouteForPath:(NSString *)path {
@@ -998,6 +1041,14 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     gNextRetry = nil;
     }
     if (!scope.length) {
+        if (OSMSystemAccessDeadlineExceeded()) {
+            // Caller deadline aborted the attempt; the daemon was not
+            // proven refusing. Do not poison the next 60s with backoff,
+            // and report a transient connect failure, not refused.
+            [lock unlock];
+            GXHLog(@"deadline aborted acquire for %@", canonical);
+            return GXHotd0gErrorConnect;
+        }
         // Every strategy died at the same place: back off instead of stalling each read.
         gNextRetry = [NSDate dateWithTimeIntervalSinceNow:60];
         [lock unlock];
