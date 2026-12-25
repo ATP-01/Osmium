@@ -4,6 +4,7 @@ enum AccessTarget: Sendable {
     case appGroup(String)
     case selectedDirectory(URL)
     case systemGroup(String)
+    case privateDirectory(String)
     case passes
 }
 
