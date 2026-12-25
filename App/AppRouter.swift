@@ -54,6 +54,8 @@ public enum ModuleDestination: String, CaseIterable, Hashable, Sendable {
     case systemAccess
     case pairingDiagnostics
     case shortcutsShare
+    case themeLibrary
+    case configTransfer
 }
 
 public enum AppRoute: Hashable, Sendable {

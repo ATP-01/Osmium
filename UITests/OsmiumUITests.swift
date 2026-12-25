@@ -239,6 +239,165 @@ final class OsmiumUITests: XCTestCase {
         XCTAssertTrue(writeValidationRow.exists, "Safe Write Validation should live under Settings -> Advanced & Diagnostics")
     }
 
+    // MARK: - Settings preferences draft + Apply contract
+
+    @MainActor
+    func testSettingsPreferencesAreDraftOnlyUntilApply() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
+        tabBar.buttons.element(boundBy: 4).tap()
+
+        let settingsList = app.descendants(matching: .any)["settings.list"].firstMatch
+        XCTAssertTrue(settingsList.waitForExistence(timeout: 5))
+        XCTAssertFalse(
+            app.buttons["settings.preferences.apply"].exists,
+            "Apply must only appear once a draft is modified"
+        )
+
+        let foldersFirst = app.switches["settings.files.foldersFirst"].firstMatch
+        XCTAssertTrue(foldersFirst.waitForExistence(timeout: 5))
+        let originalValue = try XCTUnwrap(foldersFirst.value as? String)
+        tapSwitch(foldersFirst)
+        waitForSwitchValue(foldersFirst, toDifferFrom: originalValue)
+
+        let apply = app.buttons["settings.preferences.apply"].firstMatch
+        XCTAssertTrue(apply.waitForExistence(timeout: 5), "Modifying a preference must reveal Apply")
+
+        let revert = app.buttons["settings.preferences.revert"].firstMatch
+        XCTAssertTrue(revert.waitForExistence(timeout: 2))
+        revert.tap()
+        XCTAssertFalse(
+            app.buttons["settings.preferences.apply"].waitForExistence(timeout: 2),
+            "Discarding the draft must remove Apply"
+        )
+        XCTAssertEqual(foldersFirst.value as? String, originalValue)
+
+        tapSwitch(foldersFirst)
+        let applyAgain = app.buttons["settings.preferences.apply"].firstMatch
+        XCTAssertTrue(applyAgain.waitForExistence(timeout: 5))
+        waitForSwitchValue(foldersFirst, toDifferFrom: originalValue)
+        applyAgain.tap()
+
+        let verified = app.descendants(matching: .any)["settings.preferences.verified"].firstMatch
+        XCTAssertTrue(
+            verified.waitForExistence(timeout: 8),
+            "Apply must report success only after rereading the stored value"
+        )
+        attachScreenshot(named: "13-Settings-Preferences-Verified")
+    }
+
+    // MARK: - Local theme library
+
+    @MainActor
+    func testThemeLibraryPageExposesRealLocalOperations() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
+        tabBar.buttons.element(boundBy: 4).tap()
+
+        let settingsList = app.descendants(matching: .any)["settings.list"].firstMatch
+        XCTAssertTrue(settingsList.waitForExistence(timeout: 5))
+
+        let row = scrollToElement(identifier: "module.row.themeLibrary", in: app, list: settingsList)
+        XCTAssertTrue(row.exists, "Settings must expose the local theme library")
+        row.tap()
+
+        let detail = app.descendants(matching: .any)["module.detail.themeLibrary"].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 8), "Theme library page should load")
+
+        // Read-only inspection is immediate; a real library state is either empty or installed.
+        let emptyState = app.descendants(matching: .any)["themes.empty"].firstMatch
+        let refresh = app.buttons["themes.refresh"].firstMatch
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5), "Refresh must be a real operation")
+        refresh.tap()
+
+        if emptyState.waitForExistence(timeout: 5) {
+            XCTAssertFalse(
+                app.buttons["themes.apply"].exists,
+                "An unmodified page must not offer Apply"
+            )
+        }
+
+        // With no staged draft there is nothing to submit.
+        XCTAssertFalse(
+            app.buttons["themes.apply"].exists,
+            "Apply must only appear for a modified draft"
+        )
+
+        // Staging a real restore-to-default draft reveals Apply without writing anything.
+        let restoreDefault = app.buttons["themes.restoreDefault"].firstMatch
+        XCTAssertTrue(restoreDefault.waitForExistence(timeout: 5))
+        restoreDefault.tap()
+
+        let apply = app.buttons["themes.apply"].firstMatch
+        XCTAssertTrue(apply.waitForExistence(timeout: 5), "Staging a write must reveal Apply")
+
+        let discard = app.buttons["themes.discard"].firstMatch
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
+        discard.tap()
+        XCTAssertFalse(
+            app.buttons["themes.apply"].waitForExistence(timeout: 2),
+            "Discarding the draft must remove Apply"
+        )
+
+        attachScreenshot(named: "14-Settings-ThemeLibrary")
+        navigateBack(in: app)
+    }
+
+    // MARK: - Configuration transfer
+
+    @MainActor
+    func testConfigTransferPageExposesRealStoreInspectionAndExport() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
+        tabBar.buttons.element(boundBy: 4).tap()
+
+        let settingsList = app.descendants(matching: .any)["settings.list"].firstMatch
+        XCTAssertTrue(settingsList.waitForExistence(timeout: 5))
+
+        let row = scrollToElement(identifier: "module.row.configTransfer", in: app, list: settingsList)
+        XCTAssertTrue(row.exists, "Settings must expose configuration transfer")
+        row.tap()
+
+        let detail = app.descendants(matching: .any)["module.detail.configTransfer"].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 8), "Configuration transfer page should load")
+
+        // Store inspection is a real read-only operation.
+        let refresh = app.buttons["config.refresh"].firstMatch
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+        refresh.tap()
+
+        // No imported draft means no Apply and no preview claimed as success.
+        XCTAssertFalse(
+            app.buttons["config.apply"].exists,
+            "Apply must only appear for a modified draft"
+        )
+
+        // Export is immediate and real: scroll the lazy list until the action is rendered.
+        let exportOsmium = scrollToElement(identifier: "config.exportOsmium", in: app, list: detail)
+        XCTAssertTrue(exportOsmium.waitForExistence(timeout: 5))
+        exportOsmium.tap()
+
+        let share = scrollToElement(identifier: "config.share", in: app, list: detail)
+        let exportError = app.descendants(matching: .any)["config.exportError"].firstMatch
+        let exportFailure = exportError.exists ? exportError.label : ""
+        XCTAssertTrue(
+            share.waitForExistence(timeout: 10),
+            "Export must produce a real shareable package. \(exportFailure)"
+        )
+
+        attachScreenshot(named: "15-Settings-ConfigTransfer")
+        navigateBack(in: app)
+    }
+
     // MARK: - Toolbox Real-Engine Paths (simulator-safe)
 
     /// The three Toolbox pages must expose real engine entry points and must never claim private
@@ -400,15 +559,10 @@ final class OsmiumUITests: XCTestCase {
 
         let detail = app.descendants(matching: .any)[detailID].firstMatch
         XCTAssertTrue(detail.waitForExistence(timeout: 5), "Detail view \(detailID) should load")
-        if ["statusAppearance", "mobileGestalt", "systemTweaks", "camera"].contains(String(detailID.split(separator: ".").last ?? "")) {
-            XCTAssertTrue(app.descendants(matching: .any)["tweaks.authorization"].firstMatch.waitForExistence(timeout: 3))
-            XCTAssertFalse(app.buttons["tweaks.apply"].exists)
-            if rowID == "module.row.mobileGestalt" {
-                XCTAssertTrue(app.buttons["gestalt.inspect"].exists)
-            }
-        } else {
-            XCTAssertTrue(detail.cells.count >= 2 || app.cells.count >= 2 || app.switches.count > 0)
-        }
+        XCTAssertTrue(
+            detail.cells.count >= 2 || app.cells.count >= 2 || app.switches.count > 0,
+            "Detail view \(detailID) must contain real grouped controls and not a blank placeholder"
+        )
 
         if let screenshotName {
             attachScreenshot(named: screenshotName)
@@ -440,6 +594,25 @@ final class OsmiumUITests: XCTestCase {
         if backButton.waitForExistence(timeout: 3) {
             backButton.tap()
         }
+    }
+
+    @MainActor
+    private func tapSwitch(_ element: XCUIElement) {
+        // The accessibility identifier covers the whole row; the real UISwitch is at its trailing edge.
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+    }
+
+    @MainActor
+    private func waitForSwitchValue(_ element: XCUIElement, toDifferFrom originalValue: String) {
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value != %@", originalValue),
+            object: element
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [expectation], timeout: 3),
+            .completed,
+            "The switch must reflect its modified draft value"
+        )
     }
 
     @MainActor

@@ -263,6 +263,13 @@ private struct TabNavigationHost: View {
             PairingDiagnosticsModuleView(container: container)
         case .shortcutsShare:
             ShortcutsShareModuleView(draftStore: container.moduleDraftStore)
+        case .themeLibrary:
+            ThemeLibraryView(repository: container.themeRepository)
+        case .configTransfer:
+            ConfigTransferView(
+                engine: container.configMigrationEngine,
+                journalReader: container.configMigrationEngine as? any ConfigMigrationJournalReading
+            )
         }
     }
 }

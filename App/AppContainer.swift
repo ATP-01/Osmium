@@ -21,6 +21,9 @@ public final class AppContainer {
     public let moduleDraftStore: ModuleDraftStore
     public let appToolboxService: AppToolboxService
     public let mediaServices: MediaEngineServices
+    public let themeRepository: any ThemeRepositoryProtocol
+    public let configMigrationEngine: any ConfigMigrationProtocol
+    public let settingsPreferenceStore: any SettingsPreferenceStoreProtocol
 
     public private(set) var tasks: [TaskRecord] = []
     public private(set) var versions: [VersionRecord] = []
@@ -62,7 +65,10 @@ public final class AppContainer {
         systemAccess: (any SystemTweakAccessProvider)? = nil,
         appRootAccessProvider: (any AppRootAccessProvider)? = nil,
         mediaRootProvider: (any MediaRootProviding)? = nil,
-        mediaCaptureProvider: (any NotificationCaptureProviding)? = nil
+        mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
+        themeRepository: (any ThemeRepositoryProtocol)? = nil,
+        configMigrationEngine: (any ConfigMigrationProtocol)? = nil,
+        settingsPreferenceStore: (any SettingsPreferenceStoreProtocol)? = nil
     ) {
         self.paths = paths
         let resolvedDocs = documentsRootURL ?? DocumentFileService.defaultDocumentsDirectory()
@@ -124,6 +130,11 @@ public final class AppContainer {
             rootProvider: mediaRootProvider,
             captureProvider: mediaCaptureProvider
         )
+        self.themeRepository = themeRepository
+            ?? LocalThemeRepository(rootDirectory: paths.stateDirectory.appendingPathComponent("themes", isDirectory: true))
+        self.configMigrationEngine = configMigrationEngine
+            ?? ConfigMigrationEngine(rootDirectory: paths.stateDirectory.appendingPathComponent("config", isDirectory: true))
+        self.settingsPreferenceStore = settingsPreferenceStore ?? UserDefaultsSettingsPreferenceStore()
     }
 
     public static func makeDefault(
