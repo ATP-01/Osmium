@@ -25,6 +25,12 @@ final class Stage2GateFixTests: XCTestCase {
             wasReplaced: true, hideOriginal: true)
         XCTAssertEqual(layout["ignored"] as? [String], ["com.example.app"])
 
+        // Showing the original again (hide=false) must un-hide it.
+        _ = IconLayoutEngine.update(
+            &layout, bundle: "com.example.app", clip: "clip-1",
+            wasReplaced: true, hideOriginal: false)
+        XCTAssertNil(layout["ignored"])
+
         _ = IconLayoutEngine.update(
             &layout, bundle: "com.example.app", clip: "clip-1",
             wasReplaced: true, hideOriginal: nil)

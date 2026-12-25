@@ -515,18 +515,18 @@ final class SystemAccessTests: XCTestCase {
         hit.grant.release()
         XCTAssertNil(cache.retainedGrantCovering(
             path: root.path + "Sibling", route: .auto))
-        // Negative cache: stored refusal served, MG path exempt.
+        // Negative cache: stored refusal served under any route
+        // spelling; MG path is two-strike (first failure retryable,
+        // second negative-cached).
         let error = SystemAccessError.acquisitionFailed(route: .hotd0g, code: -2, reason: "x")
         cache.storeFailure(error, for: "/private/var/mobile/Library", route: .auto)
         XCTAssertEqual(
-            cache.negativeError(for: "/private/var/mobile/Library", route: .auto), error)
-        cache.storeFailure(
-            error,
-            for: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache",
-            route: .auto)
-        XCTAssertNil(cache.negativeError(
-            for: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache",
-            route: .auto))
+            cache.negativeError(for: "/private/var/mobile/Library", route: .hotd0g), error)
+        let mgPath = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"
+        cache.storeFailure(error, for: mgPath, route: .auto)
+        XCTAssertNil(cache.negativeError(for: mgPath, route: .auto))
+        cache.storeFailure(error, for: mgPath, route: .auto)
+        XCTAssertEqual(cache.negativeError(for: mgPath, route: .auto), error)
         cache.removeAll()
     }
 }

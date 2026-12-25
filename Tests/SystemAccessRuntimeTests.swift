@@ -357,18 +357,18 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
             guard case .privateDirectory(let path) = acquisition.target else { return nil }
             return path
         }
+        // Bundle root is structurally ungrantable: never acquired.
         XCTAssertEqual(acquiredPaths, [
             roots.applicationDataRoot, roots.pluginDataRoot, roots.appGroupRoot,
-            roots.bundleRoot, AppCrashLogLocation.directoryPath
+            AppCrashLogLocation.directoryPath
         ])
         XCTAssertEqual(grant.rootStates.count, 4)
-        XCTAssertTrue(grant.rootStates.allSatisfy(\.granted))
-        XCTAssertTrue(grant.deniedRoots.isEmpty)
+        XCTAssertEqual(grant.deniedRoots.map(\.name), ["App Bundles"])
         // Crash-log availability is claimed only after listing succeeds.
         XCTAssertEqual(grant.crashLogPaths, [AppCrashLogLocation.directoryPath])
 
         let leases = await access.leases
-        XCTAssertEqual(leases.count, 5)
+        XCTAssertEqual(leases.count, 4)
         for lease in leases {
             _ = try await lease.list()
         }
