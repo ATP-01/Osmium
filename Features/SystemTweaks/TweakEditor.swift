@@ -118,6 +118,7 @@ struct TweakForm<Value: Equatable, Content: View>: View {
                 content()
             } else if !editor.busy {
                 Button(tweakString("tweaks.reload")) { Task { await editor.load(read) } }
+                    .accessibilityIdentifier("tweaks.retry")
             }
         }
         .disabled(editor.busy)
@@ -148,6 +149,7 @@ struct TweakForm<Value: Equatable, Content: View>: View {
                     Button(tweakString("tweaks.reload"), systemImage: "arrow.clockwise") {
                         Task { await editor.load(read) }
                     }
+                    .accessibilityIdentifier("tweaks.reload")
                 }
             }
         }

@@ -400,13 +400,26 @@ final class OsmiumUITests: XCTestCase {
 
         let detail = app.descendants(matching: .any)[detailID].firstMatch
         XCTAssertTrue(detail.waitForExistence(timeout: 5), "Detail view \(detailID) should load")
-        if ["statusAppearance", "mobileGestalt", "systemTweaks", "camera"].contains(String(detailID.split(separator: ".").last ?? "")) {
-            XCTAssertTrue(app.descendants(matching: .any)["tweaks.authorization"].firstMatch.waitForExistence(timeout: 3))
+        switch detailID {
+        case "module.detail.statusAppearance":
+            for id in ["status.config", "status.glass", "status.badges"] {
+                XCTAssertTrue(detail.descendants(matching: .any)[id].firstMatch.waitForExistence(timeout: 5), "Missing \(id)")
+            }
+            XCTAssertFalse(app.buttons["tweaks.apply"].exists)
+        case "module.detail.mobileGestalt", "module.detail.systemTweaks", "module.detail.camera":
+            let readAction = app.buttons.matching(
+                NSPredicate(format: "identifier IN %@", ["tweaks.retry", "tweaks.reload"] as NSArray)
+            ).firstMatch
+            XCTAssertTrue(readAction.waitForExistence(timeout: 15), "Expected retry or reload in \(detailID)")
+            if app.buttons["tweaks.retry"].exists {
+                XCTAssertTrue(app.descendants(matching: .any)["tweaks.feedback"].firstMatch.waitForExistence(timeout: 5),
+                              "A failed read should explain why it failed in \(detailID)")
+            }
             XCTAssertFalse(app.buttons["tweaks.apply"].exists)
             if rowID == "module.row.mobileGestalt" {
-                XCTAssertTrue(app.buttons["gestalt.inspect"].exists)
+                XCTAssertTrue(app.buttons["gestalt.inspect"].firstMatch.waitForExistence(timeout: 5))
             }
-        } else {
+        default:
             XCTAssertTrue(detail.cells.count >= 2 || app.cells.count >= 2 || app.switches.count > 0)
         }
 
