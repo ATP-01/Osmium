@@ -24,6 +24,13 @@ public final class AppContainer {
     public let themeRepository: any ThemeRepositoryProtocol
     public let configMigrationEngine: any ConfigMigrationProtocol
     public let settingsPreferenceStore: any SettingsPreferenceStoreProtocol
+    let connectivitySessionLog: ConnectivitySessionLog
+    let connectivityConsoleController: ConnectivityConsoleController
+    let connectivityDiagnosticsEngine: ConnectivityDiagnosticsEngine
+    public let pairingSession: DevicePairingSession
+    public let intentPolicyStore: any IntentPolicyStore
+    public let intentDispatcher: IntentDispatcher
+    public let importInboxes: [ImportInbox]
 
     public private(set) var tasks: [TaskRecord] = []
     public private(set) var versions: [VersionRecord] = []
@@ -68,7 +75,11 @@ public final class AppContainer {
         mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
         themeRepository: (any ThemeRepositoryProtocol)? = nil,
         configMigrationEngine: (any ConfigMigrationProtocol)? = nil,
-        settingsPreferenceStore: (any SettingsPreferenceStoreProtocol)? = nil
+        settingsPreferenceStore: (any SettingsPreferenceStoreProtocol)? = nil,
+        pairingSession: DevicePairingSession? = nil,
+        intentPolicyStore: (any IntentPolicyStore)? = nil,
+        intentDispatcher: IntentDispatcher? = nil,
+        importInboxes: [ImportInbox]? = nil
     ) {
         self.paths = paths
         let resolvedDocs = documentsRootURL ?? DocumentFileService.defaultDocumentsDirectory()
@@ -123,7 +134,7 @@ public final class AppContainer {
             coordinator: taskCoordinator,
             rootAccessProvider: appRootAccessProvider
         )
-        self.mediaServices = MediaEngineServices(
+        let mediaServices = MediaEngineServices(
             paths: paths,
             journalStore: journalStore,
             blobStore: blobStore,
@@ -135,6 +146,49 @@ public final class AppContainer {
         self.configMigrationEngine = configMigrationEngine
             ?? ConfigMigrationEngine(rootDirectory: paths.stateDirectory.appendingPathComponent("config", isDirectory: true))
         self.settingsPreferenceStore = settingsPreferenceStore ?? UserDefaultsSettingsPreferenceStore()
+        self.mediaServices = mediaServices
+        let resolvedIntentPolicyStore = intentPolicyStore ?? UserDefaultsIntentPolicyStore()
+        self.intentPolicyStore = resolvedIntentPolicyStore
+        self.intentDispatcher = intentDispatcher ?? IntentDispatcher(policyStore: resolvedIntentPolicyStore)
+        self.pairingSession = pairingSession ?? DevicePairingSession(
+            store: DevicePairingStore(
+                directory: paths.stateDirectory.appendingPathComponent("Connectivity/Pairing", isDirectory: true),
+                device: systemAccess?.deviceID
+                    ?? UIDevice.current.identifierForVendor?.uuidString
+                    ?? "local-device"
+            ),
+            hostModel: UIDevice.current.model
+        )
+        if let importInboxes {
+            self.importInboxes = importInboxes
+        } else if let sharedContainer = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.atp01.osmium"
+        ) {
+            self.importInboxes = ImportAttachmentKind.allCases.map {
+                try! ImportInbox(container: sharedContainer, namespace: "default", kind: $0)
+            }
+        } else {
+            self.importInboxes = []
+        }
+        let sessionLog = ConnectivitySessionLog(
+            directory: paths.stateDirectory.appendingPathComponent("Connectivity/Logs", isDirectory: true)
+        )
+        self.connectivitySessionLog = sessionLog
+        self.connectivityConsoleController = ConnectivityConsoleController(
+            captureStore: mediaServices.captureStore,
+            sessionLog: sessionLog
+        )
+        self.connectivityDiagnosticsEngine = ConnectivityDiagnosticsEngine(
+            environment: ConnectivityDiagnosticsEnvironment(
+                documentsRootURL: resolvedDocs,
+                scratchDirectory: paths.stateDirectory.appendingPathComponent("Connectivity/Scratch", isDirectory: true),
+                storagePaths: paths,
+                versionStore: versionStore,
+                journalStore: journalStore,
+                blobStore: blobStore,
+                sessionLog: sessionLog
+            )
+        )
     }
 
     public static func makeDefault(
@@ -142,7 +196,11 @@ public final class AppContainer {
         systemAccess: (any SystemTweakAccessProvider)? = nil,
         appRootAccessProvider: (any AppRootAccessProvider)? = nil,
         mediaRootProvider: (any MediaRootProviding)? = nil,
-        mediaCaptureProvider: (any NotificationCaptureProviding)? = nil
+        mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
+        pairingSession: DevicePairingSession? = nil,
+        intentPolicyStore: (any IntentPolicyStore)? = nil,
+        intentDispatcher: IntentDispatcher? = nil,
+        importInboxes: [ImportInbox]? = nil
     ) -> AppContainer {
         makeDefault(
             walletRootAccess: walletRootAccess,
@@ -150,6 +208,10 @@ public final class AppContainer {
             appRootAccessProvider: appRootAccessProvider,
             mediaRootProvider: mediaRootProvider,
             mediaCaptureProvider: mediaCaptureProvider,
+            pairingSession: pairingSession,
+            intentPolicyStore: intentPolicyStore,
+            intentDispatcher: intentDispatcher,
+            importInboxes: importInboxes,
             resolvePaths: { try StoragePaths.defaultApplicationSupport() }
         )
     }
@@ -160,6 +222,10 @@ public final class AppContainer {
         appRootAccessProvider: (any AppRootAccessProvider)? = nil,
         mediaRootProvider: (any MediaRootProviding)? = nil,
         mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
+        pairingSession: DevicePairingSession? = nil,
+        intentPolicyStore: (any IntentPolicyStore)? = nil,
+        intentDispatcher: IntentDispatcher? = nil,
+        importInboxes: [ImportInbox]? = nil,
         resolvePaths: () throws -> StoragePaths
     ) -> AppContainer {
         do {
@@ -171,7 +237,11 @@ public final class AppContainer {
                 systemAccess: systemAccess,
                 appRootAccessProvider: appRootAccessProvider,
                 mediaRootProvider: mediaRootProvider,
-                mediaCaptureProvider: mediaCaptureProvider
+                mediaCaptureProvider: mediaCaptureProvider,
+                pairingSession: pairingSession,
+                intentPolicyStore: intentPolicyStore,
+                intentDispatcher: intentDispatcher,
+                importInboxes: importInboxes
             )
         } catch {
             let fallback = StoragePaths(
@@ -184,7 +254,11 @@ public final class AppContainer {
                 systemAccess: systemAccess,
                 appRootAccessProvider: appRootAccessProvider,
                 mediaRootProvider: mediaRootProvider,
-                mediaCaptureProvider: mediaCaptureProvider
+                mediaCaptureProvider: mediaCaptureProvider,
+                pairingSession: pairingSession,
+                intentPolicyStore: intentPolicyStore,
+                intentDispatcher: intentDispatcher,
+                importInboxes: importInboxes
             )
             container.lastErrorMessage = error.localizedDescription
             return container
@@ -194,6 +268,10 @@ public final class AppContainer {
     public func bootstrap() async {
         guard !isBootstrapped else { return }
         isBootstrapped = true
+
+        #if canImport(AppIntents)
+        ConnectivityIntentRuntime.shared.installDispatcher(intentDispatcher)
+        #endif
 
         _ = await taskCoordinator.addObserver { [weak self] in
             guard let self else { return }
