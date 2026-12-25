@@ -343,11 +343,14 @@ final class FileLocationsModel {
     func probeAll(force: Bool = false) async {
         if let inFlight = probeCache.joinLocationsTask() {
             await inFlight.value
-            if !force {
-                if let cached = probeCache.locationProbes() { probes = cached }
+            if !force, let cached = probeCache.locationProbes() {
+                probes = cached
                 return
             }
-            // Force after joining: fall through and run a fresh round.
+            // Force after joining, or the joined round left no cached
+            // verdict (transient results are not cached, or the cache
+            // was generation-cleared mid-round): fall through to the
+            // cache-or-probe below instead of returning verdict-less.
         }
         guard !isProbing else { return }
         if !force, let cached = probeCache.locationProbes() {
@@ -888,10 +891,14 @@ final class PrivilegedAccessModel {
     func check(force: Bool = false) async {
         if let inFlight = probeCache.joinBannerTask() {
             await inFlight.value
-            if !force {
-                if let cached = probeCache.bannerState() { state = cached }
+            if !force, let cached = probeCache.bannerState() {
+                state = cached
                 return
             }
+            // Force after joining, or the joined round left no cached
+            // verdict (transient results are not cached, or the cache
+            // was generation-cleared mid-round): fall through to the
+            // cache-or-probe below instead of staying .checking.
         }
         guard !isChecking else { return }
         if !force, let cached = probeCache.bannerState() {
@@ -1004,11 +1011,14 @@ final class PrivilegedAccessModel {
         // verdict partial instead of flipping to not-granted.
         let freshGranted = granted
         let retained = freshGranted.isEmpty ? [] : probeCache.lastGrantedAreas
+        var retainedAreas: [String] = []
         for area in retained
         where transient.contains(area) && !granted.contains(area) {
-            granted.append(area)
+            retainedAreas.append(area)
             denied.removeAll { $0 == area }
-            // unverified keeps the area: aggregate stays partial.
+            // Area stays in unverified only (never listed as both
+            // granted and unverified); retention keeps the verdict
+            // partial via aggregate's retained input.
         }
         lastGrantedAreas = freshGranted
         probeCache.storeGrantedAreas(freshGranted, generation: generation)
@@ -1016,10 +1026,15 @@ final class PrivilegedAccessModel {
             granted: granted,
             denied: denied,
             unverified: unverified,
+            retained: retainedAreas,
             routeName: routeName ?? routes.route.displayName,
             firstFailure: firstFailure ?? ""
         )
-        probeCache.storeBanner(state, generation: generation)
+        // Transient verdicts are not cached: a loaded daemon must
+        // not pin an unverified banner for the full TTL.
+        if transient.isEmpty {
+            probeCache.storeBanner(state, generation: generation)
+        }
         lastLogLine = readLastLogLine()
     }
 
@@ -1080,13 +1095,14 @@ final class PrivilegedAccessModel {
         granted: [String],
         denied: [String],
         unverified: [String],
+        retained: [String] = [],
         routeName: String,
         firstFailure: String
     ) -> State {
         if denied.isEmpty && unverified.isEmpty {
             return .granted(routeName: routeName)
         }
-        if !granted.isEmpty {
+        if !granted.isEmpty || !retained.isEmpty {
             return .partial(
                 grantedAreas: granted,
                 deniedAreas: denied,
@@ -1106,8 +1122,15 @@ final class PrivilegedAccessModel {
     private func readLastLogLine() -> String? {
         guard let documentsRootURL else { return nil }
         let logURL = documentsRootURL.appendingPathComponent("osmium-system-access.log")
-        guard let data = try? Data(contentsOf: logURL),
-              let text = String(data: data.suffix(8192), encoding: .utf8)
+        // Seek-read only the tail: the bridge log is append-only and
+        // unbounded; reading it whole on the main actor grows with it.
+        guard let handle = try? FileHandle(forReadingFrom: logURL) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        let tail: UInt64 = 8192
+        try? handle.seek(toOffset: size > tail ? size - tail : 0)
+        guard let data = try? handle.readToEnd(),
+              let text = String(data: data, encoding: .utf8)
         else { return nil }
         return text.split(separator: "\n").last.map(String.init)
     }
