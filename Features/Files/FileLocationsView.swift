@@ -63,9 +63,9 @@ public struct FileLocationsView: View {
             }
         }
         .task {
-            if model.probes.isEmpty {
-                await model.probeAll()
-            }
+            // Cache TTL + single-flight prevent re-hammering; the old
+            // isEmpty guard made stale verdicts immortal per model.
+            await model.probeAll()
         }
     }
 
@@ -206,6 +206,15 @@ public struct FileLocationsView: View {
         case .partial(let message):
             VStack(alignment: .leading, spacing: 2) {
                 badge("files.locations.probe.partial", tone: .neutral)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+            }
+        case .unverified(let message):
+            VStack(alignment: .leading, spacing: 2) {
+                badge("files.locations.probe.unverified", tone: .neutral)
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
