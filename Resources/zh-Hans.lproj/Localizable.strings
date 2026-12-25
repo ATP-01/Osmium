@@ -1756,6 +1756,7 @@
 "wallpapers.pack.summary" = "%d 个描述符，已安装 %d 个";
 "wallpapers.pack.imported" = "已导入 %d 个壁纸包到本地库。";
 "wallpapers.pack.applied" = "已应用“%@”，安装 %d 个描述符并完成设备校验。";
+"wallpapers.pack.provider_hint" = "若壁纸选择器中未出现，可能是 PosterBoard 活跃 provider 不同，请反馈给开发者。";
 "wallpapers.pack.deleted_local" = "已删除“%@”的本地副本，设备上已安装的内容保留。";
 "wallpapers.pack.uninstalled" = "已从设备容器卸载“%@”。";
 "wallpapers.pack.confirm_apply" = "将“%@”应用到设备？其描述符会安装到 PosterBoard。";
