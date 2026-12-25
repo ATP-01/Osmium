@@ -273,8 +273,12 @@ final class SystemAccessRouteStore: @unchecked Sendable {
             // served under the new one.
             AncestorGrantCache.shared.removeAll()
             TweakHandleCache.shared.clear()
-            Task { @MainActor in PrivilegedProbeCache.shared.clear() }
-            resetBackend()
+            PrivilegedProbeCache.shared.clear()
+            // resetBackend takes the hotd0g lock an in-flight bridge
+            // call may hold for minutes; never block the caller
+            // (Settings is MainActor) on it.
+            let reset = resetBackend
+            DispatchQueue.global(qos: .utility).async { reset() }
         }
     }
 }
@@ -341,25 +345,71 @@ actor SystemWalletRootAccess: WalletPassesRootAccess {
 /// targets (Library ancestor, MobileGestalt file, ...).
 final class TweakHandleCache: @unchecked Sendable {
     static let shared = TweakHandleCache()
+    private struct Entry {
+        var handle: Int64
+        var refs: Int
+        var expiresAt: ContinuousClock.Instant
+        var stale: Bool
+    }
     private let lock = NSLock()
-    private var handles: [String: Int64] = [:]
+    private var entries: [String: Entry] = [:]
     private var failures: [String: (error: Error, expiresAt: ContinuousClock.Instant)] = [:]
+    private var mgStrikes: [String: ContinuousClock.Instant] = [:]
+    private var generation = 0
+    /// Handles are re-acquired after this instead of being trusted
+    /// for the process lifetime (dead extension detection).
+    static let ttl: Duration = .seconds(600)
 
     func clear() {
         lock.lock()
-        let all = Array(handles.values)
-        handles.removeAll()
+        generation += 1
+        var toRelease: [Int64] = []
+        for key in Array(entries.keys) {
+            guard var entry = entries[key] else { continue }
+            if entry.refs <= 0 {
+                toRelease.append(entry.handle)
+                entries.removeValue(forKey: key)
+            } else {
+                // In use: mark stale, release when last ref drops.
+                entry.stale = true
+                entries[key] = entry
+            }
+        }
         failures.removeAll()
+        mgStrikes.removeAll()
         lock.unlock()
-        for handle in all { OSMSystemAccessRelease(handle) }
+        for handle in toRelease { OSMSystemAccessRelease(handle) }
+    }
+
+    /// Drops one reference taken by `handle(path:route:)`.
+    func release(handle: Int64) {
+        lock.lock()
+        var toRelease: Int64?
+        for key in Array(entries.keys) where entries[key]?.handle == handle {
+            guard var entry = entries[key] else { continue }
+            entry.refs = max(0, entry.refs - 1)
+            if entry.refs == 0, entry.stale || entry.expiresAt <= ContinuousClock.now {
+                toRelease = entry.handle
+                entries.removeValue(forKey: key)
+            } else {
+                entries[key] = entry
+            }
+            break
+        }
+        lock.unlock()
+        if let toRelease { OSMSystemAccessRelease(toRelease) }
     }
 
     func handle(path: String, route: AccessRoute) throws -> Int64 {
         let key = path + "|" + route.rawValue
         lock.lock()
-        if let cached = handles[key] {
+        let gen = generation
+        if var entry = entries[key], !entry.stale,
+           entry.expiresAt > ContinuousClock.now {
+            entry.refs += 1
+            entries[key] = entry
             lock.unlock()
-            return cached
+            return entry.handle
         }
         if let failure = failures[key], failure.expiresAt > ContinuousClock.now {
             lock.unlock()
@@ -371,28 +421,66 @@ final class TweakHandleCache: @unchecked Sendable {
             acquired = try AuthorizedSystemAccess.acquireExtension(
                 path: path, route: route).handle
         } catch {
-            // Negative-cache refusals briefly so repeated page loads
-            // do not re-hammer a refusing daemon.
-            if !path.contains("mobilegestaltcache") {
+            let isTimeout = (error as? SystemAccessError) == .timedOut
+            if !isTimeout {
                 lock.lock()
-                if failures.count > 32 { failures.removeAll() }
-                failures[key] = (error, ContinuousClock.now.advanced(by: .seconds(5)))
+                // MG two-strike, same as AncestorGrantCache.
+                var cacheFailure = true
+                if path.contains("mobilegestaltcache") {
+                    if let strike = mgStrikes[key], strike > ContinuousClock.now {
+                        mgStrikes.removeValue(forKey: key)
+                    } else {
+                        mgStrikes[key] = ContinuousClock.now.advanced(by: .seconds(5))
+                        cacheFailure = false
+                    }
+                }
+                if cacheFailure {
+                    if failures.count > 32 { failures.removeAll() }
+                    failures[key] = (error, ContinuousClock.now.advanced(by: .seconds(5)))
+                }
                 lock.unlock()
             }
             throw error
         }
         lock.lock()
-        if let existing = handles[key] {
+        if gen != generation {
+            // Route switched mid-acquire: do not insert old-route
+            // handle; hand it out stale with one ref so release
+            // frees it. Track under a unique key.
+            let staleKey = key + "|stale|" + UUID().uuidString
+            entries[staleKey] = Entry(
+                handle: acquired, refs: 1,
+                expiresAt: ContinuousClock.now.advanced(by: Self.ttl), stale: true)
+            lock.unlock()
+            return acquired
+        }
+        if var existing = entries[key], !existing.stale,
+           existing.expiresAt > ContinuousClock.now {
+            existing.refs += 1
+            entries[key] = existing
             lock.unlock()
             OSMSystemAccessRelease(acquired)
-            return existing
+            return existing.handle
         }
-        if handles.count >= 32, let evictKey = handles.keys.first,
-           let evicted = handles.removeValue(forKey: evictKey) {
-            OSMSystemAccessRelease(evicted)
+        var evicted: [Int64] = []
+        if entries.count >= 32 {
+            for evictKey in Array(entries.keys) where entries.count >= 32 {
+                guard let entry = entries[evictKey], entry.refs <= 0 else { continue }
+                evicted.append(entry.handle)
+                entries.removeValue(forKey: evictKey)
+            }
         }
-        handles[key] = acquired
+        if let replaced = entries[key], replaced.refs <= 0 {
+            evicted.append(replaced.handle)
+        } else if var replaced = entries[key] {
+            replaced.stale = true
+            entries[key + "|stale|" + UUID().uuidString] = replaced
+        }
+        entries[key] = Entry(
+            handle: acquired, refs: 1,
+            expiresAt: ContinuousClock.now.advanced(by: Self.ttl), stale: false)
         lock.unlock()
+        for handle in evicted { OSMSystemAccessRelease(handle) }
         return acquired
     }
 }
@@ -447,8 +535,7 @@ struct LiveSystemTweakAccessProvider: SystemTweakAccessProvider {
                 try TweakHandleCache.shared.handle(
                     path: Self.acquireTargetPath(for: url), route: routes.route)
             },
-            // Cache owns the handle for the process lifetime.
-            release: { _ in }
+            release: { handle in TweakHandleCache.shared.release(handle: handle) }
         )
     }
 
@@ -507,6 +594,18 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
         ]
         var rootStates: [AppRootAccessState] = []
         for root in namedRoots {
+            // Bundle/Application root is structurally refused on
+            // iOS 27.3.1 (worse_query -6); FileLocations already
+            // treats it as unavailable. Do not hammer the daemon
+            // with a known refusal every time App Toolbox opens.
+            if root.path == "/private/var/containers/Bundle/Application"
+                || root.path == "/var/containers/Bundle/Application" {
+                rootStates.append(AppRootAccessState(
+                    name: root.name, path: root.path, granted: false,
+                    reason: NSLocalizedString("files.locations.probe.root_unavailable", comment: "")
+                ))
+                continue
+            }
             do {
                 leases.append(try await acquireRoot(root.path, route: route))
                 rootStates.append(AppRootAccessState(

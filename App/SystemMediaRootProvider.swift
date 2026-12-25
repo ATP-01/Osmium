@@ -22,6 +22,8 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
     private var libraryGranted = false
     private var prepared = false
     private var preparedAt: Date?
+    private var partial = false
+    private var lastFailures: [String] = []
     private var prepareTask: Task<Void, any Error>?
     /// Leases live 15 minutes; re-prepare before they expire instead
     /// of reporting prepared with dead leases (fake success).
@@ -36,41 +38,49 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
     }
 
     func prepare() async throws {
-        lock.lock()
-        if prepared, let preparedAt,
-           Date().timeIntervalSince(preparedAt) < Self.reprepareAfter {
-            lock.unlock()
-            return
+        // Partial prepare retries soon (failed roots only get another
+        // chance) instead of locking the failure in for ten minutes.
+        // NSLock.lock() is unavailable in async contexts (Swift 6);
+        // scoped withLock is the async-safe form.
+        enum Start { case fresh, join(Task<Void, any Error>), run(Task<Void, any Error>) }
+        let start: Start = lock.withLock {
+            let freshWindow = partial ? 30 : Self.reprepareAfter
+            if prepared, let preparedAt,
+               Date().timeIntervalSince(preparedAt) < freshWindow {
+                return .fresh
+            }
+            if let inFlight = prepareTask { return .join(inFlight) }
+            let task = Task { try await self.performPrepare() }
+            prepareTask = task
+            return .run(task)
         }
-        if let inFlight = prepareTask {
-            lock.unlock()
+        switch start {
+        case .fresh:
+            return
+        case .join(let inFlight):
             try await inFlight.value
-            return
+        case .run(let task):
+            defer {
+                // Only clear our own task: a cancelled waiter must not
+                // clear the slot while performPrepare still runs, or the
+                // next prepare() would double-run acquisitions.
+                lock.withLock { if prepareTask == task { prepareTask = nil } }
+            }
+            try await task.value
         }
-        let task = Task { try await self.performPrepare() }
-        prepareTask = task
-        lock.unlock()
-        defer {
-            // Only clear our own task: a cancelled waiter must not
-            // clear the slot while performPrepare still runs, or the
-            // next prepare() would double-run acquisitions.
-            lock.lock()
-            if prepareTask == task { prepareTask = nil }
-            lock.unlock()
-        }
-        try await task.value
     }
 
     private func performPrepare() async throws {
-        lock.lock()
-        let staleLeases = leases
-        leases = []
-        libraryGranted = false
-        // Accessors must not hand out roots backed by the leases
-        // being closed below while re-prepare runs.
-        prepared = false
-        preparedAt = nil
-        lock.unlock()
+        let staleLeases: [any AccessLease] = lock.withLock {
+            let stale = leases
+            leases = []
+            libraryGranted = false
+            // Accessors must not hand out roots backed by the leases
+            // being closed below while re-prepare runs.
+            prepared = false
+            preparedAt = nil
+            return stale
+        }
         for lease in staleLeases { await lease.close() }
         let route = routes.route
         var failures: [String] = []
@@ -78,7 +88,7 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
         // Library: call tones + passcode keypad caches.
         do {
             let lease = try await acquire("/private/var/mobile/Library", route: route)
-            lock.lock(); leases.append(lease); libraryGranted = true; lock.unlock()
+            lock.withLock { leases.append(lease); libraryGranted = true }
         } catch {
             failures.append("Library: \(error.localizedDescription)")
         }
@@ -88,11 +98,11 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
                 "/private/var/mobile/Containers/Data/Application", route: route)
             let scanned = Self.scanContainers(
                 root: "/private/var/mobile/Containers/Data/Application")
-            lock.lock(); leases.append(lease); appContainers = scanned; lock.unlock()
+            lock.withLock { leases.append(lease); appContainers = scanned }
         } catch {
             // Clear stale mapping: listing containers whose lease
             // just failed would fake availability until write time.
-            lock.lock(); appContainers = [:]; lock.unlock()
+            lock.withLock { appContainers = [:] }
             failures.append("App Data: \(error.localizedDescription)")
         }
         // AppGroup: shared group containers.
@@ -101,19 +111,22 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
                 "/private/var/mobile/Containers/Shared/AppGroup", route: route)
             let scanned = Self.scanContainers(
                 root: "/private/var/mobile/Containers/Shared/AppGroup")
-            lock.lock(); leases.append(lease); groupContainers = scanned; lock.unlock()
+            lock.withLock { leases.append(lease); groupContainers = scanned }
         } catch {
-            lock.lock(); groupContainers = [:]; lock.unlock()
+            lock.withLock { groupContainers = [:] }
             failures.append("App Groups: \(error.localizedDescription)")
         }
 
-        lock.lock()
-        let usable = libraryGranted || !appContainers.isEmpty
-        if usable {
-            prepared = true
-            preparedAt = Date()
+        let usable: Bool = lock.withLock {
+            let usable = libraryGranted || !appContainers.isEmpty || !groupContainers.isEmpty
+            if usable {
+                prepared = true
+                preparedAt = Date()
+                partial = !failures.isEmpty
+                lastFailures = failures
+            }
+            return usable
         }
-        lock.unlock()
         guard usable else {
             throw MediaAccessError.providerRejected(
                 failures.joined(separator: "; "))
@@ -140,6 +153,8 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
 
     func installedApps() -> [MediaTargetApp] {
         lock.lock(); defer { lock.unlock() }
+        guard let preparedAt,
+              Date().timeIntervalSince(preparedAt) < 15 * 60 else { return [] }
         return appContainers.keys.sorted().map { MediaTargetApp(id: $0, name: $0) }
     }
 
