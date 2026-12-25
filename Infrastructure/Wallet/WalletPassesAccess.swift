@@ -185,7 +185,7 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
         // creating/renaming files inside a .pkpass bundle, so
         // temp+rename can fail where in-place succeeds.
         if existed {
-            let fd = Darwin.open(validated.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+            let fd = Darwin.open(validated.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else {
                 let code = errno
                 throw WalletError.ioFailed("Failed to open existing file (\(code)): \(String(cString: strerror(code)))")
@@ -199,9 +199,19 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
                   openedStat.st_ino == existingStat.st_ino else {
                 throw WalletError.nonRegularFileDetected(path: validated.path)
             }
-            // Snapshot original bytes: in-place write is not atomic,
-            // restore on any failure instead of leaving a torn pass.
-            let original = try? Data(contentsOf: validated)
+            // Snapshot original bytes via the same fd (path read could
+            // race a swap): in-place write is not atomic, and without
+            // a snapshot there is no rollback, so fail before mutating.
+            let originalSize = Int(openedStat.st_size)
+            var original = Data(count: originalSize)
+            let readCount = original.withUnsafeMutableBytes { buffer in
+                Darwin.pread(fd, buffer.baseAddress, originalSize, 0)
+            }
+            guard readCount == originalSize else {
+                let code = errno
+                throw WalletError.ioFailed("snapshot read failed (\(code)): \(String(cString: strerror(code)))")
+            }
+            let originalMode = openedStat.st_mode & 0o777
             do {
                 try Self.writeAll(data, to: fd, name: validated.lastPathComponent)
                 if Darwin.ftruncate(fd, off_t(data.count)) != 0 {
@@ -217,11 +227,28 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
                     throw WalletError.ioFailed("fsync failed (\(code)): \(String(cString: strerror(code)))")
                 }
             } catch {
-                if let original,
-                   Darwin.lseek(fd, 0, SEEK_SET) >= 0 {
-                    try? Self.writeAll(original, to: fd, name: validated.lastPathComponent)
-                    _ = Darwin.ftruncate(fd, off_t(original.count))
-                    _ = Darwin.fsync(fd)
+                // Verified rollback: bytes + mode must match the
+                // snapshot, otherwise say so instead of pretending
+                // the pass is intact.
+                var rollbackOK = Darwin.lseek(fd, 0, SEEK_SET) >= 0
+                if rollbackOK {
+                    do {
+                        try Self.writeAll(original, to: fd, name: validated.lastPathComponent)
+                    } catch { rollbackOK = false }
+                }
+                if Darwin.ftruncate(fd, off_t(original.count)) != 0 { rollbackOK = false }
+                if Darwin.fchmod(fd, originalMode) != 0 { rollbackOK = false }
+                if Darwin.fsync(fd) != 0 { rollbackOK = false }
+                if rollbackOK {
+                    var check = Data(count: original.count)
+                    let n = check.withUnsafeMutableBytes { buffer in
+                        Darwin.pread(fd, buffer.baseAddress, original.count, 0)
+                    }
+                    rollbackOK = n == original.count && check == original
+                }
+                if !rollbackOK {
+                    throw WalletError.ioFailed(
+                        "Write failed and rollback could not restore \(validated.lastPathComponent); pass may be torn. Original error: \(error.localizedDescription)")
                 }
                 throw error
             }
