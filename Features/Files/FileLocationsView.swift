@@ -13,12 +13,12 @@ public struct FileLocationsView: View {
     public init(container: AppContainer, router: AppRouter) {
         self.container = container
         self.router = router
-        self._model = State(
-            initialValue: FileLocationsModel(
-                documentsRootURL: container.documentsRootURL,
-                appGroupIdentifier: container.appGroupIdentifier
-            )
+        let model = FileLocationsModel(
+            documentsRootURL: container.documentsRootURL,
+            appGroupIdentifier: container.appGroupIdentifier
         )
+        model.probeCache = .shared
+        self._model = State(initialValue: model)
     }
 
     public var body: some View {
@@ -50,7 +50,7 @@ public struct FileLocationsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    Task { await model.probeAll() }
+                    Task { await model.probeAll(force: true) }
                 } label: {
                     if model.isProbing {
                         ProgressView()
@@ -203,6 +203,15 @@ public struct FileLocationsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
+        case .partial(let message):
+            VStack(alignment: .leading, spacing: 2) {
+                badge("files.locations.probe.partial", tone: .neutral)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+            }
         case .unavailable(let message):
             VStack(alignment: .leading, spacing: 2) {
                 badge("files.locations.probe.unavailable", tone: .critical)
@@ -225,6 +234,10 @@ public struct FileLocationsView: View {
     }
 
     private func open(_ location: FileLocation) {
+        // Structurally unavailable roots have no grant to acquire;
+        // tapping must not re-hammer the daemon for a known refusal.
+        guard !FileLocationsModel.structurallyUnavailableIDs.contains(location.id)
+        else { return }
         switch location.access {
         case .documents:
             router.push(.fileDirectory(relativePath: ""), in: .files)

@@ -8,9 +8,9 @@ public struct PrivilegedAccessBanner: View {
     @State private var model: PrivilegedAccessModel
 
     public init(documentsRootURL: URL) {
-        self._model = State(
-            initialValue: PrivilegedAccessModel(documentsRootURL: documentsRootURL)
-        )
+        let model = PrivilegedAccessModel(documentsRootURL: documentsRootURL)
+        model.probeCache = .shared
+        self._model = State(initialValue: model)
     }
 
     public var body: some View {
@@ -39,7 +39,7 @@ public struct PrivilegedAccessBanner: View {
                     .font(.subheadline.weight(.medium))
                     Spacer()
                     Button {
-                        Task { await model.check() }
+                        Task { await model.check(force: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -83,7 +83,7 @@ public struct PrivilegedAccessBanner: View {
                         .foregroundStyle(.secondary)
                     }
                     Button("files.locations.reprobe") {
-                        Task { await model.check() }
+                        Task { await model.check(force: true) }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -120,7 +120,7 @@ public struct PrivilegedAccessBanner: View {
                             .textSelection(.enabled)
                     }
                     Button("files.locations.reprobe") {
-                        Task { await model.check() }
+                        Task { await model.check(force: true) }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -149,7 +149,7 @@ public struct PrivilegedAccessBanner: View {
                             .textSelection(.enabled)
                     }
                     Button("files.locations.reprobe") {
-                        Task { await model.check() }
+                        Task { await model.check(force: true) }
                     }
                     .buttonStyle(.bordered)
                 }

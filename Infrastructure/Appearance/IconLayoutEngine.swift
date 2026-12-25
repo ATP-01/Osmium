@@ -52,7 +52,14 @@ public enum IconLayoutEngine {
         }
 
         guard let hideOriginal else {
+            // Restore: the original may appear again.
+            removeIgnored(bundle, in: &layout)
             return false
+        }
+        if hideOriginal {
+            // Samae: without `ignored`, SpringBoard re-adds the
+            // original app beside its WebClip.
+            addIgnored(bundle, in: &layout)
         }
         if hideOriginal && hasOriginal {
             edit(&layout) { $0 == bundle ? clip : $0 }
@@ -69,6 +76,24 @@ public enum IconLayoutEngine {
             layout["iconLists"] = pages
         }
         return hideOriginal && keptClip && wasReplaced
+    }
+
+    private static func addIgnored(_ bundle: String, in layout: inout Layout) {
+        var ignored = layout["ignored"] as? [String] ?? []
+        if !ignored.contains(bundle) {
+            ignored.append(bundle)
+            layout["ignored"] = ignored
+        }
+    }
+
+    private static func removeIgnored(_ bundle: String, in layout: inout Layout) {
+        guard var ignored = layout["ignored"] as? [String] else { return }
+        ignored.removeAll { $0 == bundle }
+        if ignored.isEmpty {
+            layout.removeValue(forKey: "ignored")
+        } else {
+            layout["ignored"] = ignored
+        }
     }
 
     public static func contains(_ id: String, in layout: Layout) -> Bool {

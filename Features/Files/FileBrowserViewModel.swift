@@ -190,8 +190,11 @@ public final class FileBrowserViewModel {
             await reload()
             await onStorageChanged()
         } catch {
-            errorMessage = error.localizedDescription
+            let message = error.localizedDescription
             await reload()
+            // reload() clears errorMessage on success; restore the
+            // delete failure so it is not silently swallowed.
+            errorMessage = message
         }
     }
 

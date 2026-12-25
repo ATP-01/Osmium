@@ -179,8 +179,9 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
             "ClassicMode": false,
             "IconIsPrecomposed": true,
             "IconIsScreenShotBased": false,
-            "RemovalDisallowed": false,
-            "URL": ""
+            "RemovalDisallowed": false
+            // No "URL" key at all (Samae): an empty string is opened
+            // as a web page instead of launching the app.
         ]
         let infoData = try AppearanceFileIO.encodeBinaryPlist(infoDict)
 

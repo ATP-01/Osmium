@@ -134,6 +134,27 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
         try readFileInternal(at: url, within: rootURL, uncached: true)
     }
 
+    private static func writeAll(_ data: Data, to fd: Int32, name: String) throws {
+        try data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress, rawBuffer.count > 0 else {
+                return
+            }
+            var offset = 0
+            while offset < rawBuffer.count {
+                let written = Darwin.write(fd, baseAddress.advanced(by: offset), rawBuffer.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    let code = errno
+                    throw WalletError.ioFailed("Write failed (\(code)): \(String(cString: strerror(code)))")
+                }
+                if written == 0 {
+                    throw WalletError.ioFailed("Short write (0 bytes written) for \(name).")
+                }
+                offset += written
+            }
+        }
+    }
+
     public func writeRegularFileAtomically(
         data: Data,
         to url: URL,
@@ -156,6 +177,34 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
         }
 
         let effectiveMode: mode_t = mode_t((permissions ?? 0o644) & 0o777)
+
+        // Existing target: overwrite in place, preserving inode
+        // (upstream Facet). The sandbox extension may not cover
+        // creating/renaming files inside a .pkpass bundle, so
+        // temp+rename can fail where in-place succeeds.
+        if existingStat.st_mode & S_IFMT == S_IFREG {
+            let fd = Darwin.open(validated.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else {
+                let code = errno
+                throw WalletError.ioFailed("Failed to open existing file (\(code)): \(String(cString: strerror(code)))")
+            }
+            defer { _ = Darwin.close(fd) }
+            try Self.writeAll(data, to: fd, name: validated.lastPathComponent)
+            if Darwin.ftruncate(fd, off_t(data.count)) != 0 {
+                let code = errno
+                throw WalletError.ioFailed("ftruncate failed (\(code)): \(String(cString: strerror(code)))")
+            }
+            if permissions != nil, Darwin.fchmod(fd, effectiveMode) != 0 {
+                let code = errno
+                throw WalletError.ioFailed("fchmod failed (\(code)): \(String(cString: strerror(code)))")
+            }
+            if Darwin.fsync(fd) != 0 {
+                let code = errno
+                throw WalletError.ioFailed("fsync failed (\(code)): \(String(cString: strerror(code)))")
+            }
+            return
+        }
+
         let tempName = ".osmium-wallet-\(UUID().uuidString).tmp"
         let tempURL = parentURL.appendingPathComponent(tempName, isDirectory: false)
 
@@ -180,24 +229,7 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
             }
         }
 
-        try data.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress, rawBuffer.count > 0 else {
-                return
-            }
-            var offset = 0
-            while offset < rawBuffer.count {
-                let written = Darwin.write(fd, baseAddress.advanced(by: offset), rawBuffer.count - offset)
-                if written < 0 {
-                    if errno == EINTR { continue }
-                    let code = errno
-                    throw WalletError.ioFailed("Write failed (\(code)): \(String(cString: strerror(code)))")
-                }
-                if written == 0 {
-                    throw WalletError.ioFailed("Short write (0 bytes written) for \(validated.lastPathComponent).")
-                }
-                offset += written
-            }
-        }
+        try Self.writeAll(data, to: fd, name: validated.lastPathComponent)
 
         if Darwin.fchmod(fd, effectiveMode) != 0 {
             let code = errno

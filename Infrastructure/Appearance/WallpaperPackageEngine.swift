@@ -112,8 +112,14 @@ public enum WallpaperPackages {
                 guard let url = try? CustomizationFiles.checked(relative, in: root) else { return false }
                 return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
             }
-            if !existing.isEmpty {
-                return existing
+            if let first = existing.first {
+                // Single active provider only (Samae): writing the
+                // same descriptor into two provider stores can trap
+                // PosterBoard's wallpaper picker. Without a verified
+                // ProviderInfo determination, the first existing provider is
+                // the safe choice — wrong pick means the wallpaper
+                // does not appear, double write risks the picker.
+                return [first]
             }
         }
         throw AppearanceError.posterBoardStoreNotFound

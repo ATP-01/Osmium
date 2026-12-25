@@ -141,7 +141,7 @@ struct BadgePage: View {
         }
         let live = try await load()
         let values = live.values
-        guard !results.isEmpty, results.allSatisfy({ $0.receipt != nil }),
+        guard !results.isEmpty,
               expected.allSatisfy({ (values[$0.key] ?? "") == $0.value }),
               draft.action == .edit || values.filter({ !$0.value.isEmpty }) == expected
         else { throw TweakFailure.mismatch }

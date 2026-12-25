@@ -30,13 +30,27 @@ public struct AuthorizedAccessLease: Sendable {
     )
 
     public func withAccess<T>(to url: URL, _ body: () throws -> T) throws -> T {
+        let handle = try acquireHandle(to: url)
+        defer { releaseHandle(handle) }
+        return try body()
+    }
+
+    /// Acquires one handle the caller holds across a whole transaction
+    /// (upstream GestaltX: one MobileGestalt race wraps read, backup,
+    /// write and readback instead of re-racing per step). Pair with
+    /// exactly one `releaseHandle`.
+    public func acquireHandle(to url: URL) throws -> Int64 {
         let handle = try acquire(url)
         guard handle >= 0 else {
             throw SystemTweaksError.accessDenied("Authorization handle denied for \(url.path).")
         }
-        defer { release(handle) }
-        return try body()
+        return handle
     }
+
+    public func releaseHandle(_ handle: Int64) {
+        release(handle)
+    }
+
 }
 
 public struct SystemTweaksTransactionContext: Sendable {
@@ -133,6 +147,13 @@ public final class AuthorizedFileTransactionExecutor: Sendable {
         self.context = context
         self.lease = lease
         self.writeOverride = writeOverride
+    }
+
+    /// Same context/journal, passthrough lease: caller already holds
+    /// the authorization handle for the whole transaction.
+    public func withDirectLease() -> AuthorizedFileTransactionExecutor {
+        AuthorizedFileTransactionExecutor(
+            context: context, lease: .direct, writeOverride: writeOverride)
     }
 
     public func readSnapshot(at url: URL) throws -> (snapshot: FileSnapshot, data: Data?, permissions: Int?) {
@@ -658,8 +679,11 @@ public final class AuthorizedFileTransactionExecutor: Sendable {
             }
             let handle = try FileHandle(forWritingTo: targetURL)
             defer { try? handle.close() }
-            try handle.truncate(atOffset: 0)
+            // Write first, truncate after (upstream order): truncating
+            // first zeroes a system plist if the write then fails.
+            try handle.seek(toOffset: 0)
             try handle.write(contentsOf: data)
+            try handle.truncate(atOffset: UInt64(data.count))
             try handle.synchronize()
             if preservePermissions {
                 try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: targetURL.path)

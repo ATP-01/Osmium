@@ -4,14 +4,12 @@ import Foundation
 
 /// Applies and restores Liquid Glass policy preferences via `PreferenceDomainRepository`.
 ///
-/// Domain ownership is the whole point of this engine: SpringBoard reads its
-/// `SB*` keys from `com.apple.springboard`, not from `.GlobalPreferences`, on
-/// every supported iOS version. `SB*` keys are therefore primary-written to
-/// the springboard domain (through the repository's authorized Library
-/// lease) and only mirrored into `.GlobalPreferences` for legacy readers and
-/// stale-key cleanup. There is no OS-version gate that skips the springboard
-/// domain: if that write or its readback verification fails, the real error
-/// is thrown and nothing is reported as verified.
+/// Facet semantics (upstream): `.GlobalPreferences` is the primary
+/// domain for every key, SB* included. On iOS 27 sandbox installs
+/// `com.apple.springboard.plist` is not writable (TrollStore only), so
+/// the springboard domain is written best-effort afterwards and its
+/// failure never aborts or masks the verified Global write. Some SB*
+/// keys may be ignored by the system on iOS 27.
 public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
     private let repository: any PreferenceRepositoryProtocol
     /// Retained for initializer compatibility. It no longer gates the
@@ -26,34 +24,20 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
         self.environment = environment
     }
 
-    /// Merged live state. An `SB*` toggle is only "on" when the
-    /// springboard primary, the `.GlobalPreferences` mirror and every
-    /// companion key agree; divergence loads as off so toggling it on
-    /// rewrites (repairs) both domains instead of Apply seeing no
-    /// change. All other keys live in `.GlobalPreferences` with their
-    /// companions.
+    /// Live state from the primary Global domain (Facet semantics):
+    /// a toggle is on when its key and companions are set in
+    /// `.GlobalPreferences`. The springboard domain is not consulted;
+    /// on iOS 27 sandbox it cannot be written, so requiring it made
+    /// every SB* toggle load as off forever.
     public func load() async throws -> GlassPolicyState {
         let global = try await repository.readDictionary(for: .globalPreferences)
-        let springboard = try await repository.readDictionary(for: .springboard)
         var toggles: [String: Bool] = [:]
         for item in GlassPolicyCatalog.allSwitches {
-            if item.key.hasPrefix("SB") {
-                var isOn = springboard[item.key]?.boolValue == true
-                    && global[item.key]?.boolValue == true
-                for companion in item.companionKeys {
-                    isOn = isOn && global[companion]?.boolValue == true
-                    if companion.hasPrefix("SB") {
-                        isOn = isOn && springboard[companion]?.boolValue == true
-                    }
-                }
-                toggles[item.key] = isOn
-            } else {
-                var isOn = global[item.key]?.boolValue == true
-                for companion in item.companionKeys {
-                    isOn = isOn && global[companion]?.boolValue == true
-                }
-                toggles[item.key] = isOn
+            var isOn = global[item.key]?.boolValue == true
+            for companion in item.companionKeys {
+                isOn = isOn && global[companion]?.boolValue == true
             }
+            toggles[item.key] = isOn
         }
         let specVal = global[GlassPolicyCatalog.specularOpacityKey]?.doubleValue
         let borderVal = global[GlassPolicyCatalog.borderOpacityKey]?.doubleValue
@@ -83,8 +67,8 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
             guard baseline == nil || desiredOn != baseOn else { continue }
 
             let mutation: PreferenceMutation = desiredOn ? .set(.boolean(true)) : .remove
-            // Primary target for SB* keys is com.apple.springboard; the
-            // .GlobalPreferences entry below is only a mirror/cleanup.
+            // Global is primary; springboard SB* entries are the
+            // best-effort secondary write.
             if item.key.hasPrefix("SB") {
                 sbChanges[item.key] = mutation
                 for companion in item.companionKeys where companion.hasPrefix("SB") {
@@ -127,23 +111,23 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
 
         let (globalChanges, sbChanges) = try previewMutations(for: desired, baseline: effectiveBaseline)
         var results: [PreferenceDomainWriteResult] = []
-        // SpringBoard domain first: it is the primary target for SB* keys, so
-        // its failure aborts before the .GlobalPreferences mirror can make
-        // the change look applied. Each domain is read back and verified
-        // against its own mutations before the next one is attempted.
-        if !sbChanges.isEmpty {
-            results.append(try await writeVerified(
-                domain: .springboard,
-                mutations: sbChanges,
-                note: "Apply Liquid Glass SB* policy (com.apple.springboard)"
-            ))
-        }
+        // Global primary, verified. Springboard best-effort after: on
+        // iOS 27 sandbox it is unwritable, and its failure must not
+        // abort the Global write (previous order made Glass unusable).
         if !globalChanges.isEmpty {
             results.append(try await writeVerified(
                 domain: .globalPreferences,
                 mutations: globalChanges,
                 note: "Apply Liquid Glass policy (.GlobalPreferences)"
             ))
+        }
+        if !sbChanges.isEmpty, environment.springboardDomainWritable,
+           let sbResult = try? await writeVerified(
+               domain: .springboard,
+               mutations: sbChanges,
+               note: "Apply Liquid Glass SB* policy (com.apple.springboard)"
+           ) {
+            results.append(sbResult)
         }
         return results
     }
@@ -169,15 +153,18 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
 
         var results: [PreferenceDomainWriteResult] = []
         results.append(try await writeVerified(
-            domain: .springboard,
-            mutations: sbReset,
-            note: "Reset Liquid Glass SB* keys to defaults"
-        ))
-        results.append(try await writeVerified(
             domain: .globalPreferences,
             mutations: globalReset,
             note: "Reset Liquid Glass keys to defaults"
         ))
+        if environment.springboardDomainWritable,
+           let sbResult = try? await writeVerified(
+            domain: .springboard,
+            mutations: sbReset,
+            note: "Reset Liquid Glass SB* keys to defaults"
+        ) {
+            results.append(sbResult)
+        }
         return results
     }
 
@@ -187,7 +174,8 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
         var results: [PreferenceDomainWriteResult] = []
         var firstError: Error?
         for domain in [PreferenceDomain.springboard, .globalPreferences]
-        where await repository.hasOriginalSnapshot(for: domain) {
+        where (domain != .springboard || environment.springboardDomainWritable)
+            && await repository.hasOriginalSnapshot(for: domain) {
             do {
                 results.append(try await repository.restoreDomain(domain))
             } catch {

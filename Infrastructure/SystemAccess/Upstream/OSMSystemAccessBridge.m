@@ -176,8 +176,13 @@ int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
         }
     }
 
+    // worse_query was patched in iOS 27.3 beta 2; trying it on 27.3+
+    // only adds daemon load and -6 noise (upstream WQFiles skips it).
     NSError *worseError = nil;
-    int64_t worseHandle = OSMAcquireViaWorseQuery(path, NULL, &worseError);
+    int64_t worseHandle = GXHotd0gErrorUnsupported;
+    if (!OSMNeedsMobileGestaltRace()) {
+        worseHandle = OSMAcquireViaWorseQuery(path, NULL, &worseError);
+    }
     if (worseHandle >= 0) {
         OSMSetRoute(actualRoute, OSMAccessRouteWorseQuery);
         return worseHandle;

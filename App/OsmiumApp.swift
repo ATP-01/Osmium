@@ -23,11 +23,13 @@ public struct OsmiumApp: App {
         let appearanceAuthorization: (any AppearanceAuthorizationProvider)? =
             SystemAppearanceAuthorizationProvider()
         let appRootAccessProvider: (any AppRootAccessProvider)? = SystemAppRootAccessProvider()
+        let mediaRootProvider: (any MediaRootProviding)? = SystemMediaRootProvider()
         return AppContainer.makeDefault(
             walletRootAccess: walletRootAccess,
             systemAccess: systemAccess,
             appearanceAuthorization: appearanceAuthorization,
-            appRootAccessProvider: appRootAccessProvider
+            appRootAccessProvider: appRootAccessProvider,
+            mediaRootProvider: mediaRootProvider
         )
     }
 

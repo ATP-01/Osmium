@@ -126,6 +126,8 @@
 "files.locations.probe.readable" = "可读";
 "files.locations.probe.readable_writable" = "可读 · 可写";
 "files.locations.probe.unavailable" = "不可用";
+"files.locations.probe.partial" = "部分可用";
+"files.locations.probe.root_unavailable" = "该根目录无法整体授权；更窄的位置仍可通过各自功能访问。";
 "files.locations.unavailable.title" = "特权访问未授予";
 "files.locations.unavailable.message" = "全部特权目录探测均失败，Osmium 目前没有系统访问权限。证书安装时这通常意味着 Bundle ID 与证书的 application-identifier 不一致。请用证书的 Bundle ID 重新安装后重新探测。";
 "files.privileged.header" = "特权目录";
@@ -1701,7 +1703,7 @@
 "home_icons.pool_count" = "作用范围内应用";
 "home_icons.preview.page" = "预览第 %d 页";
 "home_icons.preview.summary" = "%d 个应用，%d 个文件夹（%d 个应用），%d 个小组件";
-"home_icons.applied" = "布局已写入并校验：%d 页、%d 个应用、%d 个小组件。";
+"home_icons.applied" = "布局已写入并校验：%d 页、%d 个应用、%d 个小组件。重启设备后生效。";
 "home_icons.verified_digest" = "已校验 IconState SHA-256";
 "home_icons.restored_original" = "原始布局已恢复并校验。";
 "home_icons.confirm_restore_original" = "恢复原始主屏布局？所有页面、文件夹与图标位置都会回到首次备份的状态。";
@@ -1788,7 +1790,7 @@
 "wallpapers.carplay.need_slot" = "请选择目标槽位。";
 "wallpapers.carplay.slot.summary" = "%@，%d x %d，%@";
 "wallpapers.carplay.scanned" = "已扫描 %d 个 CarPlay 槽位。";
-"wallpapers.carplay.applied" = "已应用并校验 %d 个槽位。";
+"wallpapers.carplay.applied" = "已应用并校验 %d 个槽位。断开并重新连接 CarPlay 后刷新。";
 "wallpapers.carplay.restored_slot" = "已恢复 %@。";
 "wallpapers.carplay.restored_all" = "已从备份恢复 %d 个槽位。";
 "wallpapers.carplay.confirm_restore_slot" = "恢复 CarPlay 槽位 %@？其当前图片会被首次备份替换。";

@@ -226,16 +226,14 @@ public struct DeviceEnvironment: Sendable, Equatable, Hashable {
 
     /// Whether `com.apple.springboard` may be attempted as a write target.
     ///
-    /// There is deliberately no OS-version gate here: SpringBoard reads its
-    /// `SB*` keys from this domain on every supported iOS version, so
-    /// skipping it on iOS 27+ silently wrote only `.GlobalPreferences` and
-    /// reported success for a change SpringBoard never sees. Writability is
-    /// probed by the real preference write through the authorized Library
-    /// lease; if the domain cannot be written, that write (and its readback
-    /// verification) throws and the error is surfaced instead of a verified
-    /// result.
+    /// Facet semantics: on iOS 27 sandbox (certificate) installs the
+    /// springboard plist is not writable — only unsandboxed
+    /// (TrollStore) installs or iOS < 27 can write it. Attempting it
+    /// anyway burns serialized daemon acquisitions on a known refusal
+    /// and, in restore paths, turns a successful Global restore into
+    /// a false failure. `.GlobalPreferences` is the primary domain.
     public var springboardDomainWritable: Bool {
-        true
+        isUnsandboxed || osMajor < 27
     }
 
     public var usesStatusBarArchive: Bool {

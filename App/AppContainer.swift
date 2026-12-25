@@ -202,6 +202,10 @@ public final class AppContainer {
                     ?? UIDevice.current.identifierForVendor?.uuidString
                     ?? "local-device"
             ),
+            // Background-task keep-alive so switching to Settings to
+            // enter the PIN does not suspend the Bonjour advertiser
+            // immediately (full audio keep-alive remains future work).
+            keepAlive: ConnectivityBackgroundKeepAlive(),
             hostModel: UIDevice.current.model
         )
         if let importInboxes {
