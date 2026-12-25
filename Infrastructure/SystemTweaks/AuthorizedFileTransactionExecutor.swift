@@ -94,6 +94,17 @@ public struct AuthorizedAccessLease: Sendable {
         release(handle)
     }
 
+    /// Held-handle counterpart of withAccess's eviction: a caller
+    /// holding a handle across a whole transaction (MobileGestalt
+    /// commit) reports failures here so an access-denied result
+    /// evicts the dead extension instead of every retry checking
+    /// out the same dead handle until TTL expiry.
+    public func invalidateIfAccessDenied(_ error: any Error, handle: Int64) {
+        if Self.isAccessDenied(error) {
+            invalidate(handle)
+        }
+    }
+
 }
 
 public struct SystemTweaksTransactionContext: Sendable {
