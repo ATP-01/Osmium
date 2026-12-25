@@ -173,9 +173,9 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
         // real error; a partial restore is never reported as verified.
         var results: [PreferenceDomainWriteResult] = []
         var firstError: Error?
-        for domain in [PreferenceDomain.springboard, .globalPreferences]
-        where (domain != .springboard || environment.springboardDomainWritable)
-            && await repository.hasOriginalSnapshot(for: domain) {
+        for domain in [PreferenceDomain.springboard, .globalPreferences] {
+            if domain == .springboard && !environment.springboardDomainWritable { continue }
+            guard await repository.hasOriginalSnapshot(for: domain) else { continue }
             do {
                 results.append(try await repository.restoreDomain(domain))
             } catch {

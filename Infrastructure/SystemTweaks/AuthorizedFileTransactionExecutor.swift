@@ -460,6 +460,11 @@ public final class AuthorizedFileTransactionExecutor: Sendable {
                 guard actualHash == targetBlobDigest, Int64(rereadData.count) == targetBytes else {
                     throw OsmiumError.verificationMismatch(expectedHash: targetBlobDigest, actualHash: actualHash)
                 }
+                if request.preservePermissions, let actualPermissions = reread.permissions,
+                   actualPermissions != permissions {
+                    throw SystemTweaksError.writeVerificationFailed(
+                        "Permissions \(String(actualPermissions, radix: 8)) != expected \(String(permissions, radix: 8)) for \(targetURL.lastPathComponent)")
+                }
                 if let validator = request.postWriteValidator {
                     try validator(rereadData)
                 }
@@ -668,11 +673,11 @@ public final class AuthorizedFileTransactionExecutor: Sendable {
             try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
             try AtomicFileIO.writeAtomically(data, to: targetURL)
             if preservePermissions {
-                try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: targetURL.path)
+                try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: targetURL.path)
             }
         case .inPlace:
             if !fm.fileExists(atPath: targetURL.path) {
-                try? fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
                 guard fm.createFile(atPath: targetURL.path, contents: nil) else {
                     throw SystemTweaksError.ioFailed("Failed to create \(targetURL.lastPathComponent)")
                 }
@@ -686,7 +691,7 @@ public final class AuthorizedFileTransactionExecutor: Sendable {
             try handle.truncate(atOffset: UInt64(data.count))
             try handle.synchronize()
             if preservePermissions {
-                try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: targetURL.path)
+                try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: targetURL.path)
             }
         }
     }
