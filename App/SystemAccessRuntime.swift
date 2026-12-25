@@ -210,12 +210,14 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
                 defer { AuthorizedSystemAccess.bridgeSemaphore.signal() }
                 var actual = route.bridgeIndex
                 var failure: NSError?
+                OSMSystemAccessSetDeadline(Date().timeIntervalSince1970 + 12)
                 let path = OSMSystemAccessResolveDataContainer(
                     identifier,
                     route.bridgeIndex,
                     &actual,
                     &failure
                 )
+                OSMSystemAccessSetDeadline(0)
                 guard let path else {
                     let reason = failure?.localizedDescription
                         ?? "No verified data container was found for \(identifier)."
@@ -400,6 +402,27 @@ final class TweakHandleCache: @unchecked Sendable {
         if let toRelease { OSMSystemAccessRelease(toRelease) }
     }
 
+    /// Marks a cached handle dead (op failed under it): next
+    /// checkout re-acquires instead of trusting it until TTL.
+    /// In-use refs keep it alive until their release.
+    func evict(handle: Int64) {
+        lock.lock()
+        var toRelease: Int64?
+        for key in Array(entries.keys) where entries[key]?.handle == handle {
+            guard var entry = entries[key] else { continue }
+            entry.stale = true
+            if entry.refs <= 0 {
+                toRelease = entry.handle
+                entries.removeValue(forKey: key)
+            } else {
+                entries[key] = entry
+            }
+            break
+        }
+        lock.unlock()
+        if let toRelease { OSMSystemAccessRelease(toRelease) }
+    }
+
     func handle(path: String, route: AccessRoute) throws -> Int64 {
         let key = path + "|" + route.rawValue
         lock.lock()
@@ -418,12 +441,18 @@ final class TweakHandleCache: @unchecked Sendable {
         lock.unlock()
         let acquired: Int64
         do {
+            // One 12s budget for semaphore wait + bridge loops, so a
+            // sync lease cannot block its thread ~40s.
             acquired = try AuthorizedSystemAccess.acquireExtension(
-                path: path, route: route).handle
+                path: path, route: route,
+                deadline: ContinuousClock.now.advanced(by: .seconds(12))).handle
         } catch {
             let isTimeout = (error as? SystemAccessError) == .timedOut
             if !isTimeout {
                 lock.lock()
+                // Route switched mid-acquire: don't repopulate the
+                // cleared failure cache with an old-route verdict.
+                if gen != generation { lock.unlock(); throw error }
                 // MG two-strike, same as AncestorGrantCache.
                 var cacheFailure = true
                 if path.contains("mobilegestaltcache") {
@@ -535,7 +564,8 @@ struct LiveSystemTweakAccessProvider: SystemTweakAccessProvider {
                 try TweakHandleCache.shared.handle(
                     path: Self.acquireTargetPath(for: url), route: routes.route)
             },
-            release: { handle in TweakHandleCache.shared.release(handle: handle) }
+            release: { handle in TweakHandleCache.shared.release(handle: handle) },
+            invalidate: { handle in TweakHandleCache.shared.evict(handle: handle) }
         )
     }
 
