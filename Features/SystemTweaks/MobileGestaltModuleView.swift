@@ -66,7 +66,7 @@ struct MobileGestaltModuleView: View {
     }
 
     var body: some View {
-        TweakForm(editor: editor, read: load, commit: commit) {
+        TweakForm(editor: editor, formIdentifier: "module.detail.mobileGestalt", read: load, commit: commit) {
             if let snapshot = editor.draft.snapshot, let doc = try? GestaltDocument(data: snapshot.data) {
                 Section(tweakString("tweaks.device_configuration")) {
                     NavigationLink(tweakString("tweaks.inspect_device_plist")) {
@@ -87,7 +87,6 @@ struct MobileGestaltModuleView: View {
             }
         }
         .navigationTitle("MobileGestalt")
-        .accessibilityIdentifier("module.detail.mobileGestalt")
         .searchable(text: $query, prompt: Text(tweakString("tweaks.search_capabilities_or_keys")))
         .toolbar {
             ToolbarItem(placement: .bottomBar) {

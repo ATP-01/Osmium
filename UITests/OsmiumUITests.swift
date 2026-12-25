@@ -412,8 +412,11 @@ final class OsmiumUITests: XCTestCase {
             ).firstMatch
             XCTAssertTrue(readAction.waitForExistence(timeout: 15), "Expected retry or reload in \(detailID)")
             if app.buttons["tweaks.retry"].exists {
-                XCTAssertTrue(app.descendants(matching: .any)["tweaks.feedback"].firstMatch.waitForExistence(timeout: 5),
+                let feedback = app.descendants(matching: .any)["tweaks.feedback"].firstMatch
+                XCTAssertTrue(feedback.waitForExistence(timeout: 5),
                               "A failed read should explain why it failed in \(detailID)")
+                XCTAssertFalse(feedback.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                               "Failure feedback should not be empty in \(detailID)")
             }
             XCTAssertFalse(app.buttons["tweaks.apply"].exists)
             if rowID == "module.row.mobileGestalt" {
