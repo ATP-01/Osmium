@@ -67,6 +67,7 @@ NSString *GXAccessRouteName(GXAccessRoute route);
 /// before a leaf attempt so the ancestor fallback can tell a backoff
 /// that attempt armed from one that was already in force.
 + (NSDate *_Nullable)retryBackoffDeadline;
++ (void)resetPreservingBackoffArmedAfter:(NSDate *_Nullable)snapshot;
 /// Clears the retry backoff only when it was armed after `previous`
 /// was snapshotted (i.e. by the leaf attempt itself): the ancestor
 /// fallback in the same bridge call must not be blocked by the leaf

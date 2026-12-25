@@ -41,6 +41,8 @@ void OSMSystemAccessRelease(int64_t handle);
 
 /// Drops cached hotd0g connection state after the user applies a different route.
 void OSMSystemAccessReset(void);
+NSDate *_Nullable OSMSystemAccessBackoffSnapshot(void);
+void OSMSystemAccessResetPreservingBackoff(NSDate *_Nullable backoffAtSwitch);
 
 /// Resolves and identity-checks an app's real data container without retaining a lease.
 NSString * _Nullable OSMSystemAccessResolveDataContainer(

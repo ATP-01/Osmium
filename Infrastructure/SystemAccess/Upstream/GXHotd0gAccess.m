@@ -847,6 +847,28 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     [lock unlock];
 }
 
++ (void)resetPreservingBackoffArmedAfter:(NSDate *)snapshot {
+    NSLock *lock = GXHDLock();
+    [lock lock];
+    // Keep a backoff armed after the snapshot (new route already
+    // hit the daemon); clear only the pre-existing one.
+    NSDate *keep = (gNextRetry != snapshot) ? gNextRetry : nil;
+    [gConnection invalidate];
+    gConnection = nil;
+    gProxy = nil;
+    gConnectionState = 0;
+    gConnectionError = nil;
+    gCarrierState = 0;
+    gCarrierCandidates = nil;
+    gInodeMap = nil;
+    gInodeMisses = nil;
+    gLastGrant = nil;
+    gStrategyInUse = -1;
+    gNextRetry = keep;
+    atomic_store(&gInterrupted, false);
+    [lock unlock];
+}
+
 + (NSDate *)retryBackoffDeadline {
     NSLock *lock = GXHDLock();
     [lock lock];

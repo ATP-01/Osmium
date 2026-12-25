@@ -263,6 +263,14 @@ void OSMSystemAccessReset(void) {
     [GXHotd0gAccess reset];
 }
 
+NSDate *OSMSystemAccessBackoffSnapshot(void) {
+    return [GXHotd0gAccess retryBackoffDeadline];
+}
+
+void OSMSystemAccessResetPreservingBackoff(NSDate *backoffAtSwitch) {
+    [GXHotd0gAccess resetPreservingBackoffArmedAfter:backoffAtSwitch];
+}
+
 NSDictionary<NSString *, id> *OSMSystemAccessDiagnostics(void) {
     return @{
         @"hotd0g": [GXHotd0gAccess diagnostics],
