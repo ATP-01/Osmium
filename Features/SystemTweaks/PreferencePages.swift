@@ -125,7 +125,7 @@ struct PreferencePageModel {
         var dictionaries: [PreferenceDomain: [String: PlistTypedValue]] = [:]
         for item in items {
             var isOn = true
-            for domain in [item.domain] + item.companionDomains {
+            for domain in item.targetDomains(in: .current) {
                 if dictionaries[domain] == nil {
                     dictionaries[domain] = try await repository.readDictionary(for: domain)
                 }
@@ -158,6 +158,17 @@ struct PreferencePageModel {
         let live = try await load()
         guard changes.allSatisfy({ live.states[$0.key] == $0.value }),
               !draft.restore || !live.hasBackup else { throw TweakFailure.mismatch }
-        return (live, verifiedMessage(results.map(\.activation.requirement)))
+        var message = verifiedMessage(results.map(\.activation.requirement))
+        // SB* companion springboard domain is dropped on iOS 27
+        // sandbox installs: disclose Global-only, same as Glass.
+        let sbDropped = !camera && changes.contains { change in
+            items.contains {
+                $0.key == change.key && $0.companionDomains.contains(.springboard)
+            }
+        } && !results.contains(where: { $0.domain == .springboard })
+        if sbDropped {
+            message += "\n" + tweakString("tweaks.glass.sb_global_only")
+        }
+        return (live, message)
     }
 }
