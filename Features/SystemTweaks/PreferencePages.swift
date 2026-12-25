@@ -1,0 +1,151 @@
+import SwiftUI
+
+struct CameraModuleView: View {
+    let services: SystemTweakServices?
+
+    var body: some View {
+        PreferencePage(services: services, camera: true)
+            .navigationTitle(tweakString("tweaks.camera"))
+            .accessibilityIdentifier("module.detail.camera")
+    }
+}
+
+struct SystemTweaksModuleView: View {
+    let services: SystemTweakServices?
+
+    var body: some View {
+        PreferencePage(services: services, camera: false)
+            .navigationTitle(tweakString("tweaks.system_tweaks"))
+            .accessibilityIdentifier("module.detail.systemTweaks")
+    }
+}
+
+struct PreferenceDraft: Equatable {
+    var states: [String: Bool] = [:]
+    var hasBackup = false
+    var restore = false
+
+    func changes(from base: Self) -> [String: Bool] {
+        states.filter { base.states[$0.key] != $0.value }
+    }
+}
+
+private struct PreferencePage: View {
+    let model: PreferencePageModel
+    private var items: [PreferenceTweakDescriptor] { model.items }
+    @State private var editor: TweakEditor<PreferenceDraft>
+    @State private var search = ""
+
+    init(services: SystemTweakServices?, camera: Bool) {
+        model = PreferencePageModel(services: services, camera: camera)
+        _editor = State(initialValue: TweakEditor(PreferenceDraft(), authorized: services != nil))
+    }
+
+    private static let groups = [
+        "Dynamic Island": tweakString("tweaks.dynamic_island"), "Lock Screen": tweakString("tweaks.lock_screen"), "Power": tweakString("tweaks.power"),
+        "Date & Time": tweakString("tweaks.date_time"), "Status Bar": tweakString("tweaks.status_bar"), "Notifications": tweakString("tweaks.notifications"),
+        "Home Screen": tweakString("tweaks.home_screen"), "Display": tweakString("tweaks.display"), "Clipboard": tweakString("tweaks.clipboard"),
+        "Accessibility": tweakString("tweaks.accessibility"), "Camera": tweakString("tweaks.viewfinder_and_capture"), "Camera Features": tweakString("tweaks.camera_features"),
+        "Developer": tweakString("tweaks.developer")
+    ]
+
+    private var filtered: [PreferenceTweakDescriptor] {
+        items.filter { item in
+            search.isEmpty || [tweakTitles[item.key], Self.groups[item.group], item.title, item.key, item.domain.rawValue]
+                .compactMap { $0 }.joined(separator: " ").localizedCaseInsensitiveContains(search)
+        }
+    }
+
+    var body: some View {
+        @Bindable var editor = editor
+        TweakForm(editor: editor, read: model.load, commit: model.commit) {
+            if editor.draft.hasBackup {
+                Section(tweakString("tweaks.restore")) {
+                    Toggle(tweakString("tweaks.restore_original_camera_settings"), isOn: $editor.draft.restore)
+                        .disabled(!editor.draft.changes(from: editor.baseline).isEmpty)
+                        .accessibilityIdentifier("camera.restore")
+                }
+            }
+            if filtered.isEmpty {
+                Text(search.isEmpty ? tweakString("tweaks.no_options_available_on_this_device") : tweakString("tweaks.no_matching_settings"))
+            }
+            ForEach(Set(filtered.map(\.group)).sorted(), id: \.self) { group in
+                Section(Self.groups[group] ?? group) {
+                    ForEach(filtered.filter { $0.group == group }) { item in
+                        Toggle(isOn: Binding(
+                            get: { editor.draft.states[item.key] ?? false },
+                            set: { editor.draft.states[item.key] = $0 }
+                        )) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(tweakTitles[item.key] ?? item.title)
+                                Text(currentLabel(item))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(editor.draft.restore)
+                        .accessibilityIdentifier("tweak.\(item.key)")
+                    }
+                }
+            }
+        }
+        .searchable(text: $search, prompt: Text(tweakString("tweaks.search_settings_keys_or_domains")))
+    }
+
+    private func currentLabel(_ item: PreferenceTweakDescriptor) -> String {
+        let state = editor.baseline.states[item.key] == true ? tweakString("tweaks.currently_on") : tweakString("tweaks.currently_off")
+        return state + (item.internalOnly ? tweakString("tweaks.internal_option") : "") + " · " + item.domain.rawValue
+    }
+
+}
+
+struct PreferencePageModel {
+    let services: SystemTweakServices?
+    let camera: Bool
+    let items: [PreferenceTweakDescriptor]
+
+    init(services: SystemTweakServices?, camera: Bool) {
+        self.services = services
+        self.camera = camera
+        items = camera ? services?.camera.availableTweaks() ?? []
+            : PreferenceCatalog.availableTweaks().filter { $0.domain != .camera }
+    }
+
+    func load() async throws -> PreferenceDraft {
+        guard let services else { throw TweakFailure.unauthorized }
+        if camera {
+            let snapshot = try await services.camera.load()
+            return PreferenceDraft(states: snapshot.states, hasBackup: snapshot.hasBackup)
+        }
+        let repository: any PreferenceRepositoryProtocol = services.preferences
+        var result = PreferenceDraft()
+        for domain in Set(items.map(\.domain)) {
+            let values = try await repository.readDictionary(for: domain)
+            for item in items where item.domain == domain {
+                result.states[item.key] = item.onValue == nil
+                    ? item.matches(in: values) : values[item.key] == item.effectiveOnValue
+            }
+        }
+        return result
+    }
+
+    func commit(_ base: PreferenceDraft, _ draft: PreferenceDraft) async throws -> (PreferenceDraft, String) {
+        guard let services else { throw TweakFailure.unauthorized }
+        let changes = draft.changes(from: base)
+        let results: [PreferenceDomainWriteResult]
+        if draft.restore {
+            results = [try await services.camera.restoreOriginal()]
+        } else if camera {
+            let patch = CameraPatch(states: changes)
+            results = [try await services.camera.apply(patch, baseline: base.states)]
+        } else {
+            let repository: any PreferenceRepositoryProtocol = services.preferences
+            let domains = Set(PreferenceDomain.allCases).subtracting([.camera])
+            results = try await repository.applyTweaks(changes, domains: domains, environment: .current)
+        }
+        try await services.verify(results)
+        let live = try await load()
+        guard changes.allSatisfy({ live.states[$0.key] == $0.value }),
+              !draft.restore || !live.hasBackup else { throw TweakFailure.mismatch }
+        return (live, verifiedMessage(results.map(\.activation.requirement)))
+    }
+}

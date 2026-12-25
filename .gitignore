@@ -1,0 +1,37 @@
+# Firmware and extracted images
+*.[iI][pP][sS][wW]
+*.[dD][mM][gG]
+*.img4
+*.im4p
+*.aea
+/IPSW/
+/firmware-extracted/
+
+# Generated Xcode project (regenerated via XcodeGen from project.yml)
+Osmium.xcodeproj/
+*.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+
+# Xcode and Swift build products
+DerivedData/
+.build/
+/build/
+*.xcarchive/
+*.dSYM/
+*.dSYM.zip
+*.ipa
+*.xcresult/
+xcuserdata/
+*.xcuserstate
+*.moved-aside
+*.hmap
+*.xccheckout
+
+# Local signing material
+*.p12
+*.mobileprovision
+*.p8
+
+# macOS and editor clutter
+.DS_Store
+Thumbs.db

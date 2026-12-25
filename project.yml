@@ -1,0 +1,104 @@
+name: Osmium
+options:
+  bundleIdPrefix: atp01
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: en
+  knownRegions:
+    - en
+    - zh-Hans
+  createIntermediateGroups: true
+  defaultConfig: Release
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  Osmium:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App
+        excludes:
+          - Osmium.entitlements
+      - path: DesignSystem
+      - path: Domain
+      - path: UseCases
+      - path: Infrastructure
+        excludes:
+          - SystemAccess/NOTICE
+      - path: Features
+      - path: Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: atp01.osmium
+        PRODUCT_NAME: Osmium
+        CODE_SIGN_ENTITLEMENTS: App/Osmium.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: Infrastructure/SystemAccess/Osmium-Bridging-Header.h
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Osmium
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_EMIT_LOC_STRINGS: YES
+
+  OsmiumTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Osmium
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: atp01.osmium.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+  OsmiumUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: UITests
+    dependencies:
+      - target: Osmium
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: atp01.osmium.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Osmium
+
+schemes:
+  Osmium:
+    build:
+      targets:
+        Osmium: all
+        OsmiumTests: [test]
+        OsmiumUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets:
+        - name: OsmiumTests
+        - name: OsmiumUITests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

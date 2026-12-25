@@ -1,0 +1,25 @@
+hotd0g — GNU General Public License v3.0
+=======================================
+
+hotd0g - A sandbox escape for iOS 15.0 - 27.3 (RC).
+Copyright (C) 2026 Simon Münch (lostfnm)
+Source: https://github.com/lostfnm/hotd0g
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+Incorporated into GestaltX as the GXHotd0gAccess backend (GXHotd0gAccess.h/.m).
+GestaltX keeps the reversible read/write primitive only: the VoiceShortcuts XPC
+connection, the forged FileProvider item identifier, the PhotosFileProvider
+traversal and the LocalStorage fid= route. The full GPL v3 text is included in
+GestaltX-GPL-3.0.txt and in the repository LICENSE file.

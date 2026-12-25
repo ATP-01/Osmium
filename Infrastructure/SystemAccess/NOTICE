@@ -1,0 +1,41 @@
+Osmium — SystemAccess
+SPDX-License-Identifier: GPL-3.0-only
+GNU General Public License, version 3. See LICENSE in the repository root.
+
+Files under Infrastructure/SystemAccess/Upstream are vendored from the projects below.
+Osmium keeps their copyright notices and adapts them under the same GPL v3 terms.
+Osmium changes are limited to logging targets, route labels, backup-name prefixes and
+the removal of sandbox-token material from logs; the escape primitives are unchanged.
+
+1. GestaltX
+Copyright (C) 2026 huamidev
+Source: https://github.com/huamidev/GestaltX
+Commit: 8f811f943467579aef7e79800cc0151a1a1c2fcc
+License: GPL-3.0-only
+Included: GXCacheDirectory.h/.m, GXEntitlementsReader.h/.m, GXHotd0gAccess.h/.m,
+GXMGTokenAccess.h/.m, GXSystemGroupAccess.h/.m, worse_query.h/.m.
+OSMSystemAccessBridge.h/.m is Osmium's own entry point over these engines.
+
+2. hotd0g — a sandbox escape for iOS 15.0 to 27.3 (RC)
+Author: Simon Münch (lostfnm)
+Copyright (C) 2026 Simon Münch (lostfnm)
+Source: https://github.com/lostfnm/hotd0g
+License: GPL-3.0, see Upstream/hotd0g-GPL-3.0.txt
+Included: the VoiceShortcuts XPC bookmark-forge backend in GXHotd0gAccess.h/.m.
+
+3. worse_query — a sandbox escape PoC for iOS 26 and 27
+Author: Taj C (forcequit / forcequitOS)
+Copyright (C) 2026 Taj C (forcequit)
+Source: https://github.com/forcequitOS/worse_query
+License: GPL-3.0-or-later, as stated in the source-file notices
+Included: worse_query.h/.m, with GestaltX's diagnostic logging and the App Group
+protection check, and Osmium's log-target rename.
+
+4. LCSign
+The runtime entitlement-reading approach in GXEntitlementsReader.h/.m is adapted from
+LCSign's LCEntitlementsReader (Sources/LCEntitlementsReader), as recorded in the file
+headers of the GestaltX copy. Osmium did not obtain the LCSign sources; the adaptation
+arrived through GestaltX.
+
+Osmium is not affiliated with Apple or any credited project. A successful sandbox
+extension does not prove that a system path is readable or writable on a given device.

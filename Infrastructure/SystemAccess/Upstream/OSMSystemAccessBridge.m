@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#import "OSMSystemAccessBridge.h"
+
+#import "GXEntitlementsReader.h"
+#import "GXHotd0gAccess.h"
+#import "GXMGTokenAccess.h"
+#import "GXSystemGroupAccess.h"
+#import "worse_query.h"
+
+NSErrorDomain const OSMSystemAccessErrorDomain = @"me.atp12138.osmium.system-access";
+
+static NSError *OSMAccessError(NSInteger code, NSString *description) {
+    return [NSError errorWithDomain:OSMSystemAccessErrorDomain
+                               code:code
+                           userInfo:@{NSLocalizedDescriptionKey: description}];
+}
+
+static void OSMSetRoute(NSInteger *actualRoute, NSInteger value) {
+    if (actualRoute) *actualRoute = value;
+}
+
+/// worse_query only. Never falls back to another mechanism.
+static int64_t OSMAcquireViaWorseQuery(NSString *path, NSInteger *actualRoute, NSError **error) {
+    int64_t handle = GXMGTokenErrorNoGroup;
+    NSArray<NSString *> *groups = GXEntitlementsReader.usableAppGroups;
+    for (NSString *group in groups) {
+        NSURL *root = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
+        if ([GXMGTokenAccess isProtectedAppGroup:group containerPath:root.path]) continue;
+        handle = worse_query(path, group, false, true);
+        if (handle == -4 && root) {
+            NSString *caches = [root.path stringByAppendingPathComponent:@"Library/Caches"];
+            [NSFileManager.defaultManager createDirectoryAtPath:caches
+                                    withIntermediateDirectories:YES
+                                                     attributes:nil
+                                                          error:nil];
+            handle = worse_query(path, group, false, true);
+        }
+        if (handle >= 0) {
+            OSMSetRoute(actualRoute, OSMAccessRouteWorseQuery);
+            return handle;
+        }
+    }
+    OSMSetRoute(actualRoute, OSMAccessRouteWorseQuery);
+    if (error) {
+        NSString *reason = groups.count
+            ? [NSString stringWithFormat:@"worse_query could not acquire the requested path (error %lld)", (long long)handle]
+            : @"No usable signed App Group is available for worse_query.";
+        *error = OSMAccessError((NSInteger)handle, reason);
+    }
+    return handle;
+}
+
+/// hotd0g only. Never falls back to another mechanism.
+static int64_t OSMAcquireViaHotd0g(NSString *path, NSInteger *actualRoute, NSError **error) {
+    OSMSetRoute(actualRoute, OSMAccessRouteHotd0g);
+    int64_t handle = [GXHotd0gAccess acquirePath:path];
+    if (handle >= 0) return handle;
+    if (error) *error = OSMAccessError((NSInteger)handle, [GXHotd0gAccess descriptionForError:handle]);
+    return handle;
+}
+
+/// Direct container-manager query. Only usable with a container-manager privilege.
+static int64_t OSMAcquireViaContainerManager(NSString *path, NSInteger *actualRoute, NSError **error) {
+    OSMSetRoute(actualRoute, OSMAccessRouteContainerManager);
+    if (![GXSystemGroupAccess handlesPath:path]) {
+        if (error) *error = OSMAccessError(GXSystemGroupErrorUnsupported,
+                                           [GXSystemGroupAccess descriptionForError:GXSystemGroupErrorUnsupported]);
+        return GXSystemGroupErrorUnsupported;
+    }
+    if (![GXSystemGroupAccess entitled]) {
+        if (error) *error = OSMAccessError(GXSystemGroupErrorRefused,
+                                           @"This build is not signed with a container-manager privilege.");
+        return GXSystemGroupErrorRefused;
+    }
+    int64_t handle = [GXSystemGroupAccess acquirePath:path];
+    if (handle >= 0) return handle;
+    if (error) *error = OSMAccessError((NSInteger)handle, [GXSystemGroupAccess descriptionForError:handle]);
+    return handle;
+}
+
+/// iOS 27.3 and later build the MobileGestalt token during a race that needs the hotd0g
+/// parent grant; older systems issue it from the App Group query alone.
+static BOOL OSMNeedsMobileGestaltRace(void) {
+    NSOperatingSystemVersion version = NSProcessInfo.processInfo.operatingSystemVersion;
+    return version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 3);
+}
+
+/// The MobileGestalt cache always goes through GXMGTokenAccess, which owns both the
+/// legacy query and the 27.3+ hotd0g parent grant plus race.
+static int64_t OSMAcquireMobileGestalt(NSString *path, NSInteger route,
+                                       NSInteger *actualRoute, NSError **error) {
+    int64_t handle = [GXMGTokenAccess acquireForPath:path route:(GXAccessRoute)route];
+    if (handle >= 0) {
+        NSInteger reported = route;
+        if (route == OSMAccessRouteAuto) {
+            reported = OSMNeedsMobileGestaltRace() ? OSMAccessRouteHotd0g : OSMAccessRouteWorseQuery;
+        }
+        OSMSetRoute(actualRoute, reported);
+        return handle;
+    }
+    OSMSetRoute(actualRoute, route);
+    if (error) *error = OSMAccessError((NSInteger)handle, [GXMGTokenAccess descriptionForError:handle]);
+    return handle;
+}
+
+int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
+                               NSInteger *actualRoute, NSError **error) {
+    OSMSetRoute(actualRoute, route);
+    if (error) *error = nil;
+    if (![path isKindOfClass:NSString.class] || path.length == 0 ||
+        route < OSMAccessRouteAuto || route > OSMAccessRouteContainerManager) {
+        if (error) *error = OSMAccessError(-1, @"Invalid System Access request: empty path or unknown route.");
+        return -1;
+    }
+
+    BOOL mobileGestalt = [GXMGTokenAccess handlesPath:path];
+
+    // Manual routes are honoured exactly; none of them falls back to another mechanism.
+    if (route == OSMAccessRouteContainerManager) {
+        return OSMAcquireViaContainerManager(path, actualRoute, error);
+    }
+    if (route == OSMAccessRouteHotd0g) {
+        return mobileGestalt ? OSMAcquireMobileGestalt(path, OSMAccessRouteHotd0g, actualRoute, error)
+                             : OSMAcquireViaHotd0g(path, actualRoute, error);
+    }
+    if (route == OSMAccessRouteWorseQuery) {
+        return mobileGestalt ? OSMAcquireMobileGestalt(path, OSMAccessRouteWorseQuery, actualRoute, error)
+                             : OSMAcquireViaWorseQuery(path, actualRoute, error);
+    }
+
+    // Auto: the MobileGestalt cache has its own route and never falls back.
+    if (mobileGestalt) return OSMAcquireMobileGestalt(path, OSMAccessRouteAuto, actualRoute, error);
+
+    // Auto for everything else: container manager (only when entitled), hotd0g, worse_query.
+    int64_t directError = GXSystemGroupErrorUnsupported;
+    if ([GXSystemGroupAccess handlesPath:path] && [GXSystemGroupAccess entitled]) {
+        directError = [GXSystemGroupAccess acquirePath:path];
+        if (directError >= 0) {
+            OSMSetRoute(actualRoute, OSMAccessRouteContainerManager);
+            return directError;
+        }
+    }
+
+    int64_t hotError = GXHotd0gErrorUnsupported;
+    if ([GXHotd0gAccess supported]) {
+        hotError = [GXHotd0gAccess acquirePath:path];
+        if (hotError >= 0) {
+            OSMSetRoute(actualRoute, OSMAccessRouteHotd0g);
+            return hotError;
+        }
+    }
+
+    NSError *worseError = nil;
+    int64_t worseHandle = OSMAcquireViaWorseQuery(path, NULL, &worseError);
+    if (worseHandle >= 0) {
+        OSMSetRoute(actualRoute, OSMAccessRouteWorseQuery);
+        return worseHandle;
+    }
+
+    OSMSetRoute(actualRoute, OSMAccessRouteAuto);
+    if (error) {
+        NSMutableArray<NSString *> *reasons = [NSMutableArray array];
+        if (directError != GXSystemGroupErrorUnsupported) {
+            [reasons addObject:[@"container_manager: " stringByAppendingString:
+                                [GXSystemGroupAccess descriptionForError:directError]]];
+        }
+        if (hotError != GXHotd0gErrorUnsupported) {
+            [reasons addObject:[@"hotd0g: " stringByAppendingString:
+                                [GXHotd0gAccess descriptionForError:hotError]]];
+        }
+        if (worseError.localizedDescription) [reasons addObject:worseError.localizedDescription];
+        if (!reasons.count) [reasons addObject:@"No System Access route is supported on this build."];
+        *error = OSMAccessError((NSInteger)worseHandle, [reasons componentsJoinedByString:@"\n"]);
+    }
+    return worseHandle;
+}
+
+void OSMSystemAccessRelease(int64_t handle) {
+    worse_query_release(handle);
+}
+
+NSDictionary<NSString *, id> *OSMSystemAccessDiagnostics(void) {
+    return @{
+        @"hotd0g": [GXHotd0gAccess diagnostics],
+        @"mobileGestalt": [GXMGTokenAccess diagnostics],
+        @"systemGroup": [GXSystemGroupAccess diagnostics],
+    };
+}
+
+NSDictionary<NSString *, id> *OSMSystemAccessBridgeStatus(void) {
+    NSOperatingSystemVersion version = NSProcessInfo.processInfo.operatingSystemVersion;
+    NSArray<NSString *> *groups = GXEntitlementsReader.usableAppGroups;
+    return @{
+        @"osVersion": [NSString stringWithFormat:@"%ld.%ld.%ld",
+                       (long)version.majorVersion, (long)version.minorVersion, (long)version.patchVersion],
+        @"hotd0gSupported": @([GXHotd0gAccess supported]),
+        @"containerManagerEntitled": @([GXSystemGroupAccess entitled]),
+        @"worseQueryGroups": @(groups.count),
+        @"mobileGestaltNeedsRace": @(OSMNeedsMobileGestaltRace()),
+    };
+}

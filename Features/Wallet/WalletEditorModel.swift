@@ -1,0 +1,256 @@
+import Foundation
+import Observation
+
+extension WalletUnavailabilityReason {
+    var message: String {
+        switch self {
+        case .simulatorUnsupported: "模拟器无法访问真机 Wallet。请在已授权的设备上打开。"
+        case .authorizationRequired(let detail): "需要 Wallet 访问授权。\(detail)"
+        case .passesRootNotFound: "未找到 Wallet 卡片目录。"
+        case .noCardsInstalled: "Wallet 中还没有卡片。添加卡片后请重新扫描。"
+        case .permissionDenied(let detail): "没有访问权限。\(detail)"
+        case .backendUnavailable(let detail): "无法连接 Wallet。\(detail)"
+        }
+    }
+}
+
+func walletMessage(_ error: Error) -> String {
+    guard let error = error as? WalletError else { return error.localizedDescription }
+    switch error {
+    case .capabilityUnavailable(let reason): return reason.message
+    case .rollbackFailed(_, let original, let rollback):
+        return "回滚失败，请先检查卡片状态。\n\(original)\n\(rollback)"
+    case .rereadVerificationFailed(let target, let reason): return "回读校验失败（\(target)）\(reason)"
+    case .regeneratedCacheRequiresReview: return "Wallet 已重新生成缓存。请确认是否备份并恢复原缓存。"
+    case .cardBlockedForRecovery: return "上次操作需要恢复，已暂停写入。"
+    case .baselineMismatch, .cardIdentityMismatch: return "卡片已变化，请关闭编辑器并重新选择。"
+    case .imageDecodeFailed: return "无法读取图片，请换一张图片。"
+    default: return error.localizedDescription
+    }
+}
+
+private enum WalletPreview {
+    static func thumbnail(_ data: Data, format: WalletArtworkFormat) async throws -> Data {
+        guard let png = CoreGraphicsWalletArtworkCodec().renderThumbnail(
+            artworkData: data, format: format, maxDimension: 800
+        ) else { throw WalletError.imageDecodeFailed("无法预览卡面") }
+        return png
+    }
+
+    static func render(_ source: Data, resource: WalletArtworkResource) async throws -> Data {
+        let codec = CoreGraphicsWalletArtworkCodec()
+        _ = try codec.validateSourceImage(source)
+        let rendered = try codec.renderReplacement(
+            sourceImageData: source, format: resource.format, targetSize: resource.targetRenderSize
+        )
+        return try await thumbnail(rendered, format: resource.format)
+    }
+}
+
+@MainActor
+@Observable
+final class WalletEditorModel {
+    struct Item: Identifiable {
+        let card: WalletCard
+        let resource: WalletArtworkResource
+        let current: Data
+        var id: String { card.id }
+    }
+
+    enum Draft {
+        case replace(Data)
+        case restore(UUID)
+    }
+
+    enum Result {
+        case verified(String)
+        case failure(String)
+        case nonDevice
+    }
+
+    private let store: any WalletStoreProtocol
+    private let blobs: any BlobStoreProtocol
+    private let selection: [WalletCard]
+    private(set) var items: [Item] = []
+    private(set) var history: [WalletBackupManifest] = []
+    private(set) var original: WalletBackupManifest?
+    private(set) var historyError: String?
+    private(set) var draft: Draft?
+    private(set) var previews: [String: Data] = [:]
+    private(set) var results: [String: Result] = [:]
+    private(set) var busy = false
+    private(set) var errorMessage: String?
+    var restoreCache = false
+
+    init(store: any WalletStoreProtocol, blobs: any BlobStoreProtocol, selection: [WalletCard]) {
+        self.store = store
+        self.blobs = blobs
+        self.selection = selection
+    }
+
+    var pending: [Item] { items.filter { previews[$0.id] != nil } }
+    var canApply: Bool { !busy && draft != nil && !pending.isEmpty }
+    var canEdit: Bool {
+        !items.isEmpty && items.allSatisfy {
+            $0.card.replaceability.isReplaceable && !$0.card.isBlockedForRecovery
+        } && results.isEmpty
+    }
+
+    func load() async {
+        guard !busy, items.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        errorMessage = nil
+        do {
+            var loaded: [Item] = []
+            for selected in selection {
+                let card = try await store.readCard(cardID: selected.id)
+                guard selected.identity.matchesCoreIdentity(card.identity),
+                      let resource = card.artworkResources.first(where: { $0.fileName == card.primaryArtworkFileName })
+                else { throw WalletError.ioFailed("卡片已变化或没有可预览的卡面，请重新扫描。") }
+                let data = try await store.readArtworkData(cardID: card.id, fileName: resource.fileName)
+                guard TextDiffEngine.sha256Hex(data) == resource.sha256 else {
+                    throw WalletError.ioFailed("读取期间卡面已变化，请重新加载。")
+                }
+                let png = try await WalletPreview.thumbnail(data, format: resource.format)
+                loaded.append(Item(card: card, resource: resource, current: png))
+            }
+            items = loaded
+            if loaded.count == 1, let card = loaded.first?.card {
+                do {
+                    history = try await store.backups(forCardID: card.id)
+                        .filter { card.identity.matchesCoreIdentity($0.cardIdentity) }
+                        .sorted { $0.createdAt > $1.createdAt }
+                    if let backup = try await store.originalBackup(forCardID: card.id),
+                       backup.pinnedOriginal, card.identity.matchesCoreIdentity(backup.cardIdentity) {
+                        original = backup
+                    }
+                } catch { historyError = walletMessage(error) }
+            }
+        } catch { errorMessage = walletMessage(error) }
+    }
+
+    func prepareImage(_ read: @MainActor () async throws -> Data) async {
+        guard canEdit, !busy else { return }
+        busy = true
+        defer { busy = false }
+        errorMessage = nil
+        do {
+            let source = try await read()
+            var rendered: [String: Data] = [:]
+            for item in items {
+                rendered[item.id] = try await WalletPreview.render(source, resource: item.resource)
+            }
+            previews = rendered
+            draft = .replace(source)
+            restoreCache = false
+        } catch { errorMessage = walletMessage(error) }
+    }
+
+    func prepareRestore() async {
+        guard canEdit, !busy, items.count == 1, let item = items.first, let original else { return }
+        busy = true
+        defer { busy = false }
+        errorMessage = nil
+        do {
+            guard let entry = original.artworkEntries.first(where: { $0.target == item.resource.fileName }),
+                  entry.existed, let digest = entry.storage else {
+                throw WalletError.ioFailed("原始备份中缺少对应卡面。")
+            }
+            let data = try await blobs.read(digest: digest)
+            guard TextDiffEngine.sha256Hex(data) == entry.sha256 else {
+                throw WalletError.ioFailed("原始卡面校验失败。")
+            }
+            let png = try await WalletPreview.thumbnail(data, format: item.resource.format)
+            previews = [item.id: png]
+            draft = .restore(original.id)
+        } catch { errorMessage = walletMessage(error) }
+    }
+
+    func discard() {
+        guard !busy else { return }
+        previews.removeAll()
+        draft = nil
+        restoreCache = false
+        errorMessage = nil
+        results = results.filter { _, value in
+            if case .failure = value { return false }
+            return true
+        }
+    }
+
+    func apply() async {
+        guard canApply, let draft else { return }
+        let targets = pending
+        busy = true
+        errorMessage = nil
+        defer {
+            busy = false
+            if previews.isEmpty { self.draft = nil }
+        }
+        do {
+            switch draft {
+            case .replace(let source):
+                let requests = targets.map { WalletReplaceRequest(expectedCard: $0.card, sourceImageData: source) }
+                if requests.count == 1 {
+                    let receipt = try await store.replaceCardArtwork(requests[0])
+                    record(receipt, for: targets[0])
+                } else {
+                    let report = try await store.replaceCardsBatch(requests, stopOnFailure: false)
+                    for item in targets {
+                        results[item.id] = .failure("未收到此卡的处理结果。")
+                    }
+                    for result in report.results {
+                        switch result {
+                        case .succeeded(let receipt):
+                            if let item = targets.first(where: { $0.id == receipt.cardID }) {
+                                record(receipt, for: item)
+                            }
+                        case .failed(let id, let message) where previews[id] != nil:
+                            results[id] = .failure(message)
+                        case .skipped(let id, let reason) where previews[id] != nil:
+                            results[id] = .failure("已跳过。\(reason)")
+                        default: break
+                        }
+                    }
+                }
+            case .restore(let version):
+                let card = targets[0].card
+                guard targets.count == 1, let current = try await store.originalBackup(forCardID: card.id),
+                      current.id == version, current.cardIdentity.matchesCoreIdentity(card.identity) else {
+                    throw WalletError.ioFailed("原始备份已变化，请重新选择卡片。")
+                }
+                let receipt = try await store.restoreOriginalCard(
+                    expectedCard: card,
+                    cacheConflictPolicy: restoreCache ? .backupAndRestoreOriginal : .requireReviewOnRegeneratedCache,
+                    idempotencyKey: UUID().uuidString
+                )
+                guard receipt.cardID == card.id, receipt.cardIdentity.matchesCoreIdentity(card.identity),
+                      receipt.restoredFromVersionID == version, !receipt.restoredArtworkFiles.isEmpty else {
+                    throw WalletError.ioFailed("恢复回执与预览不一致，请检查卡面。")
+                }
+                finish(card.id, device: receipt.isRealDevicePassesRoot, message: "原图已恢复并校验")
+            }
+        } catch {
+            for item in targets { results[item.id] = .failure(walletMessage(error)) }
+        }
+    }
+
+    private func record(_ receipt: WalletApplyReceipt, for item: Item) {
+        guard receipt.cardID == item.id, receipt.cardIdentity.matchesCoreIdentity(item.card.identity),
+              !receipt.writtenArtworkFiles.isEmpty else {
+            results[item.id] = .failure("写入回执与卡面不一致，请检查卡片。")
+            return
+        }
+        finish(item.id, device: receipt.isRealDevicePassesRoot, message: "新卡面已写入并校验")
+    }
+
+    private func finish(_ id: String, device: Bool, message: String) {
+        previews[id] = nil
+        #if targetEnvironment(simulator)
+        results[id] = .nonDevice
+        #else
+        results[id] = device ? .verified(message) : .nonDevice
+        #endif
+    }
+}

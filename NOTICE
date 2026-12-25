@@ -1,0 +1,151 @@
+Osmium Third-Party & Upstream Notices
+======================================
+
+Osmium is licensed under the GNU General Public License v3.0 (GPL-3.0-only).
+See the root LICENSE file for the full license text.
+
+The Appearance engines under Domain/Appearance/ and Infrastructure/Appearance/
+reuse and adapt algorithms, data-format parsers, and transactional safety
+invariants from the following upstream open-source projects:
+
+1. Facet
+   Repository: https://github.com/huami1314/Facet
+   Commit: 9880db5aa71475079dbf92211567cc44ece6e1f0
+   License: GNU General Public License v3.0 (GPL-3.0-only)
+   Reused/adapted components:
+   - Sources/Core/HomeOrganizerStore.swift (applyPlan, packIntoPages,
+     simulatePreviewPages, restoreSnapshot, icon multiset & widget conservation)
+   - Sources/Core/IconThemeStore.swift (apply, applyBatch, restore, restoreAll,
+     WebClip Info.plist layout and transactional rollback)
+   - Sources/Core/IconLayout.swift (recursive buttonBar/iconLists slot updates
+     preserving unrelated plist metadata)
+   - Sources/Core/CarPlayWallpaperStore.swift (CarPlay .cpbitmap slot matching,
+     backup-once, in-place verified overwrite, restore)
+   - Sources/Core/CPBitmapTemplate.swift (32-bit CPBitmap signature/trailer
+     parser, stride detection, aspect-fill renderer)
+   - Sources/Access/CCBitmapWriter.m (dynamic UIImage CPBitmap ABI signature
+     verification, ported to pure Swift in SystemCPBitmapCodec)
+
+2. GestaltX
+   Repository: https://github.com/huami1314/GestaltX
+   Commit: 8f811f943467579aef7e79800cc0151a1a1c2fcc
+   Copyright (C) 2026 huamidev (https://github.com/huamidev)
+   License: GNU General Public License v3.0 (GPL-3.0-only)
+   Reused/adapted components:
+   - GestaltX/CustomizationFiles.swift (CustomizationFiles path/symlink/size
+     bounds, CustomizationOriginal absence-vs-empty semantics, and
+     CustomizationFileTransaction ownership-safe rollback)
+   - GestaltX/CustomizationStore.swift (WallpaperPack import/staging/apply,
+     deleted-pack installation ownership retention, external-modification guard,
+     PosterBoard defaults merge & restoreOriginalWallpapers)
+   - GestaltX/CustomizationThemes.swift (WallpaperProvider classification,
+     descriptor discovery, identifier randomization, dynamic PRBPosterExtensionDataStore
+     version resolution, thumbnail extraction)
+   - GestaltX/WallpaperVideos.swift & Resources/VideoCAML (duration/frame-rate/
+     pixel/frame-count bounds, AVAssetReader -> CAML frame animation generator,
+     embedded VideoCAML template, PosterCollections language reset)
+
+3. CarCanvas (via Facet)
+   Author: leminlimez (https://github.com/leminlimez/CarCanvas)
+   License: GNU General Public License v3.0 (GPL-3.0)
+   Reference architecture for CarPlay MappedImageCache .cpbitmap slot geometry,
+   CPBitmapTemplate format handling, and UIImage CPBitmap codec conventions.
+
+4. Pocket Poster (via GestaltX)
+   Author: leminlimez and contributors (https://github.com/leminlimez/Pocket-Poster)
+   License: GNU General Public License v3.0 (GPL-3.0)
+   Origin of VideoCAML descriptor template, CAML keyframe animation generation,
+   and Reset Collections (IPSettingsUtilities setLanguage:) convention.
+
+5. Gester (via GestaltX)
+   Copyright (c) 2026 KAMUI contributors (https://github.com/sasobhabha/Gester)
+   License: MIT License
+   Reference for PosterBoard descriptor provider identifiers, identifier
+   randomization keys, and the PBF_RESET_FILE_PROTECTIONS refresh preference.
+
+6. Erosion (via GestaltX)
+   Author: lunginspector / jailbreak.party (https://github.com/jailbreakdotparty/Erosion)
+   License: GNU General Public License v3.0 (GPL-3.0)
+   Reference for .tendies wallpaper descriptor layout conventions.
+
+7. Baby / Scripting (via Facet)
+   Reference: ios151/Scripting
+   Conservation-check inspiration for Home Screen layout reorganization.
+The Wallet core engine adapts verified file-layout knowledge, card artwork
+rendering parameters, pass metadata parsing, cache invalidation targets, and
+regular-file safety invariants from the following GPL-3.0-only upstream
+repositories:
+
+1. Facet
+   - Repository: https://github.com/huami1314/Facet
+   - Commit: 9880db5aa71475079dbf92211567cc44ece6e1f0
+   - License: GNU General Public License v3.0 (GPL-3.0-only)
+   - Referenced / adapted source files:
+     * Sources/Core/CardStore.swift
+       - Passes root layout (`/private/var/mobile/Library/Passes/Cards` and `/Passes`)
+       - `.pkpass` bundle enumeration and `pass.json` metadata extraction
+       - Whitelisted artwork stems (`cardBackgroundCombined`, `strip`, `background`, `diffuse`)
+         and scale defaults (`@3x` 1536x969, `@2x` 1024x646, `1x` 512x323, `.pdf`)
+       - Cache sibling directories (`.cache`, `.pkcache`) and leaf files
+         (`FrontFace`, `Preview`, `PlaceHolder`) with invalidation marker (`corrupted`)
+       - Rolling backup retention count (8 rolling versions)
+     * Sources/Core/Skins.swift
+       - CoreGraphics PNG aspect-fill rendering, orientation normalization,
+         PDF rendering, PDF page rasterization, and thumbnail downsampling
+     * Sources/Core/StoredFile.swift
+       - Explicit distinction between missing files, unreadable files, and
+         intentional zero-byte files
+
+2. GestaltX
+   - Repository: https://github.com/huami1314/GestaltX
+   - Commit: 8f811f943467579aef7e79800cc0151a1a1c2fcc
+   - License: GNU General Public License v3.0 (GPL-3.0-only)
+   - Referenced / adapted invariants:
+     * GestaltX/ContainerOriginals.swift & GestaltX/LaunchArtworkStore.swift
+       - POSIX `O_NOFOLLOW` / regular-file (`S_IFREG`) guards, pre-write
+         verification of original backups before mutating targets, preserving
+         original artwork pixel dimensions and POSIX permissions, and reverse-order
+         rollback on multi-file commit failure
+The Media Customization engines under Domain/MediaCustomization/ and
+Infrastructure/MediaCustomization/ adapt and integrate logic from the following
+upstream open-source projects:
+
+1. GestaltX
+   - Upstream Author: huamidev (https://github.com/huamidev/GestaltX)
+   - License: GNU General Public License v3.0 (GPL-3.0-only)
+   - Adapted components:
+     * AppSoundCodec (audio inspection, duration/size validation, AVAudioConverter transcoding)
+     * AppSoundFiles / AppSoundDirectory (fd-pinned POSIX sound directory scanning & replacement)
+     * AppSoundStore (per-app locking, named overrides ledger, backup & restore workflow)
+     * ContainerOriginals (sibling .bak + xattr metadata backup and originallyAbsent tracking)
+     * CapturedSoundStore & NotificationSoundLogParser & NotificationSoundCaptureModel
+       (syslog notification sound parser, deduplicated store, capture session lifecycle)
+     * LaunchArtworkCatalog, LaunchArtworkFiles, LaunchArtworkImages, LaunchArtworkStore
+       (AAPL/KTX & ImageIO dimensions, sRGB PNG rendering, fd-pinned snapshot directory,
+        multi-slot commit & rollback, cache-first catalog)
+     * DialerThemerManager (TelephonyUI dialer key naming, resizing, circular masking,
+       directory theme matching)
+       - Upstream credit carried from GestaltX: Dialer Themer logic originally ported from
+         Erosion (jailbreakdotparty / lunginspector), GNU General Public License v3.0.
+
+2. Facet
+   - Upstream Author: huamidev / huami1314 (https://github.com/huami1314/Facet)
+   - License: GNU General Public License v3.0 (GPL-3.0-only)
+   - Adapted components:
+     * KeypadThemeStore & KeypadThemeFilesystem (TelephonyUI-8/9/10 allowlisted digit
+       discovery, POSIX symlink-safe in-place PNG replacement, binary original backup
+       manifest with fsync, transactional commit & rollback)
+     * ToneStore (call-recording disclosure tone backup, EISDIR resilience, lock/unlock,
+       and restore semantics)
+       - Upstream credit carried from Facet: Call-recording disclosure tone approach
+         adapted from LinkPass888/AirBeep (GPL-3.0) and YiHoooong/AirliftSilence (MIT).
+
+3. Regitela
+   - Upstream Project: Regitela
+   - License: GNU General Public License v3.0 (GPL-3.0-only)
+   - Adapted components:
+     * CallTone.swift / SilentAudio / CAFSilence (float peak-amplitude measurement,
+       in-place PCM CAF zeroing, format/rate/channel/duration-matched silence generation,
+       rolling .prev original backups, verified write & rollback)
+       - Upstream credit carried from Regitela: Call-recording disclosure tone concept
+         and file list follow LinkPass888/AirBeep (GPL-3.0) and YiHoooong/AirliftSilence (MIT).

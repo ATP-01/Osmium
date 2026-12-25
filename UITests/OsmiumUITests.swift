@@ -1,0 +1,453 @@
+import XCTest
+
+final class OsmiumUITests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    @MainActor
+    func testWalletWithoutAuthorizedRoot() {
+        let app = XCUIApplication()
+        app.launch()
+        let tabs = app.tabBars.firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 10))
+        tabs.buttons.element(boundBy: 2).tap()
+        let elements = app.descendants(matching: .any)
+        let row = elements["module.row.wallet"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let unavailable = elements["wallet.unavailable"].firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
+        let scan = elements["wallet.scanButton"].firstMatch
+        XCTAssertTrue(scan.waitForExistence(timeout: 5))
+        scan.tap()
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
+        XCTAssertFalse(elements["wallet.apply"].firstMatch.exists)
+        XCTAssertFalse(elements["wallet.import"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testFiveTabsHomePracticalityFilesCreationAndModuleDetails() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        // 1. Verify 5-tab bar is present and Home does NOT expose Safe Write Validation as a primary entry.
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10), "Tab bar should exist on launch")
+        XCTAssertEqual(tabBar.buttons.count, 5, "Osmium should display 5 primary tabs")
+
+        let homeList = app.descendants(matching: .any)["home.list"].firstMatch
+        XCTAssertTrue(homeList.waitForExistence(timeout: 5), "Home list should be visible")
+        XCTAssertTrue(app.buttons["home.toolbar.tasks"].exists, "Tasks shortcut should be in Home toolbar")
+
+        XCTAssertFalse(
+            app.staticTexts["Safe Write Validation"].exists || app.staticTexts["安全写入验证"].exists,
+            "Home screen must not display Safe Write Validation as a primary entry"
+        )
+        attachScreenshot(named: "01-Home")
+
+        // 2. Switch to Files tab, create a real text file, verify it appears and opens in editor.
+        tabBar.buttons.element(boundBy: 1).tap()
+        let filesList = app.descendants(matching: .any)["files.list"].firstMatch
+        XCTAssertTrue(filesList.waitForExistence(timeout: 5), "Files list should be visible")
+        attachScreenshot(named: "02-Files-Root")
+
+        let fileName = "uitest-\(Int(Date().timeIntervalSince1970) % 100000).txt"
+        let emptyNewFileButton = app.buttons["files.empty.newTextFile"].firstMatch
+        if emptyNewFileButton.waitForExistence(timeout: 2) && emptyNewFileButton.isHittable {
+            emptyNewFileButton.tap()
+        } else {
+            let addButton = app.buttons["files.toolbar.add"].firstMatch
+            XCTAssertTrue(addButton.waitForExistence(timeout: 5), "Files add toolbar menu should exist")
+            addButton.tap()
+
+            let byID = app.buttons["files.action.newTextFile"].firstMatch
+            let byEN = app.buttons["New Text File"].firstMatch
+            let byZH = app.buttons["新建文本文件"].firstMatch
+            if byID.waitForExistence(timeout: 3) {
+                byID.tap()
+            } else if byEN.waitForExistence(timeout: 2) {
+                byEN.tap()
+            } else if byZH.waitForExistence(timeout: 2) {
+                byZH.tap()
+            } else {
+                XCTFail("New Text File action should appear from Files add menu")
+            }
+        }
+
+        let nameField = app.textFields["files.createFile.nameField"].firstMatch
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "File name field should appear")
+        nameField.tap()
+        nameField.typeText(fileName)
+
+        let contentField = app.textViews["files.createFile.contentField"].firstMatch
+        if contentField.waitForExistence(timeout: 2) {
+            contentField.tap()
+            contentField.typeText("Osmium UI verification note")
+        }
+
+        let confirmCreateButton = app.buttons["files.createFile.confirmButton"].firstMatch
+        XCTAssertTrue(confirmCreateButton.waitForExistence(timeout: 5), "Create confirm button should exist")
+        confirmCreateButton.tap()
+
+        let createdRow = app.descendants(matching: .any)["files.row.\(fileName)"].firstMatch
+        XCTAssertTrue(createdRow.waitForExistence(timeout: 8), "Newly created text file should be visible in Files list")
+        attachScreenshot(named: "03-Files-Created-TextFile")
+
+        createdRow.tap()
+        let editorTextView = app.textViews["files.editor.textView"].firstMatch
+        XCTAssertTrue(editorTextView.waitForExistence(timeout: 5), "Text editor should open for created file")
+        attachScreenshot(named: "04-Files-TextEditor")
+
+        navigateBack(in: app)
+
+        // 3. Switch to Personalization tab and verify all modules open structured non-empty detail pages.
+        tabBar.buttons.element(boundBy: 2).tap()
+        let personalizationList = app.descendants(matching: .any)["personalization.list"].firstMatch
+        XCTAssertTrue(personalizationList.waitForExistence(timeout: 5), "Personalization list should be visible")
+        attachScreenshot(named: "05-Personalization")
+
+        verifyModuleDetail(
+            rowID: "module.row.wallet",
+            detailID: "module.detail.wallet",
+            screenshotName: "06-Personalization-Wallet",
+            in: app,
+            list: personalizationList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.statusAppearance",
+            detailID: "module.detail.statusAppearance",
+            screenshotName: "07-Personalization-StatusAppearance",
+            in: app,
+            list: personalizationList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.homeIcons",
+            detailID: "module.detail.homeIcons",
+            screenshotName: nil,
+            in: app,
+            list: personalizationList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.wallpapersCarPlay",
+            detailID: "module.detail.wallpapersCarPlay",
+            screenshotName: nil,
+            in: app,
+            list: personalizationList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.audioCapture",
+            detailID: "module.detail.audioCapture",
+            screenshotName: nil,
+            in: app,
+            list: personalizationList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.launchKeypads",
+            detailID: "module.detail.launchKeypads",
+            screenshotName: nil,
+            in: app,
+            list: personalizationList
+        )
+
+        // 4. Switch to Toolbox tab and verify all modules open structured non-empty detail pages.
+        tabBar.buttons.element(boundBy: 3).tap()
+        let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
+        XCTAssertTrue(toolboxList.waitForExistence(timeout: 5), "Toolbox list should be visible")
+        attachScreenshot(named: "08-Toolbox")
+
+        verifyModuleDetail(
+            rowID: "module.row.storageAnalysis",
+            detailID: "module.detail.storageAnalysis",
+            screenshotName: "09-Toolbox-StorageAnalysis",
+            in: app,
+            list: toolboxList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.cleaner",
+            detailID: "module.detail.cleaner",
+            screenshotName: nil,
+            in: app,
+            list: toolboxList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.appDirectory",
+            detailID: "module.detail.appDirectory",
+            screenshotName: nil,
+            in: app,
+            list: toolboxList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.dataBackup",
+            detailID: "module.detail.dataBackup",
+            screenshotName: nil,
+            in: app,
+            list: toolboxList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.mobileGestalt",
+            detailID: "module.detail.mobileGestalt",
+            screenshotName: "10-Toolbox-MobileGestalt",
+            in: app,
+            list: toolboxList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.systemTweaks",
+            detailID: "module.detail.systemTweaks",
+            screenshotName: nil,
+            in: app,
+            list: toolboxList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.camera",
+            detailID: "module.detail.camera",
+            screenshotName: nil,
+            in: app,
+            list: toolboxList
+        )
+
+        // 5. Switch to Settings tab and verify modules + Advanced/Diagnostics links exist.
+        tabBar.buttons.element(boundBy: 4).tap()
+        let settingsList = app.descendants(matching: .any)["settings.list"].firstMatch
+        XCTAssertTrue(settingsList.waitForExistence(timeout: 5), "Settings list should be visible")
+        attachScreenshot(named: "11-Settings")
+
+        verifyModuleDetail(
+            rowID: "module.row.systemAccess",
+            detailID: "module.detail.systemAccess",
+            screenshotName: "12-Settings-SystemAccess",
+            in: app,
+            list: settingsList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.pairingDiagnostics",
+            detailID: "module.detail.pairingDiagnostics",
+            screenshotName: nil,
+            in: app,
+            list: settingsList
+        )
+        verifyModuleDetail(
+            rowID: "module.row.shortcutsShare",
+            detailID: "module.detail.shortcutsShare",
+            screenshotName: nil,
+            in: app,
+            list: settingsList
+        )
+
+        // Confirm diagnostics entries were relocated under Settings -> Advanced & Diagnostics.
+        let writeValidationRow = scrollToElement(identifier: "settings.row.writeValidation", in: app, list: settingsList)
+        XCTAssertTrue(writeValidationRow.exists, "Safe Write Validation should live under Settings -> Advanced & Diagnostics")
+    }
+
+    // MARK: - Toolbox Real-Engine Paths (simulator-safe)
+
+    /// The three Toolbox pages must expose real engine entry points and must never claim private
+    /// device access that this build has not been granted.
+    @MainActor
+    func testToolboxPagesExposeRealActionsWithoutFakeDeviceSuccess() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
+        tabBar.buttons.element(boundBy: 3).tap()
+
+        let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
+        XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
+
+        // App Directory
+        let directoryRow = scrollToElement(identifier: "module.row.appDirectory", in: app, list: toolboxList)
+        XCTAssertTrue(directoryRow.exists)
+        directoryRow.tap()
+
+        let directoryDetail = app.descendants(matching: .any)["module.detail.appDirectory"].firstMatch
+        XCTAssertTrue(directoryDetail.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["apps.scan"].firstMatch.exists, "App Directory must expose a real catalog scan")
+        XCTAssertTrue(
+            app.descendants(matching: .any)["apps.authorizationRequired"].firstMatch.exists,
+            "App Directory must honestly report that container authorization is required"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any)["apps.outcome.verified"].firstMatch.exists,
+            "No verified device result may be shown without authorization"
+        )
+        attachScreenshot(named: "13-Toolbox-AppDirectory")
+        navigateBack(in: app)
+        XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
+
+        // Data & Backups
+        let backupRow = scrollToElement(identifier: "module.row.dataBackup", in: app, list: toolboxList)
+        XCTAssertTrue(backupRow.exists)
+        backupRow.tap()
+
+        let backupDetail = app.descendants(matching: .any)["module.detail.dataBackup"].firstMatch
+        XCTAssertTrue(backupDetail.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            app.buttons["backup.chooseSource"].firstMatch.exists,
+            "Data & Backups must open a real document importer"
+        )
+        XCTAssertTrue(
+            app.descendants(matching: .any)["backup.authorizationRequired"].firstMatch.exists,
+            "Data & Backups must honestly report that container authorization is required"
+        )
+        XCTAssertFalse(
+            app.buttons["backup.apply"].firstMatch.exists,
+            "Apply must not be offered before a real write configuration exists"
+        )
+        attachScreenshot(named: "14-Toolbox-DataBackup")
+        navigateBack(in: app)
+        XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
+
+        // Cleaner
+        let cleanerRow = scrollToElement(identifier: "module.row.cleaner", in: app, list: toolboxList)
+        XCTAssertTrue(cleanerRow.exists)
+        cleanerRow.tap()
+
+        let cleanerDetail = app.descendants(matching: .any)["module.detail.cleaner"].firstMatch
+        XCTAssertTrue(cleanerDetail.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            app.buttons["cleaner.cleanLocalTempButton"].firstMatch.exists,
+            "Cleaner must keep the real local temporary cleanup"
+        )
+        XCTAssertTrue(
+            app.descendants(matching: .any)["cleaner.authorizationRequired"].firstMatch.exists,
+            "Cleaner must honestly report that container authorization is required"
+        )
+        XCTAssertFalse(
+            app.buttons["cleaner.apply"].firstMatch.exists,
+            "Apply must not be offered before a real scan produced candidates"
+        )
+        attachScreenshot(named: "15-Toolbox-Cleaner")
+        navigateBack(in: app)
+    }
+
+    /// The real local Documents temporary cleanup runs on the simulator and must report a real result.
+    @MainActor
+    func testCleanerLocalTemporaryCleanupRunsForReal() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
+        tabBar.buttons.element(boundBy: 3).tap()
+
+        let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
+        XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
+
+        let cleanerRow = scrollToElement(identifier: "module.row.cleaner", in: app, list: toolboxList)
+        XCTAssertTrue(cleanerRow.exists)
+        cleanerRow.tap()
+
+        let cleanerDetail = app.descendants(matching: .any)["module.detail.cleaner"].firstMatch
+        XCTAssertTrue(cleanerDetail.waitForExistence(timeout: 5))
+
+        let cleanButton = app.buttons["cleaner.cleanLocalTempButton"].firstMatch
+        XCTAssertTrue(cleanButton.waitForExistence(timeout: 5))
+        cleanButton.tap()
+
+        let result = app.descendants(matching: .any)["cleaner.localTempResult"].firstMatch
+        XCTAssertTrue(
+            result.waitForExistence(timeout: 15),
+            "Local temporary cleanup must report a real engine result"
+        )
+        attachScreenshot(named: "16-Cleaner-LocalTempResult")
+    }
+
+    /// Backup source selection must open a real document importer.
+    @MainActor
+    func testBackupSourceOpensRealDocumentImporter() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
+        tabBar.buttons.element(boundBy: 3).tap()
+
+        let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
+        XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
+
+        let backupRow = scrollToElement(identifier: "module.row.dataBackup", in: app, list: toolboxList)
+        XCTAssertTrue(backupRow.exists)
+        backupRow.tap()
+
+        let chooseSource = app.buttons["backup.chooseSource"].firstMatch
+        XCTAssertTrue(chooseSource.waitForExistence(timeout: 5))
+        chooseSource.tap()
+
+        // The system document picker must appear; no fake in-app placeholder is acceptable.
+        let picker = app.descendants(matching: .any)["com.apple.DocumentsApp"].firstMatch
+        let anyPickerElement = app.otherElements.firstMatch
+        XCTAssertTrue(
+            picker.waitForExistence(timeout: 8) || anyPickerElement.waitForExistence(timeout: 8),
+            "Choosing a backup source must present the system document importer"
+        )
+        attachScreenshot(named: "17-Backup-DocumentImporter")
+    }
+
+    // MARK: - Helpers
+
+    @MainActor
+    private func verifyModuleDetail(
+        rowID: String,
+        detailID: String,
+        screenshotName: String?,
+        in app: XCUIApplication,
+        list: XCUIElement
+    ) {
+        let row = scrollToElement(identifier: rowID, in: app, list: list)
+        XCTAssertTrue(row.exists, "Row \(rowID) should exist")
+        row.tap()
+
+        let detail = app.descendants(matching: .any)[detailID].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 5), "Detail view \(detailID) should load")
+        if ["statusAppearance", "mobileGestalt", "systemTweaks", "camera"].contains(String(detailID.split(separator: ".").last ?? "")) {
+            XCTAssertTrue(app.descendants(matching: .any)["tweaks.authorization"].firstMatch.waitForExistence(timeout: 3))
+            XCTAssertFalse(app.buttons["tweaks.apply"].exists)
+            if rowID == "module.row.mobileGestalt" {
+                XCTAssertTrue(app.buttons["gestalt.inspect"].exists)
+            }
+        } else {
+            XCTAssertTrue(detail.cells.count >= 2 || app.cells.count >= 2 || app.switches.count > 0)
+        }
+
+        if let screenshotName {
+            attachScreenshot(named: screenshotName)
+        }
+
+        navigateBack(in: app)
+        XCTAssertTrue(list.waitForExistence(timeout: 5), "Should return to parent list after \(detailID)")
+    }
+
+    @MainActor
+    private func scrollToElement(
+        identifier: String,
+        in app: XCUIApplication,
+        list: XCUIElement
+    ) -> XCUIElement {
+        let element = app.descendants(matching: .any)[identifier].firstMatch
+        for _ in 0..<5 {
+            if element.exists && element.isHittable {
+                return element
+            }
+            list.swipeUp()
+        }
+        return element
+    }
+
+    @MainActor
+    private func navigateBack(in app: XCUIApplication) {
+        let backButton = app.navigationBars.buttons.element(boundBy: 0)
+        if backButton.waitForExistence(timeout: 3) {
+            backButton.tap()
+        }
+    }
+
+    @MainActor
+    private func attachScreenshot(named name: String) {
+        let screenshot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

@@ -1,0 +1,213 @@
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+public final class FileBrowserViewModel {
+    private let service: any FileManagerServiceProtocol
+    private let onStorageChanged: @MainActor @Sendable () async -> Void
+
+    public let directoryRelativePath: String
+
+    public private(set) var items: [FileItem] = []
+    public private(set) var isLoading = false
+    public var errorMessage: String?
+    public var statusMessage: String?
+
+    public var searchText: String = ""
+    public var searchScope: FileSearchScope = .currentFolder
+
+    public var sortOption: FileSortOption
+    public var sortAscending: Bool
+    public var foldersFirst: Bool
+
+    public var isSelecting: Bool = false
+    public var selectedPaths: Set<String> = []
+
+    public init(
+        directoryRelativePath: String,
+        service: any FileManagerServiceProtocol,
+        defaultSort: FileSortOption = .name,
+        defaultAscending: Bool = true,
+        defaultFoldersFirst: Bool = true,
+        onStorageChanged: @escaping @MainActor @Sendable () async -> Void
+    ) {
+        self.directoryRelativePath = directoryRelativePath
+        self.service = service
+        self.sortOption = defaultSort
+        self.sortAscending = defaultAscending
+        self.foldersFirst = defaultFoldersFirst
+        self.onStorageChanged = onStorageChanged
+    }
+
+    public var displayTitle: String {
+        if directoryRelativePath.isEmpty {
+            return "Documents"
+        }
+        return URL(fileURLWithPath: directoryRelativePath).lastPathComponent
+    }
+
+    public struct Breadcrumb: Identifiable, Hashable {
+        public let id: String
+        public let title: String
+        public let relativePath: String
+    }
+
+    public var breadcrumbs: [Breadcrumb] {
+        var result = [Breadcrumb(id: "__root__", title: "Documents", relativePath: "")]
+        let trimmed = directoryRelativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return result }
+        var running = ""
+        for segment in trimmed.split(separator: "/").map(String.init) {
+            running = running.isEmpty ? segment : "\(running)/\(segment)"
+            result.append(Breadcrumb(id: running, title: segment, relativePath: running))
+        }
+        return result
+    }
+
+    public var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var selectedItems: [FileItem] {
+        items.filter { selectedPaths.contains($0.relativePath) }
+    }
+
+    public func reload() async {
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            if isSearching {
+                items = try await service.search(
+                    query: searchText,
+                    inDirectory: directoryRelativePath,
+                    scope: searchScope,
+                    sort: sortOption,
+                    ascending: sortAscending,
+                    foldersFirst: foldersFirst
+                )
+            } else {
+                items = try await service.listDirectory(
+                    relativePath: directoryRelativePath,
+                    sort: sortOption,
+                    ascending: sortAscending,
+                    foldersFirst: foldersFirst
+                )
+            }
+            let validPaths = Set(items.map(\.relativePath))
+            selectedPaths = selectedPaths.intersection(validPaths)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func toggleSelection(for path: String) {
+        if selectedPaths.contains(path) {
+            selectedPaths.remove(path)
+        } else {
+            selectedPaths.insert(path)
+        }
+    }
+
+    public func toggleSelectAll() {
+        if selectedPaths.count == items.count {
+            selectedPaths.removeAll()
+        } else {
+            selectedPaths = Set(items.map(\.relativePath))
+        }
+    }
+
+    public func exitSelectionMode() {
+        isSelecting = false
+        selectedPaths.removeAll()
+    }
+
+    public func createFolder(named name: String) async -> String? {
+        do {
+            _ = try await service.createDirectory(name: name, inDirectory: directoryRelativePath)
+            statusMessage = nil
+            await reload()
+            await onStorageChanged()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    public func createTextFile(named name: String, content: String) async -> (result: FileSaveResult?, error: String?) {
+        do {
+            let saved = try await service.createTextFile(
+                name: name,
+                content: content,
+                inDirectory: directoryRelativePath
+            )
+            statusMessage = nil
+            await reload()
+            await onStorageChanged()
+            return (saved, nil)
+        } catch {
+            return (nil, error.localizedDescription)
+        }
+    }
+
+    public func renameItem(at relativePath: String, to newName: String) async -> String? {
+        do {
+            _ = try await service.renameItem(at: relativePath, to: newName)
+            await reload()
+            await onStorageChanged()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    public func deletePaths(_ paths: [String]) async {
+        do {
+            try await service.deleteItems(paths)
+            for path in paths {
+                selectedPaths.remove(path)
+            }
+            if selectedPaths.isEmpty {
+                isSelecting = false
+            }
+            errorMessage = nil
+            await reload()
+            await onStorageChanged()
+        } catch {
+            errorMessage = error.localizedDescription
+            await reload()
+        }
+    }
+
+    public func performTransfer(
+        operation: FileTransferOperation,
+        paths: [String],
+        destinationRelativePath: String
+    ) async -> String? {
+        do {
+            switch operation {
+            case .copy:
+                _ = try await service.copyItems(paths, toDirectory: destinationRelativePath)
+            case .move:
+                _ = try await service.moveItems(paths, toDirectory: destinationRelativePath)
+            }
+            exitSelectionMode()
+            errorMessage = nil
+            await reload()
+            await onStorageChanged()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    public func shareURLs(for paths: [String]) -> [URL] {
+        paths.compactMap { try? service.resolveURL(forRelativePath: $0) }
+    }
+
+    public func listAllDirectories() async -> [FileItem] {
+        (try? await service.listAllDirectories()) ?? []
+    }
+}

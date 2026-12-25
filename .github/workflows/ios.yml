@@ -1,0 +1,131 @@
+name: iOS CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ci-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16.4
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run Unit and UI Tests on iPhone Simulator
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      candidates.append((runtime, dev["name"], dev["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone simulator found.")
+          candidates.sort(reverse=True)
+          print(candidates[0][2])
+          PY
+          )
+          echo "Using iPhone Simulator UDID: $SIM_UDID"
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          rm -rf build/OsmiumTests.xcresult build/UITestScreenshots
+          xcodebuild test \
+            -project Osmium.xcodeproj \
+            -scheme Osmium \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath build/DerivedDataSim \
+            -resultBundlePath build/OsmiumTests.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Export UI Test screenshots from xcresult
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -d build/OsmiumTests.xcresult ]; then
+            mkdir -p build/UITestScreenshots
+            xcrun xcresulttool export attachments \
+              --path build/OsmiumTests.xcresult \
+              --output-path build/UITestScreenshots || true
+            ls -la build/UITestScreenshots || true
+          fi
+
+      - name: Build unsigned Release iphoneos app
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project Osmium.xcodeproj \
+            -scheme Osmium \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedDataDevice \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned Osmium.ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedDataDevice/Build/Products/Release-iphoneos/Osmium.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/Info.plist"
+          test -f "$APP_PATH/Osmium"
+          rm -rf build/ipa build/Osmium.ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/Osmium.app
+          (cd build/ipa && zip -qr ../Osmium.ipa Payload)
+          ls -lh build/Osmium.ipa
+
+      - name: Upload Osmium.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Osmium-unsigned-ipa
+          path: build/Osmium.ipa
+          if-no-files-found: error
+
+      - name: Upload UI Test screenshots
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OsmiumUITests-screenshots
+          path: build/UITestScreenshots
+          if-no-files-found: warn
+
+      - name: Upload test results bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OsmiumTests-xcresult
+          path: build/OsmiumTests.xcresult
+          if-no-files-found: ignore
