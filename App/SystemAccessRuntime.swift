@@ -241,7 +241,7 @@ final class SystemAccessRouteStore: @unchecked Sendable {
     init(
         defaults: UserDefaults = .standard,
         key: String = "osmium.systemAccess.route.v1",
-        resetBackend: @escaping @Sendable () -> Void = { OSMSystemAccessReset() }
+        resetBackend: @escaping @Sendable (Date?) -> Void = { OSMSystemAccessResetPreservingBackoff($0) }
     ) {
         self.defaults = defaults
         self.key = key
@@ -253,7 +253,7 @@ final class SystemAccessRouteStore: @unchecked Sendable {
         self.resetBackend = resetBackend
     }
 
-    private let resetBackend: @Sendable () -> Void
+    private let resetBackend: @Sendable (Date?) -> Void
 
     var route: AccessRoute {
         lock.lock()
@@ -278,9 +278,24 @@ final class SystemAccessRouteStore: @unchecked Sendable {
             PrivilegedProbeCache.shared.clear()
             // resetBackend takes the hotd0g lock an in-flight bridge
             // call may hold for minutes; never block the caller
-            // (Settings is MainActor) on it.
+            // (Settings is MainActor) on it. Serialize through the
+            // bridge semaphore so reset cannot mutate hotd0g inode
+            // globals mid-sweep or clear a backoff armed after the
+            // switch; bounded wait, and on timeout skip the reset:
+            // resetting unlocked can clear a backoff the new route
+            // armed meanwhile (daemon re-hammer). A stale backoff
+            // merely delays the new route honestly.
             let reset = resetBackend
-            DispatchQueue.global(qos: .utility).async { reset() }
+            // Snapshot backoff identity NOW: a new-route acquire may
+            // win the semaphore first and arm a fresh backoff; the
+            // reset must not clear that one (daemon re-hammer).
+            let backoffAtSwitch = OSMSystemAccessBackoffSnapshot()
+            DispatchQueue.global(qos: .utility).async {
+                guard AuthorizedSystemAccess.bridgeSemaphore
+                    .wait(timeout: .now() + 20) == .success else { return }
+                reset(backoffAtSwitch)
+                AuthorizedSystemAccess.bridgeSemaphore.signal()
+            }
         }
     }
 }
@@ -410,6 +425,14 @@ final class TweakHandleCache: @unchecked Sendable {
         var toRelease: Int64?
         for key in Array(entries.keys) where entries[key]?.handle == handle {
             guard var entry = entries[key] else { continue }
+            // Negative-cache the refusal (ancestor cache shape):
+            // evict alone re-acquires from the daemon next checkout
+            // and fails the same way, forever.
+            if !key.contains("|stale|") {
+                if failures.count > 32 { failures.removeAll() }
+                failures[key] = (SystemAccessError.permissionDenied,
+                    ContinuousClock.now.advanced(by: .seconds(5)))
+            }
             entry.stale = true
             if entry.refs <= 0 {
                 toRelease = entry.handle
@@ -423,10 +446,42 @@ final class TweakHandleCache: @unchecked Sendable {
         if let toRelease { OSMSystemAccessRelease(toRelease) }
     }
 
+    /// Serializes cache-miss acquisitions: concurrent checkouts of
+    /// the same path otherwise each queue on the bridge semaphore
+    /// and each hit the daemon (failure stampede — the negative
+    /// cache is only written by the first finisher). The bridge
+    /// semaphore already serializes daemon calls globally, so this
+    /// lock adds no new blocking beyond rechecking the cache.
+    private let missLock = NSLock()
+
     func handle(path: String, route: AccessRoute) throws -> Int64 {
         let key = path + "|" + route.rawValue
         lock.lock()
         let gen = generation
+        if var entry = entries[key], !entry.stale,
+           entry.expiresAt > ContinuousClock.now {
+            entry.refs += 1
+            entries[key] = entry
+            lock.unlock()
+            return entry.handle
+        }
+        if let failure = failures[key], failure.expiresAt > ContinuousClock.now {
+            lock.unlock()
+            throw failure.error
+        }
+        lock.unlock()
+        // Bounded: behind a zombie bridge call an unbounded miss
+        // lock piles every tweak actor on the cooperative pool.
+        // One shared 20s budget for miss-lock queue + acquire:
+        // stacking 20s + 12s can pin a thread ~32s (watchdog).
+        let budgetDeadline = ContinuousClock.now.advanced(by: .seconds(20))
+        guard missLock.lock(before: Date().addingTimeInterval(12)) else {
+            throw SystemAccessError.timedOut
+        }
+        defer { missLock.unlock() }
+        // Recheck after the miss lock: a concurrent checkout may
+        // have filled the entry or recorded the failure meanwhile.
+        lock.lock()
         if var entry = entries[key], !entry.stale,
            entry.expiresAt > ContinuousClock.now {
             entry.refs += 1
@@ -445,7 +500,7 @@ final class TweakHandleCache: @unchecked Sendable {
             // sync lease cannot block its thread ~40s.
             acquired = try AuthorizedSystemAccess.acquireExtension(
                 path: path, route: route,
-                deadline: ContinuousClock.now.advanced(by: .seconds(12))).handle
+                deadline: budgetDeadline).handle
         } catch {
             let isTimeout = (error as? SystemAccessError) == .timedOut
             if !isTimeout {

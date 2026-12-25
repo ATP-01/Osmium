@@ -82,6 +82,10 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
             return stale
         }
         for lease in staleLeases { await lease.close() }
+        // Lease lifetime runs from acquisition, not prepare end:
+        // stamp freshness from the start so roots are never handed
+        // out after the earliest lease expires.
+        let prepareStartedAt = Date()
         let route = routes.route
         var failures: [String] = []
 
@@ -121,7 +125,7 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
             let usable = libraryGranted || !appContainers.isEmpty || !groupContainers.isEmpty
             if usable {
                 prepared = true
-                preparedAt = Date()
+                preparedAt = prepareStartedAt
                 partial = !failures.isEmpty
                 lastFailures = failures
             }
@@ -171,6 +175,11 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         try checkFreshLocked()
         guard let url = appContainers[app.id] else {
+            // Surface the recorded refusal instead of a bare
+            // unknown-app when the App Data root was denied.
+            if let failure = lastFailures.first(where: { $0.hasPrefix("App Data:") }) {
+                throw MediaAccessError.providerRejected(failure)
+            }
             throw MediaAccessError.unknownApplication(app.id)
         }
         return MediaAuthorizedRoot(url: url, scopeIdentifier: app.id, label: app.name)
