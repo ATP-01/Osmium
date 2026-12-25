@@ -214,7 +214,7 @@ final class AncestorGrantCache: @unchecked Sendable {
     /// walk descriptor-by-descriptor from that root.
     func retainedGrantCovering(
         path: String, route: AccessRoute
-    ) -> (grant: DirectoryGrant, relative: [String])? {
+    ) -> (grant: DirectoryGrant, relative: [String], key: String)? {
         lock.lock()
         let pruned = pruneExpiredLocked()
         let candidates = entries
@@ -229,7 +229,7 @@ final class AncestorGrantCache: @unchecked Sendable {
             let relative = path == key
                 ? []
                 : path.dropFirst(key.count + 1).split(separator: "/").map(String.init)
-            return (entry.grant, relative)
+            return (entry.grant, relative, key)
         }
         lock.unlock()
         pruned.forEach { $0.release() }
@@ -255,6 +255,14 @@ final class AncestorGrantCache: @unchecked Sendable {
     func storeFailure(_ error: SystemAccessError, for path: String, route: AccessRoute,
                       generation expected: Int? = nil) {
         _ = route
+        // Deadline aborts prove nothing about the daemon; caching
+        // them turns transient load into a fast-fail verdict. The
+        // bridge appends the deadline marker to every route's
+        // failure reason when the caller deadline was exceeded
+        // (auto/worse_query/MG otherwise lose it), so this match is
+        // reliable, not a guess at daemon wording.
+        if case .acquisitionFailed(_, _, let reason) = error,
+           reason.localizedCaseInsensitiveContains("deadline") { return }
         lock.lock()
         if let expected, expected != generation { lock.unlock(); return }
         // MG race: first failure may be retried once immediately;
@@ -300,6 +308,14 @@ final class AncestorGrantCache: @unchecked Sendable {
         pruned.forEach { $0.release() }
         replaced?.release()
         for grant in evicted { grant.release() }
+    }
+
+    /// Drops one entry (dead extension): next acquire re-asks daemon.
+    func evict(path: String) {
+        lock.lock()
+        let grant = entries.removeValue(forKey: path)?.grant
+        lock.unlock()
+        grant?.release()
     }
 
     func removeAll() {
@@ -501,6 +517,22 @@ struct AuthorizedSystemAccess: SystemAccess {
         }
     }
 
+    /// Only a permission failure proves a cached extension is dead.
+    /// ENOENT/ENOTDIR from the descriptor walk are deterministic
+    /// properties of the target path: evicting for them made every
+    /// call re-acquire from the daemon, fail the same walk, and
+    /// evict again — a hammer loop bypassing every cache.
+    private static func isDeadGrantError(_ error: any Error) -> Bool {
+        switch error {
+        case SystemAccessError.permissionDenied:
+            return true
+        case SystemAccessError.posix(let code):
+            return code == EACCES || code == EPERM
+        default:
+            return false
+        }
+    }
+
     /// Acquires a system grant, reusing a cached ancestor extension
     /// when one is live and otherwise consuming a new extension under
     /// the global gate. The timeout covers only the daemon attempt,
@@ -538,7 +570,21 @@ struct AuthorizedSystemAccess: SystemAccess {
                     // cannot fix a deterministic directory walk
                     // failure, and repeating it per call hammers
                     // the daemon bypassing every cache.
-                    if hit.relative.isEmpty { throw error }
+                    if hit.relative.isEmpty {
+                        // Possibly a dead cached extension: evict so
+                        // the next call re-acquires once instead of
+                        // failing until TTL expiry. Permission errors
+                        // only — a deterministic ENOENT/ENOTDIR walk
+                        // failure keeps the grant, so repeat calls
+                        // fail at the walk without touching the daemon.
+                        if isDeadGrantError(error) {
+                            cache.evict(path: url.path)
+                        }
+                        throw error
+                    }
+                    if isDeadGrantError(error) {
+                        cache.evict(path: hit.key)
+                    }
                 }
             }
         }
@@ -567,7 +613,21 @@ struct AuthorizedSystemAccess: SystemAccess {
                         throw CancellationError()
                     } catch {
                         hit.grant.release()
-                        if hit.relative.isEmpty { throw error }
+                        if hit.relative.isEmpty {
+                            if isDeadGrantError(error) {
+                                cache.evict(path: url.path)
+                            }
+                            throw error
+                        }
+                        // Covering ancestor walk failed: cached
+                        // extension may be dead. Evict on permission
+                        // errors so siblings don't repeat hit-fail ->
+                        // daemon forever; keep it on deterministic
+                        // ENOENT/ENOTDIR. Fall through to a fresh
+                        // acquire below either way.
+                        if isDeadGrantError(error) {
+                            cache.evict(path: hit.key)
+                        }
                     }
                 }
             }
@@ -871,7 +931,9 @@ enum SystemAccessDiagnostics {
         defer { AuthorizedSystemAccess.bridgeSemaphore.signal() }
         var actual = route.bridgeIndex
         var failure: NSError?
+        OSMSystemAccessSetDeadline(Date().timeIntervalSince1970 + 12)
         let handle = OSMSystemAccessAcquire(path, route.bridgeIndex, &actual, &failure)
+        OSMSystemAccessSetDeadline(0)
         // Callers only need the code/error; do not leak the extension.
         if handle >= 0 { OSMSystemAccessRelease(handle) }
         return (handle, actual, failure)
