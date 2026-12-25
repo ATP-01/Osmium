@@ -497,7 +497,12 @@ public actor WallpaperPackageEngine: WallpaperPackageEngineProtocol {
                     if remaining.isEmpty {
                         workingPack.installedDevice = nil
                     }
-                    try? CustomizationFiles.saveVerified(workingPack, to: packManifest)
+                    do {
+                        try CustomizationFiles.saveVerified(workingPack, to: packManifest)
+                    } catch {
+                        throw AppearanceError.externalModificationDetected(
+                            "Wallpaper rollback manifest could not be saved (\(error.localizedDescription)); ownership records may be stale. Original error: \(originalError.localizedDescription)")
+                    }
                     if !remaining.isEmpty {
                         throw AppearanceError.externalModificationDetected(
                             "Some wallpaper descriptors could not be rolled back; ownership records have been kept."

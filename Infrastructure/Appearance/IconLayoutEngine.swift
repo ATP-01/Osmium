@@ -86,7 +86,14 @@ public enum IconLayoutEngine {
     private static func addIgnored(_ bundle: String, in layout: inout Layout) {
         // Preserve non-string entries: replacing a mixed array would
         // silently un-hide other apps.
-        var ignored = layout["ignored"] as? [Any] ?? []
+        var ignored: [Any]
+        if let existing = layout["ignored"] {
+            // Non-array existing value: wrap instead of discarding,
+            // so other apps are not silently un-hidden.
+            ignored = (existing as? [Any]) ?? [existing]
+        } else {
+            ignored = []
+        }
         if !ignored.contains(where: { ($0 as? String) == bundle }) {
             ignored.append(bundle)
             layout["ignored"] = ignored
