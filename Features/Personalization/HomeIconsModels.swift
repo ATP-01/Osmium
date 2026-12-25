@@ -348,10 +348,13 @@ final class HomeLayoutModel {
     // MARK: Device Writes
 
     func apply() async {
+        guard !busy, dirty else { return }
         guard let services else {
+        
             failure = appearanceString("appearance.authorization.required")
             return
         }
+
         guard canApply else {
             if let problem = selectionProblem ?? conservationProblem { failure = problem }
             return
