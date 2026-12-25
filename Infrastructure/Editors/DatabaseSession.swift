@@ -425,8 +425,14 @@ public enum SQLiteFamilyManager {
         let count = min(length, limit)
         var hex = ""
         hex.reserveCapacity(count * 3)
+        let digits: [Character] = Array("0123456789abcdef")
         for i in 0..<count {
-            hex += String(format: "%02x%s", bytes[i], (i % 4 == 3) ? " " : "")
+            let byte = bytes[i]
+            hex.append(digits[Int(byte >> 4)])
+            hex.append(digits[Int(byte & 0x0F)])
+            if i % 4 == 3 {
+                hex.append(" ")
+            }
         }
         if length > limit {
             hex += "…"
