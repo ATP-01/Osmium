@@ -16,7 +16,7 @@ public enum DeviceConsoleError: Error, Sendable, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unavailable:
-            return "The native device console backend is not linked in this build."
+            return NSLocalizedString("diagnostics.console.backend_unavailable", comment: "")
         case .busy:
             return "Another pairing or syslog capture session is already active."
         case .invalidGeneration:

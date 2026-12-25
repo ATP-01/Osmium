@@ -709,6 +709,7 @@
 "diagnostics.section.device_pairing" = "Device Pairing & Console";
 "diagnostics.pairing_status" = "Pairing Status";
 "diagnostics.console_status" = "Console Relay";
+"diagnostics.console.backend_unavailable" = "The native device console backend is not linked in this build. Pairing and console capture are unavailable; local diagnostics still work.";
 "diagnostics.status.unpaired" = "Not Paired";
 "diagnostics.status.stopped" = "Stopped";
 "diagnostics.status.advertising" = "Advertising";

@@ -262,7 +262,7 @@ public struct PairingDiagnosticsModuleView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                if let actionError = model.actionError {
+                if let actionError = model.actionError, actionError != model.sessionMessage {
                     Text(actionError)
                         .font(.footnote)
                         .foregroundStyle(.red)
@@ -286,7 +286,7 @@ public struct PairingDiagnosticsModuleView: View {
                     } label: {
                         Label("diagnostics.action.start_pairing", systemImage: "link.badge.plus")
                     }
-                    .disabled(model.isPairingActionRunning)
+                    .disabled(model.isPairingActionRunning || !model.backendAvailable)
                     .accessibilityIdentifier("diagnostics.startPairing")
                 }
 

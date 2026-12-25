@@ -709,6 +709,7 @@
 "diagnostics.section.device_pairing" = "设备配对与控制台";
 "diagnostics.pairing_status" = "配对状态";
 "diagnostics.console_status" = "控制台服务";
+"diagnostics.console.backend_unavailable" = "此构建未链接原生设备控制台后端，配对与控制台捕获不可用；本地诊断仍可使用。";
 "diagnostics.status.unpaired" = "未配对";
 "diagnostics.status.stopped" = "未启动";
 "diagnostics.status.advertising" = "正在广播";

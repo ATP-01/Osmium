@@ -73,10 +73,21 @@ final class PairingDiagnosticsViewModelTests: XCTestCase {
         await model.beginPairing()
 
         XCTAssertEqual(model.state, .failed(DeviceConsoleError.unavailable.localizedDescription))
-        XCTAssertEqual(model.actionError, DeviceConsoleError.unavailable.localizedDescription)
+        XCTAssertNil(model.actionError, "Failure must not be duplicated as actionError")
         XCTAssertEqual(model.sessionMessage, DeviceConsoleError.unavailable.localizedDescription)
         XCTAssertNil(model.actionMessage)
         XCTAssertFalse(model.isPairingActionRunning)
+    }
+
+    func testNativeBackendAvailabilityMatchesBuildLinkage() {
+        // CI builds and links GXDeviceConsole.xcframework and defines
+        // GXDEVICECONSOLE, so the shipped backend must report available.
+        // A build without the native library reports unavailable honestly.
+        #if GXDEVICECONSOLE
+        XCTAssertTrue(NativeDeviceConsoleBackend().isAvailable)
+        #else
+        XCTAssertFalse(NativeDeviceConsoleBackend().isAvailable)
+        #endif
     }
 
     @MainActor

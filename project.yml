@@ -28,6 +28,7 @@ targets:
       - path: App
         excludes:
           - Osmium.entitlements
+          - Info.plist
       - path: DesignSystem
       - path: Domain
       - path: UseCases
@@ -36,6 +37,10 @@ targets:
           - SystemAccess/NOTICE
       - path: Features
       - path: Resources
+    dependencies:
+      - framework: Native/DeviceConsole/build/GXDeviceConsole.xcframework
+        embed: false
+        link: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: atp01.osmium
@@ -43,6 +48,9 @@ targets:
         CODE_SIGN_ENTITLEMENTS: App/Osmium.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: Infrastructure/SystemAccess/Osmium-Bridging-Header.h
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: App/Info.plist
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: GXDEVICECONSOLE
+        OTHER_LDFLAGS: "-lc++"
         INFOPLIST_KEY_CFBundleDisplayName: Osmium
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
@@ -64,10 +72,15 @@ targets:
       - path: Tests
     dependencies:
       - target: Osmium
+      - framework: Native/DeviceConsole/build/GXDeviceConsole.xcframework
+        embed: false
+        link: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: atp01.osmium.tests
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: GXDEVICECONSOLE
+        OTHER_LDFLAGS: "-lc++"
 
   OsmiumUITests:
     type: bundle.ui-testing

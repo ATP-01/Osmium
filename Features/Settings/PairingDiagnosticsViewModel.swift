@@ -155,7 +155,11 @@ public final class PairingDiagnosticsViewModel {
             }
         } catch {
             await refresh()
-            actionError = error.localizedDescription
+            // The session already surfaces this failure via state/sessionMessage;
+            // do not duplicate it as a second identical error line.
+            if error.localizedDescription != sessionMessage {
+                actionError = error.localizedDescription
+            }
         }
     }
 }

@@ -156,3 +156,14 @@ in-place preference writes) follow the approaches used by Facet
 (https://github.com/huami1314/Facet), Samae (https://github.com/Mikasa-san/Samae)
 and WQFiles (https://github.com/kolbicz/WQFiles), all GPL-3.0; reimplemented
 in Osmium's own bridge code.
+
+Native Device Console (Native/DeviceConsole/)
+==============================================
+The Rust crate under Native/DeviceConsole/ (gx_device_console, GPL-3.0-only)
+is vendored verbatim from GestaltX (https://github.com/huami1314/GestaltX,
+commit 8f811f943467579aef7e79800cc0151a1a1c2fcc) and built into
+GXDeviceConsole.xcframework in CI (see Native/DeviceConsole/INTEGRATION.md).
+Its own provenance and third-party notices (AirCard-iOS MIT adaptation,
+vendored jkcoxson/idevice + idevice-ffi MIT copies with the OPACK
+back-reference patch) are recorded in Native/DeviceConsole/NOTICE.md and the
+LICENSE files under Native/DeviceConsole/vendor/.
