@@ -579,6 +579,13 @@ struct AuthorizedSystemAccess: SystemAccess {
                         // fail at the walk without touching the daemon.
                         if isDeadGrantError(error) {
                             cache.evict(path: url.path)
+                            // Negative-cache the refusal too: evict
+                            // alone makes the next call re-acquire
+                            // from the daemon, fail the same walk,
+                            // and evict again — a hammer loop.
+                            if let accessError = error as? SystemAccessError {
+                                cache.storeFailure(accessError, for: url.path, route: route)
+                            }
                         }
                         throw error
                     }
@@ -616,6 +623,9 @@ struct AuthorizedSystemAccess: SystemAccess {
                         if hit.relative.isEmpty {
                             if isDeadGrantError(error) {
                                 cache.evict(path: url.path)
+                                if let accessError = error as? SystemAccessError {
+                                    cache.storeFailure(accessError, for: url.path, route: route)
+                                }
                             }
                             throw error
                         }
@@ -656,10 +666,24 @@ struct AuthorizedSystemAccess: SystemAccess {
                     return child
                 } catch {
                     root.release()
+                    // Fresh grant, permission walk failure: the
+                    // cached root would make the next call repeat
+                    // hit -> evict -> daemon. Negative-cache it.
+                    if isDeadGrantError(error),
+                       let accessError = error as? SystemAccessError {
+                        cache.evict(path: url.path)
+                        cache.storeFailure(accessError, for: url.path, route: route,
+                                           generation: generation)
+                    }
                     throw error
                 }
             } catch let error as SystemAccessError {
+                // permissionDenied from opening the fresh grant is
+                // the same deterministic refusal class; without the
+                // negative entry every call re-asks the daemon.
                 if case .acquisitionFailed = error {
+                    cache.storeFailure(error, for: url.path, route: route, generation: generation)
+                } else if case .permissionDenied = error {
                     cache.storeFailure(error, for: url.path, route: route, generation: generation)
                 }
                 throw error
