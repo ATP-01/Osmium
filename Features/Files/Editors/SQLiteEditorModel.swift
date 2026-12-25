@@ -62,7 +62,7 @@ public final class SQLiteEditorModel {
         isLoading = true
         loadFailure = nil
         defer { isLoading = false }
-        await openFreshSession()
+        _ = try? await openFreshSession()
     }
 
     /// Reopens the database from disk. When `rethrow` is true a failure propagates to the
@@ -72,7 +72,7 @@ public final class SQLiteEditorModel {
         do {
             let created = try DatabaseSession(sourceURL: target.url)
             session = created
-            copiedWAL = await created.copiedWAL
+            copiedWAL = created.copiedWAL
             hasStableSourceState = await created.currentSourceState() != nil
             isEditingEnabled = await created.isEditingEnabled()
             objects = try await created.listObjects()
@@ -268,7 +268,7 @@ public final class SQLiteEditorModel {
             if !enabled {
                 // Leaving edit mode discards the private copy's changes.
                 await session.close()
-                await openFreshSession()
+                _ = try? await openFreshSession()
             }
         } catch {
             loadFailure = editorErrorText(error)
@@ -326,7 +326,7 @@ public final class SQLiteEditorModel {
         session = nil
         controller.failureMessage = nil
         controller.successMessage = nil
-        await openFreshSession()
+        _ = try? await openFreshSession()
     }
 
     public func apply() async {

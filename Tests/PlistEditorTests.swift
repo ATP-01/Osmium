@@ -57,9 +57,10 @@ final class PlistEditorTests: XCTestCase {
 
     @MainActor
     func testTruncatedPlistIsNeverOverwritten() async throws {
+        let original = xmlPlist("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>a</key><string>1</string>")
         let target = try makeTarget(
             fileName: "truncated.plist",
-            data: xmlPlist("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>a</key><string>1</string>")
+            data: original
         )
         let model = PlistEditorModel(target: target, services: services)
         await model.load()
@@ -68,8 +69,9 @@ final class PlistEditorTests: XCTestCase {
         XCTAssertNotNil(model.loadFailure)
 
         let before = try Data(contentsOf: target.url)
+        XCTAssertEqual(before, original, "The truncated source must be left untouched")
         let source = try XCTUnwrap(String(data: before, encoding: .utf8))
-        XCTAssertTrue(source.hasSuffix("<key>a</key>"), "The truncated source must be left untouched")
+        XCTAssertTrue(source.hasSuffix("<string>1</string>"), "The truncated source must be left untouched")
     }
 
     @MainActor

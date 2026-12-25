@@ -567,7 +567,7 @@ public enum JSONParser {
             } else if bytes[index] >= 0x31, bytes[index] <= 0x39 {
                 while index < bytes.count, bytes[index] >= 0x30, bytes[index] <= 0x39 { index += 1 }
             } else {
-                throw JSONParseError.syntax("Expected a JSON value", location(start))
+                throw JSONParseError.syntax("Expected a JSON value", location(at: start))
             }
 
             var isInteger = true
@@ -607,7 +607,7 @@ public enum JSONParser {
                         kind: .unsafeNumber,
                         path: path,
                         detail: literal,
-                        location: location(start)
+                        location: location(at: start)
                     )
                 )
             }

@@ -3,7 +3,7 @@ import SwiftUI
 /// property-list page: typed tree editing, recursive search, and a format-preserving
 /// Apply that goes through `DocumentCodec.savePlist`.
 public struct PlistEditorPage: View {
-    private let model: PlistEditorModel
+    @Bindable private var model: PlistEditorModel
     private let handle: EditorPageHandle
 
     @State private var editingRow: PlistTreeRow?

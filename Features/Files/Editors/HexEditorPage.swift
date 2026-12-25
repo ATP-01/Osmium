@@ -3,7 +3,7 @@ import SwiftUI
 /// hex page: read-only by default, explicit edit, offset jump, byte/text search,
 /// equal-length replacement and a pre-save review of the changed ranges.
 public struct HexEditorPage: View {
-    private let model: HexEditorModel
+    @Bindable private var model: HexEditorModel
     private let handle: EditorPageHandle
 
     @State private var jumpText = ""

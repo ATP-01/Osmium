@@ -3,7 +3,7 @@ import SwiftUI
 /// SQLite page: read-only consistent snapshot with table/schema browsing, paged rows,
 /// one read-only SQL statement and CSV export; editing is explicit and runs on a copy.
 public struct SQLiteEditorPage: View {
-    private let model: SQLiteEditorModel
+    @Bindable private var model: SQLiteEditorModel
     private let handle: EditorPageHandle
 
     @State private var editingCell: SQLiteCellTarget?
