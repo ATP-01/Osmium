@@ -1756,6 +1756,7 @@
 "wallpapers.pack.summary" = "%d descriptor(s), %d installed";
 "wallpapers.pack.imported" = "Imported %d pack(s) into the local library.";
 "wallpapers.pack.applied" = "Applied '%@' with %d installed descriptor(s), verified on device.";
+"wallpapers.pack.provider_hint" = "If it does not appear in the wallpaper picker, the active PosterBoard provider may differ — tell the developer.";
 "wallpapers.pack.deleted_local" = "Deleted the local copy of '%@'. Installed content was kept.";
 "wallpapers.pack.uninstalled" = "Uninstalled '%@' from the device container.";
 "wallpapers.pack.confirm_apply" = "Apply '%@' to the device? Its descriptors are installed into PosterBoard.";
