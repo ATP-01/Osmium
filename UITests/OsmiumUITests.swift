@@ -596,14 +596,36 @@ final class OsmiumUITests: XCTestCase {
             for (identifier, english, chinese) in destinations {
                 let link = app.buttons[identifier].firstMatch
                 XCTAssertTrue(link.waitForExistence(timeout: 5), "Missing \(identifier)")
-                XCTAssertTrue(link.isHittable)
+                let hittable = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "isHittable == true"),
+                    object: link
+                )
+                XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed,
+                               "\(identifier) should become hittable")
                 XCTAssertFalse(app.buttons["tweaks.apply"].exists)
                 link.tap()
                 let title = NSPredicate(format: "identifier IN %@", [english, chinese])
                 XCTAssertTrue(app.navigationBars.matching(title).firstMatch.waitForExistence(timeout: 5),
                               "Wrong destination for \(identifier)")
                 navigateBack(in: app)
-                XCTAssertTrue(detail.waitForExistence(timeout: 5))
+                // Same swallowed-pop hazard as the final pop below:
+                // detail exists in the hierarchy even while covered by
+                // the sub-page, so existence proves nothing. The link
+                // becoming hittable again is the real signal; retry
+                // the pop once if it never does.
+                let linkHittable = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "isHittable == true"),
+                    object: link
+                )
+                if XCTWaiter.wait(for: [linkHittable], timeout: 5) != .completed {
+                    navigateBack(in: app)
+                    let retryHittable = XCTNSPredicateExpectation(
+                        predicate: NSPredicate(format: "isHittable == true"),
+                        object: link
+                    )
+                    XCTAssertEqual(XCTWaiter.wait(for: [retryHittable], timeout: 5), .completed,
+                                   "\(identifier) should be hittable again after back")
+                }
             }
         } else if ["mobileGestalt", "systemTweaks", "camera"].contains(detailKey) {
             #if targetEnvironment(simulator)
@@ -663,8 +685,24 @@ final class OsmiumUITests: XCTestCase {
             attachScreenshot(named: screenshotName)
         }
 
+        // A back tap issued while the previous pop transition is still
+        // running can be swallowed (detail already exists in the hierarchy
+        // mid-transition), most visibly after statusAppearance's three
+        // sub-page round trips. Retry the tap once if we are still on the
+        // detail page; the final assertion is unchanged.
         navigateBack(in: app)
-        XCTAssertTrue(list.waitForExistence(timeout: 5), "Should return to parent list after \(detailID)")
+        // The parent list exists in the hierarchy while covered, so
+        // existence proves nothing; hittability is the real signal
+        // that the pop landed. Retry once if it never becomes hittable.
+        let listHittable = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isHittable == true"), object: list)
+        if XCTWaiter.wait(for: [listHittable], timeout: 5) != .completed {
+            navigateBack(in: app)
+            let retryHittable = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "isHittable == true"), object: list)
+            XCTAssertEqual(XCTWaiter.wait(for: [retryHittable], timeout: 5), .completed,
+                           "Should return to parent list after \(detailID)")
+        }
     }
 
     @MainActor
@@ -695,9 +733,20 @@ final class OsmiumUITests: XCTestCase {
     @MainActor
     private func navigateBack(in app: XCUIApplication) {
         let backButton = app.navigationBars.buttons.element(boundBy: 0)
-        if backButton.waitForExistence(timeout: 3) {
-            backButton.tap()
+        guard backButton.waitForExistence(timeout: 3) else {
+            XCTFail("navigateBack: no navigation bar button to tap")
+            return
         }
+        // Existence alone is not enough: during a push/pop transition the
+        // outgoing page's back button still exists but swallows taps.
+        // Wait until it is actually hittable before tapping.
+        let hittable = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isHittable == true"),
+            object: backButton
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed,
+                       "Back button should become hittable")
+        backButton.tap()
     }
 
     @MainActor
