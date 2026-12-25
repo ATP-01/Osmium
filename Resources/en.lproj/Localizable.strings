@@ -1997,5 +1997,8 @@
 "home.access.partial.message" = "Some system areas are reachable and some are not, so the signing certificate does grant access. Reinstalling with a different bundle ID is not the fix; the denied areas below are what is missing.";
 "home.access.partial.granted_format" = "Reachable: %@";
 "home.access.partial.denied_format" = "Denied: %@";
+"home.access.partial.unverified_format" = "Not verified yet: %@";
+"home.access.unverified.title" = "Privileged access not verified yet";
+"home.access.unverified.message" = "The check was interrupted before every area answered, so this is not a verdict on your signing certificate. Run the check again.";
 
 "settings.recovery.blocked_format" = "%lld interrupted transaction(s) need manual resolution.";

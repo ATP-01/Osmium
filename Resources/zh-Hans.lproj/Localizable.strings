@@ -1997,5 +1997,8 @@
 "home.access.partial.message" = "部分系统区域可达、部分不可达，说明签名证书确实授予了访问权限。换 bundle ID 重装解决不了问题；缺失的是下面列出的被拒区域。";
 "home.access.partial.granted_format" = "可达：%@";
 "home.access.partial.denied_format" = "被拒：%@";
+"home.access.partial.unverified_format" = "尚未验证：%@";
+"home.access.unverified.title" = "特权访问尚未验证完成";
+"home.access.unverified.message" = "检测在所有区域给出结果前被中断，这不是对签名证书的判定。请重新检测。";
 
 "settings.recovery.blocked_format" = "%lld 个中断事务需要手动处理。";
