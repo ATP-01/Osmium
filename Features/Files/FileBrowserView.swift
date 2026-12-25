@@ -377,6 +377,32 @@ public struct FileBrowserView: View {
         .accessibilityIdentifier("files.row.\(item.name)")
         .contextMenu {
             if !item.isDirectory {
+                Menu {
+                    Button {
+                        router.push(
+                            .fileViewer(location: .documents(relativePath: item.relativePath), mode: .auto),
+                            in: .files
+                        )
+                    } label: {
+                        Label("editor.mode.auto", systemImage: EditorOpenMode.auto.systemImage)
+                    }
+                    ForEach(EditorOpenMode.manualChoices) { mode in
+                        Button {
+                            router.push(
+                                .fileViewer(
+                                    location: .documents(relativePath: item.relativePath),
+                                    mode: mode
+                                ),
+                                in: .files
+                            )
+                        } label: {
+                            Label(LocalizedStringKey(mode.titleKey), systemImage: mode.systemImage)
+                        }
+                    }
+                } label: {
+                    Label("editor.action.open_as", systemImage: "ellipsis.circle")
+                }
+
                 Button {
                     router.push(.fileEditor(relativePath: item.relativePath), in: .files)
                 } label: {
@@ -564,10 +590,11 @@ public struct FileBrowserView: View {
     private func openItem(_ item: FileItem) {
         if item.isDirectory {
             router.push(.fileDirectory(relativePath: item.relativePath), in: .files)
-        } else if item.isLikelyTextFile {
-            router.push(.fileEditor(relativePath: item.relativePath), in: .files)
         } else {
-            router.push(.fileInspector(relativePath: item.relativePath), in: .files)
+            router.push(
+                .fileViewer(location: .documents(relativePath: item.relativePath), mode: .auto),
+                in: .files
+            )
         }
     }
 

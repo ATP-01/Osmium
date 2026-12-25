@@ -22,6 +22,10 @@ public final class AppContainer {
     public let appToolboxService: AppToolboxService
     public let mediaServices: MediaEngineServices
 
+    /// viewer/editor engines. Built once so every page shares the same codec,
+    /// patcher and journal bridge.
+    public let editorServices: EditorEngineServices
+
     public private(set) var tasks: [TaskRecord] = []
     public private(set) var versions: [VersionRecord] = []
     public private(set) var validationFiles: [WriteValidationFile] = []
@@ -109,6 +113,14 @@ public final class AppContainer {
             storagePaths: paths
         )
         self.moduleDraftStore = ModuleDraftStore(paths: paths)
+        self.editorServices = EditorEngineServices(
+            journalBridge: OsmiumEditorJournalBridge(
+                blobStore: blobStore,
+                versionStore: versionStore,
+                journalStore: journalStore
+            ),
+            inspectorRootURL: resolvedDocs.appendingPathComponent("Inspectors", isDirectory: true)
+        )
         self.appToolboxService = AppToolboxService(
             paths: paths,
             blobStore: blobStore,

@@ -59,6 +59,7 @@ public enum ModuleDestination: String, CaseIterable, Hashable, Sendable {
 public enum AppRoute: Hashable, Sendable {
     case fileDirectory(relativePath: String)
     case fileEditor(relativePath: String)
+    case fileViewer(location: EditorFileLocation, mode: EditorOpenMode)
     case fileInspector(relativePath: String)
     case writeValidationWorkspace
     case writeValidationFile(relativePath: String)
@@ -113,6 +114,25 @@ public final class AppRouter {
         }
     }
 
+    public func popCurrent() {
+        popToRootIfLast(tab: selectedTab)
+    }
+
+    private func popToRootIfLast(tab: AppTab) {
+        switch tab {
+        case .home:
+            if !homePath.isEmpty { homePath.removeLast() }
+        case .files:
+            if !filesPath.isEmpty { filesPath.removeLast() }
+        case .personalization:
+            if !personalizationPath.isEmpty { personalizationPath.removeLast() }
+        case .toolbox:
+            if !toolboxPath.isEmpty { toolboxPath.removeLast() }
+        case .settings:
+            if !settingsPath.isEmpty { settingsPath.removeLast() }
+        }
+    }
+
     public func navigateToDirectory(_ relativePath: String) {
         selectedTab = .files
         let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -138,11 +158,18 @@ public final class AppRouter {
     public func openDocumentFile(_ item: FileItem, in tab: AppTab? = nil) {
         if item.isDirectory {
             navigateToDirectory(item.relativePath)
-        } else if item.isLikelyTextFile {
-            push(.fileEditor(relativePath: item.relativePath), in: tab)
         } else {
-            push(.fileInspector(relativePath: item.relativePath), in: tab)
+            push(
+                .fileViewer(location: .documents(relativePath: item.relativePath), mode: .auto),
+                in: tab
+            )
         }
+    }
+
+    /// Opens a real path in the viewer. An absolute path that is not inside Documents
+    /// keeps its own root so an access failure is reported as-is.
+    public func openFile(atPath path: String, mode: EditorOpenMode = .auto, in tab: AppTab? = nil) {
+        push(.fileViewer(location: .absolutePath(path), mode: mode), in: tab)
     }
 
     public func openWriteValidation(from tab: AppTab? = nil) {

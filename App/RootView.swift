@@ -196,6 +196,13 @@ private struct TabNavigationHost: View {
             FileBrowserView(directoryRelativePath: relativePath, container: container, router: router)
         case .fileEditor(let relativePath):
             FileTextEditorView(relativePath: relativePath, container: container, router: router)
+        case .fileViewer(let location, let mode):
+            FileViewerView(
+                location: location,
+                requestedMode: mode,
+                container: container,
+                router: router
+            )
         case .fileInspector(let relativePath):
             FileInspectorView(relativePath: relativePath, container: container, router: router)
         case .writeValidationWorkspace:

@@ -76,11 +76,46 @@ public struct FileInspectorView: View {
 
                 Section("files.inspector.actions") {
                     if !item.isDirectory {
+                        NavigationLink(
+                            value: AppRoute.fileViewer(
+                                location: .documents(relativePath: item.relativePath),
+                                mode: .auto
+                            )
+                        ) {
+                            ModuleRow(
+                                "editor.action.open_viewer",
+                                systemImage: "doc.text.magnifyingglass",
+                                tint: .accentColor
+                            )
+                        }
+
+                        Menu {
+                            ForEach(EditorOpenMode.manualChoices) { mode in
+                                Button {
+                                    router.push(
+                                        .fileViewer(
+                                            location: .documents(relativePath: item.relativePath),
+                                            mode: mode
+                                        ),
+                                        in: .files
+                                    )
+                                } label: {
+                                    Label(LocalizedStringKey(mode.titleKey), systemImage: mode.systemImage)
+                                }
+                            }
+                        } label: {
+                            ModuleRow(
+                                "editor.action.open_as",
+                                systemImage: "ellipsis.circle",
+                                tint: .secondary
+                            )
+                        }
+
                         NavigationLink(value: AppRoute.fileEditor(relativePath: item.relativePath)) {
                             ModuleRow(
                                 "files.action.open_as_text",
                                 systemImage: "doc.text",
-                                tint: .accentColor
+                                tint: .secondary
                             )
                         }
                     }
