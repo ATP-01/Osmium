@@ -254,7 +254,7 @@ public struct PlistEditorPage: View {
 
     private enum ContainerKind { case array, dictionary }
 
-    static func containerKind(of path: [PlistPathSegment], in root: PlistValue) -> ContainerKind? {
+    private static func containerKind(of path: [PlistPathSegment], in root: PlistValue) -> ContainerKind? {
         var node = root
         for segment in path {
             switch (node, segment) {
