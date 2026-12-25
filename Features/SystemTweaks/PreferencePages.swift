@@ -4,9 +4,8 @@ struct CameraModuleView: View {
     let services: SystemTweakServices?
 
     var body: some View {
-        PreferencePage(services: services, camera: true)
+        PreferencePage(services: services, camera: true, formIdentifier: "module.detail.camera")
             .navigationTitle(tweakString("tweaks.camera"))
-            .accessibilityIdentifier("module.detail.camera")
     }
 }
 
@@ -14,9 +13,8 @@ struct SystemTweaksModuleView: View {
     let services: SystemTweakServices?
 
     var body: some View {
-        PreferencePage(services: services, camera: false)
+        PreferencePage(services: services, camera: false, formIdentifier: "module.detail.systemTweaks")
             .navigationTitle(tweakString("tweaks.system_tweaks"))
-            .accessibilityIdentifier("module.detail.systemTweaks")
     }
 }
 
@@ -32,12 +30,14 @@ struct PreferenceDraft: Equatable {
 
 private struct PreferencePage: View {
     let model: PreferencePageModel
+    let formIdentifier: String
     private var items: [PreferenceTweakDescriptor] { model.items }
     @State private var editor: TweakEditor<PreferenceDraft>
     @State private var search = ""
 
-    init(services: SystemTweakServices?, camera: Bool) {
+    init(services: SystemTweakServices?, camera: Bool, formIdentifier: String) {
         model = PreferencePageModel(services: services, camera: camera)
+        self.formIdentifier = formIdentifier
         _editor = State(initialValue: TweakEditor(PreferenceDraft(), authorized: services != nil))
     }
 
@@ -58,7 +58,7 @@ private struct PreferencePage: View {
 
     var body: some View {
         @Bindable var editor = editor
-        TweakForm(editor: editor, read: model.load, commit: model.commit) {
+        TweakForm(editor: editor, formIdentifier: formIdentifier, read: model.load, commit: model.commit) {
             if editor.draft.hasBackup {
                 Section(tweakString("tweaks.restore")) {
                     Toggle(tweakString("tweaks.restore_original_camera_settings"), isOn: $editor.draft.restore)

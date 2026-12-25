@@ -10,6 +10,7 @@ final class TweakEditor<Value: Equatable> {
     }
     private(set) var busy = false
     private(set) var loaded = false
+    private(set) var hasAttemptedLoad = false
     var message: String?
     var failure: String?
     let authorized: Bool
@@ -32,7 +33,10 @@ final class TweakEditor<Value: Equatable> {
     func load(_ read: @MainActor () async throws -> Value) async {
         guard authorized, !busy, !dirty else { return }
         busy = true
-        defer { busy = false }
+        defer {
+            busy = false
+            hasAttemptedLoad = true
+        }
         loaded = false
         failure = nil
         message = nil
@@ -104,8 +108,21 @@ struct AuthorizationRow: View {
     }
 }
 
+private struct OptionalAccessibilityIdentifier: ViewModifier {
+    let identifier: String?
+
+    func body(content: Content) -> some View {
+        if let identifier {
+            content.accessibilityIdentifier(identifier)
+        } else {
+            content
+        }
+    }
+}
+
 struct TweakForm<Value: Equatable, Content: View>: View {
     let editor: TweakEditor<Value>
+    var formIdentifier: String? = nil
     let read: @MainActor () async throws -> Value
     let commit: @MainActor (Value, Value) async throws -> (Value, String)
     @ViewBuilder let content: () -> Content
@@ -116,10 +133,14 @@ struct TweakForm<Value: Equatable, Content: View>: View {
                 AuthorizationRow()
             } else if editor.loaded {
                 content()
-            } else if !editor.busy {
+            } else if editor.hasAttemptedLoad && !editor.busy {
                 Button(tweakString("tweaks.reload")) { Task { await editor.load(read) } }
+                    .accessibilityIdentifier("tweaks.retry")
+            } else {
+                ProgressView()
             }
         }
+        .modifier(OptionalAccessibilityIdentifier(identifier: formIdentifier))
         .disabled(editor.busy)
         .safeAreaInset(edge: .bottom) {
             if let text = editor.failure ?? editor.message {
@@ -148,6 +169,7 @@ struct TweakForm<Value: Equatable, Content: View>: View {
                     Button(tweakString("tweaks.reload"), systemImage: "arrow.clockwise") {
                         Task { await editor.load(read) }
                     }
+                    .accessibilityIdentifier("tweaks.reload")
                 }
             }
         }

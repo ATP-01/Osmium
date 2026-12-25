@@ -429,7 +429,16 @@ final class OsmiumUITests: XCTestCase {
             XCTAssertTrue(feedback.waitForExistence(timeout: 10),
                           "Missing access failure on \(detailKey): \(app.staticTexts.debugDescription)")
             #endif
-            XCTAssertFalse(app.buttons["tweaks.apply"].exists)
+            let retry = app.buttons["tweaks.retry"].firstMatch
+          let reload = app.buttons["tweaks.reload"].firstMatch
+          XCTAssertTrue(retry.waitForExistence(timeout: 15) || reload.waitForExistence(timeout: 15))
+          if retry.exists {
+            let tweaksFeedback = app.staticTexts["tweaks.feedback"].firstMatch
+            XCTAssertTrue(tweaksFeedback.exists)
+            XCTAssertFalse(tweaksFeedback.label.isEmpty)
+          }
+          
+          XCTAssertFalse(app.buttons["tweaks.apply"].exists)
         } else {
             XCTAssertTrue(detail.cells.count >= 2 || app.cells.count >= 2 || app.switches.count > 0)
         }
