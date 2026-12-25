@@ -350,13 +350,13 @@ public actor WallpaperPackageEngine: WallpaperPackageEngineProtocol {
             // and PosterBoard is really refreshed again. Any drift throws
             // instead of reporting the pack as applied.
             let packFolder = folder(for: id)
-            var descriptorTrees: [[String: String]] = []
-            for descriptor in initialPack.descriptors {
+            // Immutable: captured by the @Sendable authorized-root closure below.
+            let descriptorTrees: [[String: String]] = try initialPack.descriptors.map { descriptor in
                 guard UUID(uuidString: descriptor.folder) != nil else {
                     throw AppearanceError.unsafePath(descriptor.folder)
                 }
                 let source = try CustomizationFiles.checked(descriptor.folder, in: packFolder)
-                descriptorTrees.append(try CustomizationFiles.tree(source))
+                return try CustomizationFiles.tree(source)
             }
             let installations = initialPack.installations
             let defaultsStorage = posterBoardDefaultsStorage
