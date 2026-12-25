@@ -748,8 +748,27 @@ public actor SoundRepository: SoundRepositoryProtocol {
         saveCallToneSilencedHashes(hashes)
 
         if lockAfterSilence {
-            for item in currentFiles {
-                try? Self.setImmutableLock(true, on: item.url)
+            // Silence is already applied+verified; a lock failure
+            // must disclose that and roll back partial locks, or
+            // the user is stuck locked behind a bare failure.
+            var locked: [(name: String, url: URL)] = []
+            do {
+                for item in currentFiles {
+                    try Self.setImmutableLock(true, on: item.url)
+                    locked.append((item.spec.name, item.url))
+                }
+            } catch {
+                var stuck: [String] = []
+                for entry in locked {
+                    do { try Self.setImmutableLock(false, on: entry.url) }
+                    catch { stuck.append(entry.name) }
+                }
+                throw MediaCustomizationError.rollbackFailed(
+                    path: stuck.isEmpty ? locked.map(\.name).joined(separator: ", ") : stuck.joined(separator: ", "),
+                    cause: "Silence was applied, but locking failed: \(error.localizedDescription)",
+                    rollbackError: stuck.isEmpty
+                        ? "Partial locks were rolled back."
+                        : "These tones remain locked; unlock before restore.")
             }
         }
 
@@ -868,6 +887,13 @@ public actor SoundRepository: SoundRepositoryProtocol {
                 errorMessage: "Rollback failed after: \(error.localizedDescription)",
                 needsManualResolution: true
             )
+            if !failedRollbackIndices.isEmpty {
+                throw MediaCustomizationError.rollbackFailed(
+                    path: failedRollbackIndices.map { planned[$0].spec.name }.joined(separator: ", "),
+                    cause: error.localizedDescription,
+                    rollbackError: "Could not verify original bytes after rollback."
+                )
+            }
             throw error
         }
 
@@ -881,10 +907,26 @@ public actor SoundRepository: SoundRepositoryProtocol {
     }
 
     public func setCallTonesLocked(_ locked: Bool, in authorizedRoot: MediaAuthorizedRoot) async throws {
-        for spec in callToneSpecs {
-            let url = try validatedToneURL(spec: spec, in: authorizedRoot)
-            guard (try readOptionalToneFile(url)) != nil else { continue }
-            try Self.setImmutableLock(locked, on: url)
+        var done: [(name: String, url: URL)] = []
+        do {
+            for spec in callToneSpecs {
+                let url = try validatedToneURL(spec: spec, in: authorizedRoot)
+                guard (try readOptionalToneFile(url)) != nil else { continue }
+                try Self.setImmutableLock(locked, on: url)
+                done.append((spec.name, url))
+            }
+        } catch {
+            var stuck: [String] = []
+            for entry in done {
+                do { try Self.setImmutableLock(!locked, on: entry.url) }
+                catch { stuck.append(entry.name) }
+            }
+            throw MediaCustomizationError.rollbackFailed(
+                path: stuck.isEmpty ? done.map(\.name).joined(separator: ", ") : stuck.joined(separator: ", "),
+                cause: error.localizedDescription,
+                rollbackError: stuck.isEmpty
+                    ? "Partial lock change was rolled back."
+                    : "These tones kept the new lock state.")
         }
     }
 
