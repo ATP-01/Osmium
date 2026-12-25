@@ -19,6 +19,7 @@ public final class AppContainer {
     public let documentFileService: DocumentFileService
     public let walletStore: any WalletStoreProtocol
     public let moduleDraftStore: ModuleDraftStore
+    public let appearanceServices: AppearanceServices?
     public let appToolboxService: AppToolboxService
     public let mediaServices: MediaEngineServices
     public let themeRepository: any ThemeRepositoryProtocol
@@ -70,6 +71,8 @@ public final class AppContainer {
         documentsRootURL: URL? = nil,
         walletRootAccess: (any WalletPassesRootAccess)? = nil,
         systemAccess: (any SystemTweakAccessProvider)? = nil,
+        appearanceAuthorization: (any AppearanceAuthorizationProvider)? = nil,
+        appearanceHooks: AppearanceServiceHooks = AppearanceServiceHooks(),
         appRootAccessProvider: (any AppRootAccessProvider)? = nil,
         mediaRootProvider: (any MediaRootProviding)? = nil,
         mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
@@ -95,6 +98,20 @@ public final class AppContainer {
             taskStore: taskStore, journalStore: journalStore, coordinator: taskCoordinator
         )
         self.systemTweaks = systemAccess.map { SystemTweakServices(access: $0, context: context) }
+        if let authorizer = appearanceAuthorization?.appearanceAuthorizer() {
+            self.appearanceServices = AppearanceServices(
+                authorizer: authorizer,
+                paths: paths,
+                blobStore: blobStore,
+                versionStore: versionStore,
+                journalStore: journalStore,
+                coordinator: taskCoordinator,
+                deviceID: systemAccess?.deviceID ?? "local-device",
+                hooks: appearanceHooks
+            )
+        } else {
+            self.appearanceServices = nil
+        }
         self.walletStore = WalletStore(
             paths: paths,
             rootAccess: DeviceWalletRootAccess(provider: walletRootAccess),
@@ -194,6 +211,7 @@ public final class AppContainer {
     public static func makeDefault(
         walletRootAccess: (any WalletPassesRootAccess)? = nil,
         systemAccess: (any SystemTweakAccessProvider)? = nil,
+        appearanceAuthorization: (any AppearanceAuthorizationProvider)? = nil,
         appRootAccessProvider: (any AppRootAccessProvider)? = nil,
         mediaRootProvider: (any MediaRootProviding)? = nil,
         mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
@@ -205,6 +223,7 @@ public final class AppContainer {
         makeDefault(
             walletRootAccess: walletRootAccess,
             systemAccess: systemAccess,
+            appearanceAuthorization: appearanceAuthorization,
             appRootAccessProvider: appRootAccessProvider,
             mediaRootProvider: mediaRootProvider,
             mediaCaptureProvider: mediaCaptureProvider,
@@ -219,6 +238,7 @@ public final class AppContainer {
     static func makeDefault(
         walletRootAccess: (any WalletPassesRootAccess)? = nil,
         systemAccess: (any SystemTweakAccessProvider)?,
+        appearanceAuthorization: (any AppearanceAuthorizationProvider)? = nil,
         appRootAccessProvider: (any AppRootAccessProvider)? = nil,
         mediaRootProvider: (any MediaRootProviding)? = nil,
         mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
@@ -235,6 +255,7 @@ public final class AppContainer {
                 paths: paths,
                 walletRootAccess: walletRootAccess,
                 systemAccess: systemAccess,
+                appearanceAuthorization: appearanceAuthorization,
                 appRootAccessProvider: appRootAccessProvider,
                 mediaRootProvider: mediaRootProvider,
                 mediaCaptureProvider: mediaCaptureProvider,
@@ -252,6 +273,7 @@ public final class AppContainer {
                 paths: fallback,
                 walletRootAccess: walletRootAccess,
                 systemAccess: systemAccess,
+                appearanceAuthorization: appearanceAuthorization,
                 appRootAccessProvider: appRootAccessProvider,
                 mediaRootProvider: mediaRootProvider,
                 mediaCaptureProvider: mediaCaptureProvider,

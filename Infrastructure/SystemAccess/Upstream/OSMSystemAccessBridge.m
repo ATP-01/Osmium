@@ -179,6 +179,10 @@ void OSMSystemAccessRelease(int64_t handle) {
     worse_query_release(handle);
 }
 
+void OSMSystemAccessReset(void) {
+    [GXHotd0gAccess reset];
+}
+
 NSDictionary<NSString *, id> *OSMSystemAccessDiagnostics(void) {
     return @{
         @"hotd0g": [GXHotd0gAccess diagnostics],

@@ -52,7 +52,7 @@ extension AccessTarget {
     /// System targets are only reachable through a consumed sandbox extension.
     var requiresSandboxExtension: Bool {
         switch self {
-        case .systemGroup, .passes: true
+        case .systemGroup, .privateDirectory, .passes: true
         case .appGroup, .selectedDirectory: false
         }
     }
@@ -101,6 +101,9 @@ struct AuthorizedSystemAccess: SystemAccess {
             guard route.isSystemRoute else { throw SystemAccessError.backendUnavailable(route) }
             try validateSystemGroupIdentifier(id)
             return (route, try containedURL(systemGroupRoot + "/" + id))
+        case .privateDirectory(let path):
+            guard route.isSystemRoute else { throw SystemAccessError.backendUnavailable(route) }
+            return (route, try containedURL(path))
         case .passes:
             guard route.isSystemRoute else { throw SystemAccessError.backendUnavailable(route) }
             return (route, try containedURL(passesCardsPath))
