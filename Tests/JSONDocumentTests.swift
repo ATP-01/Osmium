@@ -87,10 +87,13 @@ final class JSONDocumentTests: XCTestCase {
     }
 
     func testPrettyFormatterKeepsSemantics() throws {
-        let document = try JSONParser.parse(text: "{\"a\":[1,{\"b\":\"x\"}]}")
+        let source = "{\"a\":[1,{\"b\":\"x\"}]}"
+        let document = try JSONParser.parse(text: source)
         let pretty = JSONSerializer.serialize(document.root, pretty: true)
+        XCTAssertTrue(pretty.contains("\n"))
         let reparsed = try JSONParser.parse(text: pretty)
-        XCTAssertEqual(reparsed.root, document.root)
+        // Pretty printing moves member locations, which participate in JSONNode equality.
+        XCTAssertEqual(JSONSerializer.serialize(reparsed.root, pretty: false), source)
     }
 
     func testStringEscapesRoundTrip() throws {
