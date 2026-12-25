@@ -60,6 +60,7 @@ public enum ModuleDestination: String, CaseIterable, Hashable, Sendable {
 
 public enum AppRoute: Hashable, Sendable {
     case fileDirectory(relativePath: String)
+    case privilegedDirectory(access: FileLocationAccess, path: String)
     case fileEditor(relativePath: String)
     case fileViewer(location: EditorFileLocation, mode: EditorOpenMode)
     case fileInspector(relativePath: String)
@@ -139,11 +140,13 @@ public final class AppRouter {
         selectedTab = .files
         let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else {
-            filesPath.removeAll()
+            // The Files root is now the locations list; the Documents
+            // browser root is a destination above it.
+            filesPath = [.fileDirectory(relativePath: "")]
             return
         }
         let segments = trimmed.split(separator: "/").map(String.init)
-        var builtPath: [AppRoute] = []
+        var builtPath: [AppRoute] = [.fileDirectory(relativePath: "")]
         var running = ""
         for segment in segments {
             running = running.isEmpty ? segment : "\(running)/\(segment)"

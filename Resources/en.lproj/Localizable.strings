@@ -103,6 +103,40 @@
 "files.inspector.actions" = "Actions";
 "files.kind.folder" = "Folder";
 "files.kind.file" = "File";
+"files.locations.title" = "Locations";
+"files.locations.subtitle" = "Every directory Osmium can open, including privileged system directories. Access is probed for real; a location is only called readable after a listing succeeds.";
+"files.locations.section.sandbox" = "App Sandbox";
+"files.locations.section.privileged" = "Privileged Directories";
+"files.locations.footer" = "Privileged access depends on the signing certificate. If every privileged location is unavailable, reinstall Osmium with a bundle ID that matches the certificate's application-identifier.";
+"files.locations.documents" = "Osmium Documents";
+"files.locations.mobile_library" = "Mobile Library";
+"files.locations.springboard" = "SpringBoard";
+"files.locations.preferences" = "Preferences";
+"files.locations.app_data_containers" = "App Data Containers";
+"files.locations.app_group_containers" = "App Group Containers";
+"files.locations.system_group_containers" = "System Group Containers";
+"files.locations.bundle_containers" = "App Bundle Containers";
+"files.locations.passes_cards" = "Wallet Passes";
+"files.locations.own_app_group" = "Osmium App Group";
+"files.locations.reprobe" = "Re-probe";
+"files.locations.probe.not_probed" = "Not probed";
+"files.locations.probe.probing" = "Probing…";
+"files.locations.probe.readable" = "Readable";
+"files.locations.probe.readable_writable" = "Readable · Writable";
+"files.locations.probe.unavailable" = "Unavailable";
+"files.locations.unavailable.title" = "Privileged access not granted";
+"files.locations.unavailable.message" = "Every privileged directory probe failed, so Osmium currently has no system access. On a certificate install this usually means the bundle ID does not match the certificate's application-identifier. Reinstall with the certificate's bundle ID, then re-probe.";
+"files.privileged.header" = "Privileged Directory";
+"files.privileged.unavailable" = "This directory could not be opened";
+"files.privileged.read_only_note" = "Access check reports this directory is not writable; creation will fail with the system's real error.";
+"files.privileged.create_in" = "Create in";
+
+"home.access.checking" = "Checking privileged access…";
+"home.access.granted" = "Privileged access granted (%@)";
+"home.access.not_granted.title" = "Privileged access not granted";
+"home.access.not_granted.message" = "Osmium could not acquire system access. Reinstall/sign the app using the certificate's bundle ID as the app bundle ID, then check again.";
+"home.access.current_bundle_id" = "Current bundle ID";
+
 
 /* Draft Mode & Backend Notices */
 "draft.notice.local_only" = "Saved as local draft only; not written to device.";
@@ -1368,6 +1402,11 @@
 "editor.action.apply" = "Apply";
 "editor.action.open_as" = "Open As";
 "editor.action.open_viewer" = "Open in Viewer";
+
+"editor.action.copy_content" = "Copy Content";
+"editor.action.copy_path" = "Copy Path";
+"editor.action.copied" = "Copied";
+"editor.action.copy_content_failed" = "This file is not copyable text (binary or too large). Copy the path instead.";
 "editor.close.title" = "Unsaved Edits";
 "editor.close.message" = "This page has edits that have not been applied to the file.";
 "editor.close.discard" = "Discard & Close";

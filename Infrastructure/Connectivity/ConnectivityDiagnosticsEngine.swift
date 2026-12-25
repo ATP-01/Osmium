@@ -381,6 +381,7 @@ actor ConnectivityDiagnosticsEngine {
         case .closed: return "closed"
         case .timedOut: return "timed_out"
         case .missing: return "missing"
+        case .alreadyExists: return "already_exists"
         case .noSpace: return "no_space"
         case .posix(let code): return "posix:\(code)"
         }

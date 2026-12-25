@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// viewer shell: header (size, source, lock, truncation), explicit Open As, the active
 /// mode page, and the Apply/Discard chrome with a dirty-close guard.
@@ -9,6 +10,9 @@ public struct FileViewerView: View {
     @State private var model: FileViewerModel
     @State private var showClosePrompt = false
     @State private var pendingMode: EditorOpenMode?
+    @State private var showShareSheet = false
+    @State private var didCopy = false
+    @State private var copyError: String?
 
     public init(
         location: EditorFileLocation,
@@ -60,6 +64,22 @@ public struct FileViewerView: View {
             } message: {
                 Text("editor.close.message")
             }
+            .sheet(isPresented: $showShareSheet) {
+                if let target = model.target {
+                    ActivityShareSheet(items: [target.url])
+                }
+            }
+            .alert(
+                "common.error",
+                isPresented: Binding(
+                    get: { copyError != nil },
+                    set: { if !$0 { copyError = nil } }
+                )
+            ) {
+                Button("common.done", role: .cancel) { copyError = nil }
+            } message: {
+                Text(copyError ?? "")
+            }
     }
 
     @ViewBuilder
@@ -106,9 +126,7 @@ public struct FileViewerView: View {
                     StatusBadge("editor.header.truncated", systemImage: "scissors", tone: .warning)
                 }
                 Spacer()
-                Text(NSLocalizedString(model.activeMode.titleKey, comment: ""))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                modeMenu
             }
 
             Text(model.displayPath)
@@ -199,28 +217,103 @@ public struct FileViewerView: View {
 
             Menu {
                 Button {
-                    requestMode(.auto)
+                    copyContent()
                 } label: {
-                    Label("editor.mode.auto", systemImage: EditorOpenMode.auto.systemImage)
+                    Label("editor.action.copy_content", systemImage: "doc.on.doc")
                 }
-                Divider()
-                ForEach(EditorOpenMode.manualChoices) { mode in
-                    Button {
-                        requestMode(mode)
-                    } label: {
-                        Label(LocalizedStringKey(mode.titleKey), systemImage: mode.systemImage)
-                    }
+                .accessibilityIdentifier("files.editor.copyContent")
+
+                Button {
+                    copyPath()
+                } label: {
+                    Label("editor.action.copy_path", systemImage: "link")
                 }
+                .accessibilityIdentifier("files.editor.copyPath")
             } label: {
-                Label("editor.action.open_as", systemImage: "ellipsis.circle")
+                Label(
+                    LocalizedStringKey(didCopy ? "editor.action.copied" : "files.action.copy"),
+                    systemImage: didCopy ? "checkmark" : "doc.on.doc"
+                )
             }
-            .disabled(!model.canSwitchMode || model.handle.isApplying)
-            .accessibilityIdentifier("files.editor.openAs")
+            .disabled(model.target == nil)
+            .accessibilityIdentifier("files.editor.copy")
+
+            Button {
+                showShareSheet = true
+            } label: {
+                Label("files.action.share", systemImage: "square.and.arrow.up")
+            }
+            .disabled(model.target == nil)
+            .accessibilityIdentifier("files.editor.share")
 
             if model.handle.isDirty {
                 Button("common.close") { requestClose() }
                     .accessibilityIdentifier("files.editor.closeButton")
             }
+        }
+    }
+
+    /// Viewer-mode switching lives in the header now; the top-right
+    /// toolbar is copy and share.
+    private var modeMenu: some View {
+        Menu {
+            Button {
+                requestMode(.auto)
+            } label: {
+                Label("editor.mode.auto", systemImage: EditorOpenMode.auto.systemImage)
+            }
+            Divider()
+            ForEach(EditorOpenMode.manualChoices) { mode in
+                Button {
+                    requestMode(mode)
+                } label: {
+                    Label(LocalizedStringKey(mode.titleKey), systemImage: mode.systemImage)
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(NSLocalizedString(model.activeMode.titleKey, comment: ""))
+                    .font(.caption.weight(.medium))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(.secondary)
+        }
+        .disabled(!model.canSwitchMode || model.handle.isApplying)
+        .accessibilityIdentifier("files.editor.openAs")
+        .accessibilityLabel(Text("editor.action.open_as"))
+    }
+
+    /// Copies the file's text when it really is decodable text within a
+    /// sane size; anything else reports why instead of putting binary
+    /// garbage on the pasteboard. Copy Path is always available.
+    private func copyContent() {
+        guard let target = model.target else { return }
+        do {
+            let data = try Data(contentsOf: target.url)
+            guard data.count <= 2_000_000,
+                  let text = String(data: data, encoding: .utf8)
+            else {
+                copyError = NSLocalizedString("editor.action.copy_content_failed", comment: "")
+                return
+            }
+            UIPasteboard.general.string = text
+            markCopied()
+        } catch {
+            copyError = error.localizedDescription
+        }
+    }
+
+    private func copyPath() {
+        UIPasteboard.general.string = model.displayPath
+        markCopied()
+    }
+
+    private func markCopied() {
+        didCopy = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            didCopy = false
         }
     }
 

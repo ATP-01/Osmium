@@ -48,6 +48,10 @@ final class OsmiumUITests: XCTestCase {
 
         // 2. Switch to Files tab, create a real text file, verify it appears and opens in editor.
         tabBar.buttons.element(boundBy: 1).tap()
+        // Files opens on the locations list; Documents is one location.
+        let documentsLocation = app.descendants(matching: .any)["files.location.documents"].firstMatch
+        XCTAssertTrue(documentsLocation.waitForExistence(timeout: 5), "Locations list should be visible")
+        documentsLocation.tap()
         let filesList = app.descendants(matching: .any)["files.list"].firstMatch
         XCTAssertTrue(filesList.waitForExistence(timeout: 5), "Files list should be visible")
         attachScreenshot(named: "02-Files-Root")

@@ -112,6 +112,19 @@ actor DirectoryWorkspace: AccessLease {
         }
     }
 
+    /// Creates one directory inside the leased directory. The name goes
+    /// through the same validation as every other child name, and creation
+    /// is gated on the write action the lease was acquired with.
+    func createDirectory(name: String) throws {
+        try DirectoryGrant.validate(name)
+        try perform(.write) { fd in
+            guard mkdirat(fd, name, 0o755) == 0 else {
+                if errno == EEXIST { throw SystemAccessError.alreadyExists }
+                throw SystemAccessError.system()
+            }
+        }
+    }
+
     func read(_ name: String) throws -> Data {
         try DirectoryGrant.validate(name)
         return try perform(.read) { try contents($0, name) }

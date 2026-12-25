@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// Files tab root. Opening Files shows every location Osmium can reach —
+/// its own Documents sandbox plus the privileged system directories —
+/// instead of dropping the user into the sandbox alone.
 public struct FilesTabView: View {
     private let container: AppContainer
     private let router: AppRouter
@@ -10,10 +13,6 @@ public struct FilesTabView: View {
     }
 
     public var body: some View {
-        FileBrowserView(
-            directoryRelativePath: "",
-            container: container,
-            router: router
-        )
+        FileLocationsView(container: container, router: router)
     }
 }

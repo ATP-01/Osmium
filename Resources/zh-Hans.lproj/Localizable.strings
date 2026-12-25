@@ -104,6 +104,40 @@
 "files.kind.folder" = "文件夹";
 "files.kind.file" = "文件";
 
+"files.locations.title" = "位置";
+"files.locations.subtitle" = "Osmium 能打开的全部目录，包括特权系统目录。访问状态为真实探测结果；只有成功列出目录后才会显示可读。";
+"files.locations.section.sandbox" = "应用沙盒";
+"files.locations.section.privileged" = "特权目录";
+"files.locations.footer" = "特权访问取决于签名证书。若所有特权目录都不可用，请用与证书 application-identifier 一致的 Bundle ID 重新安装 Osmium。";
+"files.locations.documents" = "Osmium 文档";
+"files.locations.mobile_library" = "Mobile Library";
+"files.locations.springboard" = "SpringBoard";
+"files.locations.preferences" = "Preferences（偏好设置）";
+"files.locations.app_data_containers" = "应用数据容器";
+"files.locations.app_group_containers" = "App Group 容器";
+"files.locations.system_group_containers" = "System Group 容器";
+"files.locations.bundle_containers" = "应用包容器";
+"files.locations.passes_cards" = "钱包卡片";
+"files.locations.own_app_group" = "Osmium App Group";
+"files.locations.reprobe" = "重新探测";
+"files.locations.probe.not_probed" = "未探测";
+"files.locations.probe.probing" = "探测中…";
+"files.locations.probe.readable" = "可读";
+"files.locations.probe.readable_writable" = "可读 · 可写";
+"files.locations.probe.unavailable" = "不可用";
+"files.locations.unavailable.title" = "特权访问未授予";
+"files.locations.unavailable.message" = "全部特权目录探测均失败，Osmium 目前没有系统访问权限。证书安装时这通常意味着 Bundle ID 与证书的 application-identifier 不一致。请用证书的 Bundle ID 重新安装后重新探测。";
+"files.privileged.header" = "特权目录";
+"files.privileged.unavailable" = "无法打开此目录";
+"files.privileged.read_only_note" = "访问检查显示此目录不可写；创建时会返回系统的真实错误。";
+"files.privileged.create_in" = "创建位置";
+
+"home.access.checking" = "正在检测特权访问权限…";
+"home.access.granted" = "已获得特权访问权限（%@）";
+"home.access.not_granted.title" = "未获得特权访问权限";
+"home.access.not_granted.message" = "Osmium 未能取得系统访问权限。请用证书的 Bundle ID 作为应用 Bundle ID 重新签名安装，然后重新检测。";
+"home.access.current_bundle_id" = "当前 Bundle ID";
+
 /* Draft Mode & Backend Notices */
 "draft.notice.local_only" = "仅保存本地配置草稿，尚未写入设备。";
 "draft.footer.local_only" = "当前修改仅保存在本地草稿，不会自动写入系统或设备。";
@@ -1368,6 +1402,11 @@
 "editor.action.apply" = "应用";
 "editor.action.open_as" = "打开方式";
 "editor.action.open_viewer" = "在查看器中打开";
+
+"editor.action.copy_content" = "复制内容";
+"editor.action.copy_path" = "复制路径";
+"editor.action.copied" = "已复制";
+"editor.action.copy_content_failed" = "此文件不是可复制的文本（二进制或过大），请改用复制路径。";
 "editor.close.title" = "有未应用的修改";
 "editor.close.message" = "本页有尚未写入文件的修改。";
 "editor.close.discard" = "放弃并关闭";

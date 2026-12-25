@@ -173,13 +173,13 @@ public struct FileBrowserView: View {
             Task { await viewModel.reload() }
         }
         .sheet(isPresented: $showNewTextFileSheet) {
-            NewTextFileSheet(parentDisplayPath: viewModel.displayTitle) { name, content in
+            NewTextFileSheet(parentDisplayPath: absoluteDirectoryPath) { name, content in
                 let outcome = await viewModel.createTextFile(named: name, content: content)
                 return outcome.error
             }
         }
         .sheet(isPresented: $showNewFolderSheet) {
-            NewFolderSheet(parentDisplayPath: viewModel.displayTitle) { name in
+            NewFolderSheet(parentDisplayPath: absoluteDirectoryPath) { name in
                 await viewModel.createFolder(named: name)
             }
         }
@@ -221,6 +221,18 @@ public struct FileBrowserView: View {
         } message: {
             Text("files.delete.confirm_message")
         }
+    }
+
+    /// Real path of the directory on screen, shown in creation sheets so
+    /// "new folder" always names where the folder will be created.
+    private var absoluteDirectoryPath: String {
+        let relative = viewModel.directoryRelativePath
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if relative.isEmpty {
+            return container.documentsRootURL.path
+        }
+        return container.documentsRootURL
+            .appendingPathComponent(relative, isDirectory: true).path
     }
 
     // MARK: - Subviews
