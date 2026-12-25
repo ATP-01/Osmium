@@ -14,6 +14,7 @@
 //  inode for targets the sandbox refuses to lstat.
 
 #import "GXHotd0gAccess.h"
+#import "OSMSystemAccessBridge.h"
 
 #import <TargetConditionals.h>
 #import <objc/runtime.h>
@@ -934,6 +935,7 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     // stop after two strategies instead of burning twenty seconds on eight.
     NSInteger strategyCount = gServiceReachable ? 8 : 2;
     for (NSInteger n = 0; n < strategyCount && !scope.length; n++) {
+        if (OSMSystemAccessDeadlineExceeded()) break;
         NSInteger strategy = (start + n) % 8;
         atomic_store(&gInterrupted, false);
         if (!GXHDConnectStrategyLocked(strategy)) {
@@ -941,6 +943,7 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
             continue;
         }
         for (NSDictionary *candidate in gCarrierCandidates) {
+            if (OSMSystemAccessDeadlineExceeded()) break;
             // The Photos traversal and LocalStorage both want an empty domain:
             // fp:/<blob>/<provider>//<item> (the empty component still needs its slash).
             NSString *identifier = [NSString stringWithFormat:@"fp:/%@/%@/%@/%@",

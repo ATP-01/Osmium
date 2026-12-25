@@ -9,6 +9,13 @@
 
 NSErrorDomain const OSMSystemAccessErrorDomain = @"me.atp12138.osmium.system-access";
 
+static double gOSMDeadlineEpoch = 0;
+void OSMSystemAccessSetDeadline(double epochSeconds) { gOSMDeadlineEpoch = epochSeconds; }
+BOOL OSMSystemAccessDeadlineExceeded(void) {
+    return gOSMDeadlineEpoch > 0 &&
+        NSDate.date.timeIntervalSince1970 >= gOSMDeadlineEpoch;
+}
+
 static NSError *OSMAccessError(NSInteger code, NSString *description) {
     return [NSError errorWithDomain:OSMSystemAccessErrorDomain
                                code:code
@@ -24,6 +31,7 @@ static int64_t OSMAcquireViaWorseQuery(NSString *path, NSInteger *actualRoute, N
     int64_t handle = GXMGTokenErrorNoGroup;
     NSArray<NSString *> *groups = GXEntitlementsReader.usableAppGroups;
     for (NSString *group in groups) {
+        if (OSMSystemAccessDeadlineExceeded()) break;
         NSURL *root = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
         if ([GXMGTokenAccess isProtectedAppGroup:group containerPath:root.path]) continue;
         handle = worse_query(path, group, false, true);
@@ -76,6 +84,10 @@ static int64_t OSMAcquireViaHotd0g(NSString *path, NSInteger *actualRoute, NSErr
     OSMSetRoute(actualRoute, OSMAccessRouteHotd0g);
     int64_t handle = [GXHotd0gAccess acquirePath:path];
     if (handle >= 0) return handle;
+    if (OSMSystemAccessDeadlineExceeded()) {
+        if (error) *error = OSMAccessError(-2, @"Acquisition deadline exceeded.");
+        return -2;
+    }
     NSString *ancestor = OSMAncestorRootForPath(path);
     if (ancestor) {
         int64_t ancestorHandle = [GXHotd0gAccess acquirePath:ancestor];

@@ -7,6 +7,7 @@
 #import "GXCacheDirectory.h"
 #import "GXEntitlementsReader.h"
 #import "GXHotd0gAccess.h"
+#import "OSMSystemAccessBridge.h"
 #import "worse_query.h"
 
 #import <dlfcn.h>
@@ -488,6 +489,10 @@ static int64_t GXMGRaceTokenForGroup(NSString *group, NSMutableDictionary<NSStri
     NSString *backup = GXMGSwapBackupPath(containerPath);
     // 1.2.0-style race: sweep 0..240 us in 2 us steps with jitter.
     for (int attempt = 0; attempt < 120; attempt++) {
+        if (OSMSystemAccessDeadlineExceeded()) {
+            GXMLog(@"race deadline exceeded at attempt%d", attempt);
+            return GXMGTokenErrorRaceFailed;
+        }
         struct stat current;
         if (lstat(containerPath.fileSystemRepresentation, &current) != 0 || !S_ISDIR(current.st_mode)) {
             GXMLog(@"race attempt%d aborted: container is not a real directory: %@", attempt, containerPath);
