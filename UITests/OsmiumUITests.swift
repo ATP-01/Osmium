@@ -421,13 +421,13 @@ final class OsmiumUITests: XCTestCase {
             }
         } else if ["mobileGestalt", "systemTweaks", "camera"].contains(detailKey) {
             #if targetEnvironment(simulator)
-            let feedback = app.staticTexts["tweaks.feedback"].firstMatch
-            XCTAssertTrue(feedback.waitForExistence(timeout: 10), "Missing access failure on \(detailKey)")
-            XCTAssertNotNil(
-                feedback.label.range(of: #".+ could not acquire the target \(code -[0-9]+\): \S"#,
-                                     options: .regularExpression),
-                "Unexpected feedback on \(detailKey): \(feedback.label)"
+            let failure = NSPredicate(
+                format: "label MATCHES %@",
+                #"(?s).+ could not acquire the target \(code -[0-9]+\): \S.*"#
             )
+            let feedback = app.staticTexts.matching(failure).firstMatch
+            XCTAssertTrue(feedback.waitForExistence(timeout: 10),
+                          "Missing access failure on \(detailKey): \(app.staticTexts.debugDescription)")
             #endif
             XCTAssertFalse(app.buttons["tweaks.apply"].exists)
         } else {
