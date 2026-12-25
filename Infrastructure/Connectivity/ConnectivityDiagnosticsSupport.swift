@@ -466,10 +466,64 @@ public enum ConnectivityProbeRunner {
         return result
     }
 
+    private static func createShortSocketDirectory(
+        maxSocketPathBytes: Int,
+        socketFileName: String
+    ) -> (directory: String?, errorCode: Int32?) {
+        var candidates: [String] = []
+        let size = Darwin.confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+        if size > 0 {
+            var buffer = [CChar](repeating: 0, count: size)
+            let written = Darwin.confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, size)
+            if written > 0, written <= size {
+                var userTemp = String(cString: buffer)
+                while userTemp.count > 1, userTemp.hasSuffix("/") {
+                    userTemp.removeLast()
+                }
+                if !userTemp.isEmpty, userTemp.hasPrefix("/") {
+                    candidates.append(userTemp)
+                }
+            }
+        }
+        if !candidates.contains("/tmp") {
+            candidates.append("/tmp")
+        }
+
+        var lastError: Int32?
+        for root in candidates {
+            let templatePath = (root as NSString).appendingPathComponent("os-XXXXXX")
+            let predictedSocketPath = (templatePath as NSString).appendingPathComponent(socketFileName)
+            guard predictedSocketPath.utf8.count <= maxSocketPathBytes else {
+                continue
+            }
+            var template = Array(templatePath.utf8CString)
+            var mkdtempError: Int32 = 0
+            let created = template.withUnsafeMutableBufferPointer { buffer -> Bool in
+                guard let base = buffer.baseAddress else { return false }
+                if Darwin.mkdtemp(base) != nil {
+                    return true
+                }
+                mkdtempError = errno
+                return false
+            }
+            if created {
+                let directory = String(cString: template)
+                let finalSocketPath = (directory as NSString).appendingPathComponent(socketFileName)
+                if finalSocketPath.utf8.count <= maxSocketPathBytes {
+                    return (directory, nil)
+                }
+                _ = Darwin.rmdir(directory)
+            } else if mkdtempError != 0 {
+                lastError = mkdtempError
+            }
+        }
+        return (nil, lastError)
+    }
+
     /// Self-contained AF_UNIX round trip inside Osmium-owned temporary storage.
     /// The listener socket and its path are removed before the result is reported.
     public static func unixSelfTest(directory: URL, timeoutSeconds: TimeInterval = 2.0) async -> ConnectivityProbeRawResult {
-        let path = directory.appendingPathComponent("os-\(UUID().uuidString.prefix(8)).sock", isDirectory: false).path
+        let requestedPath = directory.appendingPathComponent("os-\(UUID().uuidString.prefix(8)).sock", isDirectory: false).path
         let result = await Task.detached(priority: .utility) { () -> ConnectivityProbeRawResult in
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -489,19 +543,73 @@ public enum ConnectivityProbeRunner {
                 )
             }
 
+            var path = requestedPath
             var address = sockaddr_un()
             address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
             address.sun_family = sa_family_t(AF_UNIX)
             let bytes = Array(path.utf8)
             let capacity = MemoryLayout.size(ofValue: address.sun_path)
-            guard bytes.count + 1 <= capacity else {
+            let maxSocketPathBytes = capacity - 1
+            var temporarySocketDirectory: String?
+            if bytes.count > maxSocketPathBytes {
+                let shortSocketName = "s"
+                let shortDirectoryResult = ConnectivityProbeRunner.createShortSocketDirectory(
+                    maxSocketPathBytes: maxSocketPathBytes,
+                    socketFileName: shortSocketName
+                )
+                guard let shortDirectory = shortDirectoryResult.directory else {
+                    Darwin.close(listener)
+                    if let errorCode = shortDirectoryResult.errorCode {
+                        return ConnectivityProbeRawResult(
+                            state: .unreachable,
+                            detail: "Short socket directory could not be created: \(ConnectivityProbeRunner.errnoMessage(errorCode))",
+                            errorCode: "scratch",
+                            cleanup: .completed("listener closed")
+                        )
+                    }
+                    return ConnectivityProbeRawResult(
+                        state: .unavailable,
+                        detail: "Socket path is longer than \(maxSocketPathBytes) bytes.",
+                        cleanup: .completed("listener closed")
+                    )
+                }
+                temporarySocketDirectory = shortDirectory
+                path = (shortDirectory as NSString).appendingPathComponent(shortSocketName)
+            }
+
+            let socketPath = path
+            let ownedTempDirectory = temporarySocketDirectory
+            let cleanupResources: (_ socketBound: Bool) -> ConnectivityCleanupState = { socketBound in
+                let pathRemoved = socketBound ? (Darwin.unlink(socketPath) == 0) : true
+                let directoryRemoved = ownedTempDirectory.map { Darwin.rmdir($0) == 0 } ?? true
+                if pathRemoved && directoryRemoved {
+                    if socketBound {
+                        return .completed("listener closed and socket path removed")
+                    }
+                    if ownedTempDirectory != nil {
+                        return .completed("listener closed and temporary directory removed")
+                    }
+                    return .completed("listener closed")
+                }
+                if !pathRemoved {
+                    return .failed("socket path could not be removed")
+                }
+                return .failed("temporary socket directory could not be removed")
+            }
+
+            let socketBytes = Array(socketPath.utf8)
+            guard socketBytes.count <= maxSocketPathBytes else {
                 Darwin.close(listener)
-                return .unavailable("Socket path is longer than \(capacity - 1) bytes.")
+                return ConnectivityProbeRawResult(
+                    state: .unavailable,
+                    detail: "Socket path is longer than \(maxSocketPathBytes) bytes.",
+                    cleanup: cleanupResources(false)
+                )
             }
             withUnsafeMutablePointer(to: &address.sun_path) { pointer in
-                pointer.withMemoryRebound(to: CChar.self, capacity: bytes.count + 1) { destination in
-                    for (index, byte) in bytes.enumerated() { destination[index] = CChar(bitPattern: byte) }
-                    destination[bytes.count] = 0
+                pointer.withMemoryRebound(to: CChar.self, capacity: socketBytes.count + 1) { destination in
+                    for (index, byte) in socketBytes.enumerated() { destination[index] = CChar(bitPattern: byte) }
+                    destination[socketBytes.count] = 0
                 }
             }
 
@@ -513,17 +621,21 @@ public enum ConnectivityProbeRunner {
             guard bound == 0 else {
                 let message = ConnectivityProbeRunner.errnoMessage()
                 Darwin.close(listener)
-                return ConnectivityProbeRawResult(state: .unreachable, detail: "bind failed: \(message)", errorCode: "bind")
+                return ConnectivityProbeRawResult(
+                    state: .unreachable,
+                    detail: "bind failed: \(message)",
+                    errorCode: "bind",
+                    cleanup: cleanupResources(false)
+                )
             }
             guard Darwin.listen(listener, 1) == 0 else {
                 let message = ConnectivityProbeRunner.errnoMessage()
                 Darwin.close(listener)
-                _ = Darwin.unlink(path)
                 return ConnectivityProbeRawResult(
                     state: .unreachable,
                     detail: "listen failed: \(message)",
                     errorCode: "listen",
-                    cleanup: .completed("socket path removed")
+                    cleanup: cleanupResources(true)
                 )
             }
 
@@ -531,12 +643,11 @@ public enum ConnectivityProbeRunner {
             guard client >= 0 else {
                 let message = ConnectivityProbeRunner.errnoMessage()
                 Darwin.close(listener)
-                _ = Darwin.unlink(path)
                 return ConnectivityProbeRawResult(
                     state: .unreachable,
                     detail: "client socket failed: \(message)",
                     errorCode: "socket",
-                    cleanup: .completed("socket path removed")
+                    cleanup: cleanupResources(true)
                 )
             }
 
@@ -574,19 +685,16 @@ public enum ConnectivityProbeRunner {
 
             Darwin.close(client)
             Darwin.close(listener)
-            let removed = Darwin.unlink(path) == 0
             return ConnectivityProbeRawResult(
                 state: state,
                 detail: detail,
                 errorCode: code,
-                cleanup: removed
-                    ? .completed("listener closed and socket path removed")
-                    : .failed("socket path could not be removed")
+                cleanup: cleanupResources(true)
             )
         }.value
 
         if Task.isCancelled, result.state != .reached {
-            return ConnectivityProbeRawResult(state: .cancelled, detail: "Probe cancelled.")
+            return ConnectivityProbeRawResult(state: .cancelled, detail: "Probe cancelled.", cleanup: result.cleanup)
         }
         return result
     }

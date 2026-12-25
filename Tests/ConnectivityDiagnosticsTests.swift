@@ -59,17 +59,21 @@ final class ConnectivityDiagnosticsTests: XCTestCase {
             .descriptor(id: "control.selftest.unix")
         let descriptor = try XCTUnwrap(candidate)
 
+        let scratchDirectory = tempRoot.appendingPathComponent(
+            String(repeating: "a", count: 120),
+            isDirectory: true
+        )
         let result = await ConnectivityProbeCatalog.run(
             descriptor: descriptor,
             configuration: .empty,
-            scratchDirectory: tempRoot
+            scratchDirectory: scratchDirectory
         )
 
-        XCTAssertEqual(result.state, .reached)
+        XCTAssertEqual(result.state, .reached, result.detail ?? "")
         if case .completed = result.cleanup {} else {
             XCTFail("Expected completed cleanup, got \(result.cleanup)")
         }
-        let names = try FileManager.default.contentsOfDirectory(atPath: tempRoot.path)
+        let names = try FileManager.default.contentsOfDirectory(atPath: scratchDirectory.path)
         XCTAssertFalse(names.contains { $0.hasSuffix(".sock") })
     }
 
