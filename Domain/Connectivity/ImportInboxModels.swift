@@ -10,6 +10,8 @@ public enum ImportAttachmentKind: String, Codable, Sendable, CaseIterable, Hasha
     case theme
     case configMigration
 
+    public var titleKey: String { "shortcuts.kind.\(rawValue)" }
+
     public var maxByteCount: Int {
         switch self {
         case .mobileGestaltPlist: return 16 * 1024 * 1024
