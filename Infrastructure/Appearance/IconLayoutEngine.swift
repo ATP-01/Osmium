@@ -60,6 +60,11 @@ public enum IconLayoutEngine {
             // Samae: without `ignored`, SpringBoard re-adds the
             // original app beside its WebClip.
             addIgnored(bundle, in: &layout)
+        } else {
+            // Showing the original again must un-hide it; leaving a
+            // stale `ignored` entry hides it while Apply reports
+            // verified.
+            removeIgnored(bundle, in: &layout)
         }
         if hideOriginal && hasOriginal {
             edit(&layout) { $0 == bundle ? clip : $0 }
@@ -79,16 +84,18 @@ public enum IconLayoutEngine {
     }
 
     private static func addIgnored(_ bundle: String, in layout: inout Layout) {
-        var ignored = layout["ignored"] as? [String] ?? []
-        if !ignored.contains(bundle) {
+        // Preserve non-string entries: replacing a mixed array would
+        // silently un-hide other apps.
+        var ignored = layout["ignored"] as? [Any] ?? []
+        if !ignored.contains(where: { ($0 as? String) == bundle }) {
             ignored.append(bundle)
             layout["ignored"] = ignored
         }
     }
 
     private static func removeIgnored(_ bundle: String, in layout: inout Layout) {
-        guard var ignored = layout["ignored"] as? [String] else { return }
-        ignored.removeAll { $0 == bundle }
+        guard var ignored = layout["ignored"] as? [Any] else { return }
+        ignored.removeAll { ($0 as? String) == bundle }
         if ignored.isEmpty {
             layout.removeValue(forKey: "ignored")
         } else {
