@@ -34,6 +34,22 @@ private actor FileLocationsAccessSpy: SystemAccess {
         if failingTargetNames.contains(where: { String(describing: target).contains($0) }) {
             throw SystemAccessError.permissionDenied
         }
+        // The directories exist on device; materialize the requested
+        // subdirectory inside the fixture root so the descriptor walk in
+        // `DirectoryGrant` does not fail with ENOENT for leaf probes
+        // (e.g. MobileGestalt under the SystemGroup ancestor grant) that
+        // a granted device would list successfully.
+        var servedDirectory = root
+        for component in directory {
+            try DirectoryGrant.validate(component)
+            servedDirectory.appendPathComponent(component, isDirectory: true)
+        }
+        if !directory.isEmpty {
+            try FileManager.default.createDirectory(
+                at: servedDirectory,
+                withIntermediateDirectories: true
+            )
+        }
         let grant = try DirectoryGrant(source: route, url: root, directory: directory)
         let lease = DirectoryWorkspace(grant: grant, actions: actions, lifetime: lifetime)
         await lease.scheduleExpiry()

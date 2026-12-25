@@ -244,14 +244,20 @@ struct LiveSystemTweakAccessProvider: SystemTweakAccessProvider {
     /// The MobileGestalt file keeps its exact path: its dedicated race
     /// channel is keyed to the file. Everything else is unchanged.
     static func acquireTargetPath(for url: URL) -> String {
-        let path = url.standardizedFileURL.path
+        // Canonicalize the /var <-> /private/var alias before matching:
+        // callers pass /private/var/... paths, and whether
+        // `standardizedFileURL` folds them down to /var/... depends on
+        // the environment, so matching only the folded spelling silently
+        // misses the ancestor grant and falls back to the leaf file.
+        let path = WalletCacheConstants.canonicalVarPath(
+            url.standardizedFileURL.path)
         // Upstream tools (Facet/Samae/WQFiles) grant the Library root:
         // iOS refuses leaf grants for Library/Preferences and
         // Library/SpringBoard while the Library grant covers them.
         let librarySubdirectories = [
-            "/var/mobile/Library/Preferences",
-            "/var/mobile/Library/SpringBoard",
-            "/var/mobile/Library/FrontBoard"
+            "/private/var/mobile/Library/Preferences",
+            "/private/var/mobile/Library/SpringBoard",
+            "/private/var/mobile/Library/FrontBoard"
         ]
         for directory in librarySubdirectories where path.hasPrefix(directory + "/") {
             return "/private/var/mobile/Library"

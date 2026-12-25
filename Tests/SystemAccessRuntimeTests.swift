@@ -240,7 +240,20 @@ final class SystemAccessRuntimeTests: XCTestCase {
         let releaseCount = await access.releaseCount
         XCTAssertEqual(acquisitions.count, 4)
         XCTAssertEqual(releaseCount, 4)
-        for (acquisition, expectedPath) in zip(acquisitions, [springBoard, webClips, posterBoard, carPlay]) {
+        // The operation still receives the real leaf root (asserted above),
+        // but the sandbox-extension lease is deliberately acquired at an
+        // ancestor root: iOS refuses SpringBoard/WebClips leaf grants while
+        // the Library grant covers them, and both PosterBoard and CarPlay
+        // containers live under Data/Application, whose grant covers the
+        // container subtree. Acquiring the leaf paths here would regress
+        // the on-device ancestor-grant fix.
+        let expectedAcquirePaths = [
+            "/private/var/mobile/Library",
+            "/private/var/mobile/Library",
+            "/private/var/mobile/Containers/Data/Application",
+            "/private/var/mobile/Containers/Data/Application"
+        ]
+        for (acquisition, expectedPath) in zip(acquisitions, expectedAcquirePaths) {
             guard case .privateDirectory(let actualPath) = acquisition.target else {
                 XCTFail("Appearance authorization must acquire a private system directory")
                 continue

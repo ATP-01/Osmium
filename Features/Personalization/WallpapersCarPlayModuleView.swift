@@ -52,7 +52,11 @@ public struct WallpapersCarPlayModuleView: View {
                 videoSection
                 carPlaySection
             } else {
-                AppearanceAuthorizationRow()
+                // No privileged access (e.g. simulator / partial grant):
+                // the module stays reachable and shows what it manages
+                // plus the unavailable state, instead of an empty page.
+                summarySection
+                AppearanceAuthorizationRow(identifier: "wallpapers.unavailable")
             }
         }
         .accessibilityIdentifier("module.detail.wallpapersCarPlay")
@@ -239,6 +243,20 @@ public struct WallpapersCarPlayModuleView: View {
                 pendingSlotRestore = nil
             }
             Button(appearanceString("common.cancel"), role: .cancel) { pendingSlotRestore = nil }
+        }
+    }
+
+    // MARK: Summary (unauthorized)
+
+    private var summarySection: some View {
+        Section("module.d6.wallpapers_carplay") {
+            Text("module.d6.wallpapers_carplay.subtitle")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("wallpapers.summary")
+            LabeledContent("wallpapers.section.packs", value: "\(packageModel.packs.count)")
+            LabeledContent("wallpapers.section.video", value: "\(videoModel.draft.clips.count)")
+            LabeledContent("wallpapers.carplay.slots", value: "\(carPlayModel.slots.count)")
         }
     }
 
