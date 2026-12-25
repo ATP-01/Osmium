@@ -291,13 +291,14 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
         }
         var badgeStep = sqlite3_step(stmt)
         while badgeStep == SQLITE_ROW {
-            guard let cstr = sqlite3_column_text(stmt, 0) else { continue }
-            let bundleID = String(cString: cstr)
-            let value = decodeBadgeColumn(stmt, index: 1)
-            if !value.isEmpty {
-                badges[bundleID] = value
+            if let cstr = sqlite3_column_text(stmt, 0) {
+                let bundleID = String(cString: cstr)
+                let value = decodeBadgeColumn(stmt, index: 1)
+                if !value.isEmpty {
+                    badges[bundleID] = value
+                }
+                knownIDs.insert(bundleID)
             }
-            knownIDs.insert(bundleID)
             badgeStep = sqlite3_step(stmt)
         }
         guard badgeStep == SQLITE_DONE else {

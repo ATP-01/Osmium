@@ -14,13 +14,16 @@ public enum AuthorizedWriteStrategy: Sendable, Hashable {
 public struct AuthorizedAccessLease: Sendable {
     private let acquire: @Sendable (URL) throws -> Int64
     private let release: @Sendable (Int64) -> Void
+    private let invalidate: @Sendable (Int64) -> Void
 
     public init(
         acquire: @escaping @Sendable (URL) throws -> Int64,
-        release: @escaping @Sendable (Int64) -> Void
+        release: @escaping @Sendable (Int64) -> Void,
+        invalidate: @escaping @Sendable (Int64) -> Void = { _ in }
     ) {
         self.acquire = acquire
         self.release = release
+        self.invalidate = invalidate
     }
 
     /// Passthrough lease for caller-authorized local/temporary URLs that do not require an OS sandbox token.
@@ -32,7 +35,47 @@ public struct AuthorizedAccessLease: Sendable {
     public func withAccess<T>(to url: URL, _ body: () throws -> T) throws -> T {
         let handle = try acquireHandle(to: url)
         defer { releaseHandle(handle) }
-        return try body()
+        do {
+            return try body()
+        } catch {
+            // Only an access-denied failure suggests the extension
+            // is dead; evict then so the next checkout re-acquires.
+            // Deterministic body errors (baseline conflict,
+            // validation, ENOENT-class I/O) must keep the cached
+            // handle, or every retry re-runs the daemon acquisition.
+            // No retry either way: body may have partially written
+            // before failing.
+            if Self.isAccessDenied(error) {
+                invalidate(handle)
+            }
+            throw error
+        }
+    }
+
+    /// Access-denied class across the error types a tweak body can
+    /// throw: the typed tweak error, Cocoa file-permission errors
+    /// from FileManager/FileHandle, raw POSIX errors, and the
+    /// executor's ioFailed wrapper (which embeds strerror text).
+    private static func isAccessDenied(_ error: any Error) -> Bool {
+        switch error {
+        case SystemTweaksError.accessDenied:
+            return true
+        case SystemTweaksError.ioFailed(let message):
+            return message.contains("Permission denied")
+                || message.contains("Operation not permitted")
+        default:
+            break
+        }
+        let nsError = error as NSError
+        switch (nsError.domain, nsError.code) {
+        case (NSCocoaErrorDomain, CocoaError.Code.fileReadNoPermission.rawValue),
+             (NSCocoaErrorDomain, CocoaError.Code.fileWriteNoPermission.rawValue),
+             (NSPOSIXErrorDomain, Int(EACCES)),
+             (NSPOSIXErrorDomain, Int(EPERM)):
+            return true
+        default:
+            return false
+        }
     }
 
     /// Acquires one handle the caller holds across a whole transaction

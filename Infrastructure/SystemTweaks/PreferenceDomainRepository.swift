@@ -144,13 +144,20 @@ public actor PreferenceDomainRepository: PreferenceRepositoryProtocol {
         var results: [PreferenceDomainWriteResult] = []
         for domain in orderedDomains {
             guard let mutations = perDomainMutations[domain], !mutations.isEmpty else { continue }
-            let result = try await performDomainWrite(
-                domain: domain,
-                mutations: mutations,
-                captureOriginals: true,
-                note: "Apply tweaks to \(domain.rawValue)"
-            )
-            results.append(result)
+            do {
+                let result = try await performDomainWrite(
+                    domain: domain,
+                    mutations: mutations,
+                    captureOriginals: true,
+                    note: "Apply tweaks to \(domain.rawValue)"
+                )
+                results.append(result)
+            } catch {
+                if results.isEmpty { throw error }
+                let applied = results.map(\.domain.rawValue).joined(separator: ", ")
+                throw SystemTweaksError.writeVerificationFailed(
+                    "Partially applied to \(applied); \(domain.rawValue) failed: \(error.localizedDescription)")
+            }
         }
         return results
     }
@@ -434,7 +441,7 @@ public actor PreferenceDomainRepository: PreferenceRepositoryProtocol {
         keys: [String],
         currentDictionary: [String: Any]
     ) throws {
-        var saved = (try? loadOriginalSnapshot(for: domain)) ?? [:]
+        var saved = try loadOriginalSnapshot(for: domain)
         var changed = false
         for key in keys where saved[key] == nil {
             saved[key] = try OriginalPlistEntry(rawValue: currentDictionary[key])
