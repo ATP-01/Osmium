@@ -1146,3 +1146,24 @@
 "media.keypads.action.stage_dialer_apply" = "Stage Dialer Keys for Apply";
 "media.keypads.dialer_staged" = "Staged: write these dialer keys";
 "media.keypads.step.dialer" = "Dialer Keypad";
+
+/* System Access runtime */
+"system_access.active_route" = "Route for next acquisition";
+"system_access.section.bridge_status" = "Backend Availability";
+"system_access.signed_groups" = "Usable signed App Groups";
+"system_access.mg_race" = "MobileGestalt parent grant required";
+"system_access.action.refresh_status" = "Refresh Backend Status";
+"system_access.section.probes" = "Read-only Target Checks";
+"system_access.status.available" = "Readable";
+"system_access.status.failed" = "Failed";
+"system_access.status.unchecked" = "Not checked";
+"system_access.status.unknown" = "Unknown";
+"system_access.status.yes" = "Yes";
+"system_access.status.no" = "No";
+"system_access.actual_route" = "Actual backend";
+"system_access.entry_count" = "Visible entries";
+"system_access.action.probe" = "Check Access";
+"system_access.action.apply_route" = "Apply";
+"system_access.action.discard_route" = "Discard Route Change";
+"system_access.route_saved" = "Route saved. The next access request will use it.";
+"system_access.error.tasks_running" = "Wait for active writes to finish before changing the access route.";

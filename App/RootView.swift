@@ -258,7 +258,7 @@ private struct TabNavigationHost: View {
         case .camera:
             CameraModuleView(services: container.systemTweaks)
         case .systemAccess:
-            SystemAccessModuleView(container: container, draftStore: container.moduleDraftStore)
+            SystemAccessModuleView(container: container)
         case .pairingDiagnostics:
             PairingDiagnosticsModuleView(container: container)
         case .shortcutsShare:

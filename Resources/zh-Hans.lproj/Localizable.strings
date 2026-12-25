@@ -1146,3 +1146,24 @@
 "media.keypads.action.stage_dialer_apply" = "暂存拨号盘按键以备应用";
 "media.keypads.dialer_staged" = "已暂存：写入这些拨号盘按键";
 "media.keypads.step.dialer" = "拨号盘键盘";
+
+/* System Access runtime */
+"system_access.active_route" = "下次访问使用的路由";
+"system_access.section.bridge_status" = "后端可用性";
+"system_access.signed_groups" = "可用的已签名 App Group";
+"system_access.mg_race" = "MobileGestalt 需要父目录授权";
+"system_access.action.refresh_status" = "刷新后端状态";
+"system_access.section.probes" = "只读目标检查";
+"system_access.status.available" = "可读取";
+"system_access.status.failed" = "失败";
+"system_access.status.unchecked" = "未检查";
+"system_access.status.unknown" = "未知";
+"system_access.status.yes" = "是";
+"system_access.status.no" = "否";
+"system_access.actual_route" = "实际后端";
+"system_access.entry_count" = "可见项目数";
+"system_access.action.probe" = "检查访问";
+"system_access.action.apply_route" = "应用";
+"system_access.action.discard_route" = "放弃路由修改";
+"system_access.route_saved" = "路由已保存，将在下次访问时使用。";
+"system_access.error.tasks_running" = "请等待正在进行的写入完成后再更改访问路由。";
