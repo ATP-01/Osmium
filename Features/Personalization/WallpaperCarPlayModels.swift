@@ -201,13 +201,13 @@ final class WallpaperPackageModel {
             let list = try await services.wallpapers.listWallpapers()
             packs = list
             restorable = try await services.wallpapers.hasRestorableWallpapers()
-            var loaded: [UUID: Data] = [:]
+            var loadedPreviews: [UUID: Data] = [:]
             for pack in list {
                 if let data = try? await services.wallpapers.wallpaperPreview(id: pack.id) {
-                    loaded[pack.id] = data
+                    loadedPreviews[pack.id] = data
                 }
             }
-            previews = loaded
+            previews = loadedPreviews
             loaded = true
         } catch {
             if failure == nil { failure = appearanceErrorText(error) }
@@ -677,15 +677,15 @@ final class CarPlayModel {
             }
             lastApplied = receipt.appliedSlots
             pendingMessage = appearanceString("wallpapers.carplay.applied", receipt.appliedSlots.count)
-        } catch AppearanceVerifyFailure.slotDigestMismatch(_) {
+        } catch AppearanceVerifyFailure.slotDigestMismatch(let fileName) {
             pendingVerification = nil
-            pendingFailure = appearanceErrorText(error)
+            pendingFailure = appearanceErrorText(AppearanceVerifyFailure.slotDigestMismatch(fileName))
         } catch AppearanceError.carPlayCacheNotFound {
             pendingVerification = nil
-            pendingFailure = appearanceErrorText(error)
-        } catch AppearanceError.unrecognizedCPBitmap(_) {
+            pendingFailure = appearanceErrorText(AppearanceError.carPlayCacheNotFound)
+        } catch AppearanceError.unrecognizedCPBitmap(let code) {
             pendingVerification = nil
-            pendingFailure = appearanceErrorText(error)
+            pendingFailure = appearanceErrorText(AppearanceError.unrecognizedCPBitmap(code))
         } catch {
             // A committed batch is only reread after a transient verification failure.
             pendingFailure = appearanceErrorText(error)
