@@ -422,6 +422,8 @@
 "apps.status.authorized" = "已授权";
 "apps.status.not_configured" = "需要授权";
 "apps.status.denied" = "访问被拒绝";
+"apps.status.unverified" = "尚未验证";
+"apps.authorization_unverified" = "尚未验证容器访问。运行一次扫描：每个容器根目录会单独授予或拒绝，被拒绝的根目录会如实报告，不会隐藏。";
 "apps.summary.instances" = "实例数";
 "apps.summary.native" = "本机";
 "apps.summary.livecontainer" = "LiveContainer";
@@ -505,6 +507,7 @@
 "backup.action.apply" = "应用";
 "backup.action.retry_apply" = "重试应用";
 "backup.action.cancel" = "取消";
+"backup.authorization_unverified" = "尚未验证容器访问。加载应用列表或运行一次操作：每个容器根目录会单独授予或拒绝，被拒绝的根目录会如实报告，不会隐藏。";
 "backup.authorization_required" = "尚未获得容器访问授权。接入已授权的应用根目录提供方之前，创建备份与恢复私有应用数据保持禁用；离线检查、暂存与导出仍然可用。";
 "backup.source.none" = "尚未选择备份来源。";
 "backup.source.selected" = "已选来源";
@@ -592,6 +595,7 @@
 "cleaner.confirm.title" = "删除所选缓存？";
 "cleaner.action.retry_apply" = "重试应用";
 "cleaner.action.discard" = "放弃更改";
+"cleaner.authorization_unverified" = "尚未验证容器访问。运行一次扫描：每个容器根目录会单独授予或拒绝，被拒绝的根目录会如实报告，不会隐藏。";
 "cleaner.authorization_required" = "尚未获得容器访问授权。接入已授权的应用根目录提供方之前，扫描与清理其他应用缓存保持禁用。";
 "cleaner.include_crash_logs" = "包含崩溃日志目录";
 "cleaner.minimum_bytes" = "最小显示体积";

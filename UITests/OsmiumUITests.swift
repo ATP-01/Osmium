@@ -437,9 +437,13 @@ final class OsmiumUITests: XCTestCase {
         let directoryDetail = app.descendants(matching: .any)["module.detail.appDirectory"].firstMatch
         XCTAssertTrue(directoryDetail.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["apps.scan"].firstMatch.exists, "App Directory must expose a real catalog scan")
+        // Provider presence is not authorization: before any successful
+        // authorized operation the page must say access is required (no
+        // provider) or not yet verified (per-root grants pending a scan).
         XCTAssertTrue(
-            app.descendants(matching: .any)["apps.authorizationRequired"].firstMatch.exists,
-            "App Directory must honestly report that container authorization is required"
+            app.descendants(matching: .any)["apps.authorizationRequired"].firstMatch.exists
+                || app.descendants(matching: .any)["apps.authorizationUnverified"].firstMatch.exists,
+            "App Directory must honestly report required or unverified container authorization"
         )
         XCTAssertFalse(
             app.descendants(matching: .any)["apps.outcome.verified"].firstMatch.exists,
@@ -460,9 +464,13 @@ final class OsmiumUITests: XCTestCase {
             app.buttons["backup.chooseSource"].firstMatch.exists,
             "Data & Backups must open a real document importer"
         )
+        // Provider presence is not authorization: before any successful
+        // authorized operation the page must say access is required (no
+        // provider) or not yet verified (per-root grants pending a scan).
         XCTAssertTrue(
-            app.descendants(matching: .any)["backup.authorizationRequired"].firstMatch.exists,
-            "Data & Backups must honestly report that container authorization is required"
+            app.descendants(matching: .any)["backup.authorizationRequired"].firstMatch.exists
+                || app.descendants(matching: .any)["backup.authorizationUnverified"].firstMatch.exists,
+            "Data & Backups must honestly report required or unverified container authorization"
         )
         XCTAssertFalse(
             app.buttons["backup.apply"].firstMatch.exists,
@@ -483,9 +491,13 @@ final class OsmiumUITests: XCTestCase {
             app.buttons["cleaner.cleanLocalTempButton"].firstMatch.exists,
             "Cleaner must keep the real local temporary cleanup"
         )
+        // Provider presence is not authorization: before any successful
+        // authorized operation the page must say access is required (no
+        // provider) or not yet verified (per-root grants pending a scan).
         XCTAssertTrue(
-            app.descendants(matching: .any)["cleaner.authorizationRequired"].firstMatch.exists,
-            "Cleaner must honestly report that container authorization is required"
+            app.descendants(matching: .any)["cleaner.authorizationRequired"].firstMatch.exists
+                || app.descendants(matching: .any)["cleaner.authorizationUnverified"].firstMatch.exists,
+            "Cleaner must honestly report required or unverified container authorization"
         )
         XCTAssertFalse(
             app.buttons["cleaner.apply"].firstMatch.exists,

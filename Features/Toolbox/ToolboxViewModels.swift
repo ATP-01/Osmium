@@ -53,6 +53,7 @@ public final class AppDirectoryViewModel {
 
     public private(set) var snapshot: AppCatalogSnapshot?
     public private(set) var isScanning = false
+    public private(set) var hasVerifiedAccess = false
     public private(set) var errorMessage: String?
     public private(set) var detail: InstanceDetail?
     public private(set) var isLoadingDetail = false
@@ -73,6 +74,10 @@ public final class AppDirectoryViewModel {
     public var isAuthorized: Bool { service.hasRootAccessProvider }
 
     public var requiresAuthorization: Bool { !isAuthorized }
+
+    /// Provider presence is not authorization: access is only verified after
+    /// a real authorized operation succeeds (per-root grants may be partial).
+    public var authorizationUnverified: Bool { isAuthorized && !hasVerifiedAccess }
 
     public var entries: [AppCatalogEntry] {
         guard let snapshot else { return [] }
@@ -159,6 +164,7 @@ public final class AppDirectoryViewModel {
                     cancellation: token
                 )
             }
+            hasVerifiedAccess = true
         } catch {
             apply(error: error)
         }
@@ -290,6 +296,7 @@ public final class DataBackupViewModel {
     public private(set) var isApplying = false
     public private(set) var errorMessage: String?
     public private(set) var outcome: Outcome?
+    public private(set) var hasVerifiedAccess = false
     public private(set) var lastBackupReceipt: AppBackupCreationReceipt?
     public private(set) var lastExportReceipt: AppExportArchiveReceipt?
     public private(set) var lastRestoreReceipt: AppRestoreExecutionReceipt?
@@ -307,6 +314,10 @@ public final class DataBackupViewModel {
     public var isAuthorized: Bool { service.hasRootAccessProvider }
 
     public var requiresAuthorization: Bool { !isAuthorized }
+
+    /// Provider presence is not authorization: access is only verified after
+    /// a real authorized operation succeeds (per-root grants may be partial).
+    public var authorizationUnverified: Bool { isAuthorized && !hasVerifiedAccess }
 
     public var hasModifiedConfiguration: Bool { draft != applied }
 
@@ -413,6 +424,7 @@ public final class DataBackupViewModel {
                 )
             }
             instances = snapshot.entries.map(\.instance)
+            hasVerifiedAccess = true
             if let current = draft.targetInstanceID, !instances.contains(where: { $0.id == current }) {
                 draft.targetInstanceID = nil
             }
@@ -810,6 +822,7 @@ public final class CleanerViewModel {
     private var applied = CleanDraft()
     public private(set) var crashLogAvailability: CrashLogAvailability = .unknown
 
+    public private(set) var hasVerifiedAccess = false
     public private(set) var report: CacheScanReport?
     public private(set) var lastCleanResult: CacheCleanResult?
     public private(set) var isScanning = false
@@ -828,6 +841,10 @@ public final class CleanerViewModel {
     public var isAuthorized: Bool { service.hasRootAccessProvider }
 
     public var requiresAuthorization: Bool { !isAuthorized }
+
+    /// Provider presence is not authorization: access is only verified after
+    /// a real authorized operation succeeds (per-root grants may be partial).
+    public var authorizationUnverified: Bool { isAuthorized && !hasVerifiedAccess }
 
     public var hasModifiedConfiguration: Bool { draft != applied }
 
@@ -1013,6 +1030,7 @@ public final class CleanerViewModel {
                 )
             }
             report = result.report
+            hasVerifiedAccess = true
             scannedConfiguration = configuration
 
             let selectable = result.report.entries.filter { !$0.excluded && !$0.limited }

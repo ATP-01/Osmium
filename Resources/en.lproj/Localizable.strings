@@ -422,6 +422,8 @@
 "apps.status.authorized" = "Authorized";
 "apps.status.not_configured" = "Authorization Required";
 "apps.status.denied" = "Access Denied";
+"apps.status.unverified" = "Not Verified Yet";
+"apps.authorization_unverified" = "Container access has not been verified yet. Run a scan: each container root is granted or denied individually, and denied roots are reported instead of hidden.";
 "apps.summary.instances" = "Instances";
 "apps.summary.native" = "Native";
 "apps.summary.livecontainer" = "LiveContainer";
@@ -505,6 +507,7 @@
 "backup.action.apply" = "Apply";
 "backup.action.retry_apply" = "Retry Apply";
 "backup.action.cancel" = "Cancel";
+"backup.authorization_unverified" = "Container access has not been verified yet. Load the app list or run an operation: each container root is granted or denied individually, and denied roots are reported instead of hidden.";
 "backup.authorization_required" = "Container access is not authorized. Creating backups and restoring private app data stay disabled until an authorized app-root provider is connected. Offline inspection, staging and export remain available.";
 "backup.source.none" = "No backup source selected.";
 "backup.source.selected" = "Selected Source";
@@ -592,6 +595,7 @@
 "cleaner.confirm.title" = "Delete selected caches?";
 "cleaner.action.retry_apply" = "Retry Apply";
 "cleaner.action.discard" = "Discard Changes";
+"cleaner.authorization_unverified" = "Container access has not been verified yet. Run a scan: each container root is granted or denied individually, and denied roots are reported instead of hidden.";
 "cleaner.authorization_required" = "Container access is not authorized. Scanning and cleaning other apps' caches stay disabled until an authorized app-root provider is connected.";
 "cleaner.include_crash_logs" = "Include Crash Log Directories";
 "cleaner.minimum_bytes" = "Minimum Size to List";

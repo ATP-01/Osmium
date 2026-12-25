@@ -111,16 +111,22 @@ public struct AppDirectoryModuleView: View {
                 Section {
                     AppAuthorizationRequiredRow(messageKey: "apps.authorization_required", identifier: "apps.authorizationRequired")
                 }
+            } else if model.authorizationUnverified {
+                Section {
+                    AppAuthorizationRequiredRow(messageKey: "apps.authorization_unverified", identifier: "apps.authorizationUnverified")
+                }
             }
 
             Section("apps.section.discovery") {
                 LabeledContent("apps.backend_status") {
                     StatusBadge(
                         LocalizedStringKey(
-                            model.isAuthorized ? "apps.status.authorized" : "apps.status.not_configured"
+                            model.requiresAuthorization
+                                ? "apps.status.not_configured"
+                                : (model.authorizationUnverified ? "apps.status.unverified" : "apps.status.authorized")
                         ),
-                        systemImage: model.isAuthorized ? "checkmark.seal.fill" : "lock.fill",
-                        tone: model.isAuthorized ? .positive : .warning
+                        systemImage: model.authorizationUnverified || model.requiresAuthorization ? "lock.fill" : "checkmark.seal.fill",
+                        tone: model.authorizationUnverified || model.requiresAuthorization ? .warning : .positive
                     )
                 }
 
@@ -486,6 +492,10 @@ public struct DataBackupModuleView: View {
             if model.requiresAuthorization {
                 Section {
                     AppAuthorizationRequiredRow(messageKey: "backup.authorization_required", identifier: "backup.authorizationRequired")
+                }
+            } else if model.authorizationUnverified {
+                Section {
+                    AppAuthorizationRequiredRow(messageKey: "backup.authorization_unverified", identifier: "backup.authorizationUnverified")
                 }
             }
 
@@ -975,6 +985,10 @@ public struct CleanerModuleView: View {
             if model.requiresAuthorization {
                 Section {
                     AppAuthorizationRequiredRow(messageKey: "cleaner.authorization_required", identifier: "cleaner.authorizationRequired")
+                }
+            } else if model.authorizationUnverified {
+                Section {
+                    AppAuthorizationRequiredRow(messageKey: "cleaner.authorization_unverified", identifier: "cleaner.authorizationUnverified")
                 }
             }
 
