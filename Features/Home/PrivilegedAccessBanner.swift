@@ -47,7 +47,7 @@ public struct PrivilegedAccessBanner: View {
                     .accessibilityLabel(Text("files.locations.reprobe"))
                 }
                 .accessibilityIdentifier("home.access.granted")
-            case .partial(let grantedAreas, let deniedAreas):
+            case .partial(let grantedAreas, let deniedAreas, let unverifiedAreas):
                 VStack(alignment: .leading, spacing: 8) {
                     Label("home.access.partial.title", systemImage: "lock.fill")
                         .font(.headline)
@@ -62,20 +62,69 @@ public struct PrivilegedAccessBanner: View {
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    Text(
-                        String(
-                            format: NSLocalizedString("home.access.partial.denied_format", comment: ""),
-                            deniedAreas.joined(separator: ", ")
+                    if !deniedAreas.isEmpty {
+                        Text(
+                            String(
+                                format: NSLocalizedString("home.access.partial.denied_format", comment: ""),
+                                deniedAreas.joined(separator: ", ")
+                            )
                         )
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    if !unverifiedAreas.isEmpty {
+                        Text(
+                            String(
+                                format: NSLocalizedString("home.access.partial.unverified_format", comment: ""),
+                                unverifiedAreas.joined(separator: ", ")
+                            )
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
                     Button("files.locations.reprobe") {
                         Task { await model.check() }
                     }
                     .buttonStyle(.bordered)
                 }
                 .accessibilityIdentifier("home.access.partial")
+            case .unverified(let deniedAreas, let unverifiedAreas, let message):
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("home.access.unverified.title", systemImage: "lock.fill")
+                        .font(.headline)
+                        .foregroundStyle(.orange)
+                    Text("home.access.unverified.message")
+                        .font(.subheadline)
+                    if !deniedAreas.isEmpty {
+                        Text(
+                            String(
+                                format: NSLocalizedString("home.access.partial.denied_format", comment: ""),
+                                deniedAreas.joined(separator: ", ")
+                            )
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    Text(
+                        String(
+                            format: NSLocalizedString("home.access.partial.unverified_format", comment: ""),
+                            unverifiedAreas.joined(separator: ", ")
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    if !message.isEmpty {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    Button("files.locations.reprobe") {
+                        Task { await model.check() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .accessibilityIdentifier("home.access.unverified")
             case .notGranted(let message):
                 VStack(alignment: .leading, spacing: 8) {
                     Label("home.access.not_granted.title", systemImage: "lock.fill")

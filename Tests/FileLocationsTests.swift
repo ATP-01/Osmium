@@ -9,16 +9,22 @@ private actor FileLocationsAccessSpy: SystemAccess {
     let root: URL
     let failure: SystemAccessError?
     let failingTargetNames: Set<String>
+    let cancellingTargetNames: Set<String>
+    let delay: Duration?
     private(set) var acquisitions: [String] = []
 
     init(
         root: URL,
         failure: SystemAccessError? = nil,
-        failingTargetNames: Set<String> = []
+        failingTargetNames: Set<String> = [],
+        cancellingTargetNames: Set<String> = [],
+        delay: Duration? = nil
     ) {
         self.root = root
         self.failure = failure
         self.failingTargetNames = failingTargetNames
+        self.cancellingTargetNames = cancellingTargetNames
+        self.delay = delay
     }
 
     func acquire(
@@ -30,6 +36,10 @@ private actor FileLocationsAccessSpy: SystemAccess {
         lifetime: Duration
     ) async throws -> any AccessLease {
         acquisitions.append(String(describing: target))
+        if let delay { try await Task.sleep(for: delay) }
+        if cancellingTargetNames.contains(where: { String(describing: target).contains($0) }) {
+            throw CancellationError()
+        }
         if let failure { throw failure }
         if failingTargetNames.contains(where: { String(describing: target).contains($0) }) {
             throw SystemAccessError.permissionDenied
@@ -356,10 +366,101 @@ final class FileLocationsTests: XCTestCase {
             documentsRootURL: root
         )
         await partial.check()
-        guard case .partial(let grantedAreas, let deniedAreas) = partial.state else {
+        guard case .partial(let grantedAreas, let deniedAreas, let unverifiedAreas) = partial.state else {
             return XCTFail("expected partial, got \(partial.state)")
         }
         XCTAssertTrue(grantedAreas.contains("Library"))
         XCTAssertEqual(deniedAreas, ["Wallet Passes"])
+        XCTAssertEqual(unverifiedAreas, [])
+    }
+
+    @MainActor
+    func testPrivilegedAccessModelCancelledSubProbeIsUnverifiedNotFailure() async throws {
+        let root = try makeTemporaryDirectory()
+        // Device shape 2026-12-25: some areas granted, one denied, one
+        // sub-probe cancelled. The cancelled area must not flip the
+        // granted ones or surface as the overall error.
+        let model = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(
+                root: root,
+                failingTargetNames: ["passes"],
+                cancellingTargetNames: ["systemGroup"]
+            ),
+            documentsRootURL: root
+        )
+        await model.check()
+        guard case .partial(let grantedAreas, let deniedAreas, let unverifiedAreas) = model.state else {
+            return XCTFail("expected partial, got \(model.state)")
+        }
+        XCTAssertTrue(grantedAreas.contains("Library"))
+        XCTAssertTrue(grantedAreas.contains("App Groups"))
+        XCTAssertEqual(deniedAreas, ["Wallet Passes"])
+        XCTAssertEqual(unverifiedAreas, ["MobileGestalt"])
+    }
+
+    @MainActor
+    func testPrivilegedAccessModelAllCancelledIsUnverifiedNotNotGranted() async throws {
+        let root = try makeTemporaryDirectory()
+        let model = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(
+                root: root,
+                cancellingTargetNames: ["privateDirectory", "systemGroup", "passes"]
+            ),
+            documentsRootURL: root
+        )
+        await model.check()
+        guard case .unverified(let deniedAreas, let unverifiedAreas, _) = model.state else {
+            return XCTFail("expected unverified, got \(model.state)")
+        }
+        XCTAssertEqual(deniedAreas, [])
+        XCTAssertEqual(unverifiedAreas.count, 5)
+    }
+
+    @MainActor
+    func testPrivilegedAccessModelCallerCancellationDoesNotLatchFailure() async throws {
+        let root = try makeTemporaryDirectory()
+        // The banner's SwiftUI task is cancelled when the view
+        // disappears mid-probe; the probe itself must still reach a
+        // real verdict instead of latching CancellationError.
+        let model = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(root: root, delay: .milliseconds(150)),
+            documentsRootURL: root
+        )
+        let task = Task { await model.check() }
+        task.cancel()
+        await task.value
+        guard case .granted = model.state else {
+            return XCTFail("expected granted despite caller cancellation, got \(model.state)")
+        }
+    }
+
+    @MainActor
+    func testPrivilegedAccessAggregateCombinations() {
+        // All granted.
+        XCTAssertEqual(
+            PrivilegedAccessModel.aggregate(
+                granted: ["Library"], denied: [], unverified: [],
+                routeName: "hotd0g", firstFailure: ""),
+            .granted(routeName: "hotd0g"))
+        // Some granted: partial, never the reinstall verdict.
+        XCTAssertEqual(
+            PrivilegedAccessModel.aggregate(
+                granted: ["Library"], denied: ["Wallet Passes"], unverified: ["MobileGestalt"],
+                routeName: "hotd0g", firstFailure: "denied"),
+            .partial(grantedAreas: ["Library"], deniedAreas: ["Wallet Passes"],
+                     unverifiedAreas: ["MobileGestalt"]))
+        // None granted but verdict incomplete: unverified, not notGranted.
+        XCTAssertEqual(
+            PrivilegedAccessModel.aggregate(
+                granted: [], denied: ["Library"], unverified: ["MobileGestalt"],
+                routeName: "hotd0g", firstFailure: "denied"),
+            .unverified(deniedAreas: ["Library"], unverifiedAreas: ["MobileGestalt"],
+                        message: "denied"))
+        // Every area really denied: only then notGranted.
+        XCTAssertEqual(
+            PrivilegedAccessModel.aggregate(
+                granted: [], denied: ["Library", "App Groups"], unverified: [],
+                routeName: "hotd0g", firstFailure: "denied"),
+            .notGranted(message: "denied"))
     }
 }

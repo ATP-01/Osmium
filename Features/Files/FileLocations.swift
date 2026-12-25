@@ -628,7 +628,13 @@ final class PrivilegedAccessModel {
         /// Some areas work and some do not: the certificate clearly
         /// grants something, so a bundle-ID reinstall prescription would
         /// be wrong. Area names are proper nouns, shown as-is.
-        case partial(grantedAreas: [String], deniedAreas: [String])
+        /// `unverifiedAreas` were cancelled or timed out before a real
+        /// verdict; they are neither granted nor denied.
+        case partial(grantedAreas: [String], deniedAreas: [String], unverifiedAreas: [String])
+        /// No area granted yet, but at least one probe never reached a
+        /// verdict (cancelled / timed out), so "not granted" — and the
+        /// reinstall prescription that comes with it — would be a guess.
+        case unverified(deniedAreas: [String], unverifiedAreas: [String], message: String)
         case notGranted(message: String)
     }
 
@@ -655,35 +661,62 @@ final class PrivilegedAccessModel {
     func check() async {
         guard !isChecking else { return }
         isChecking = true
-        defer { isChecking = false }
         state = .checking
+        // Shield the probe from caller cancellation. The banner's
+        // SwiftUI `.task` is cancelled whenever the view disappears or
+        // its identity changes; device evidence 2026-12-25 showed that
+        // cancellation landing mid-probe converted already-granted
+        // areas (Library, App Groups — grants visible in the bridge
+        // log) into a latched total-failure verdict carrying
+        // CancellationError. An unstructured task does not inherit
+        // cancellation, so the probe always reaches a real per-area
+        // verdict and the banner never latches a cancelled state.
+        let probe = Task { @MainActor in
+            await self.performCheck()
+        }
+        await probe.value
+        isChecking = false
+    }
+
+    private enum ProbeKind {
+        case location(FileLocationAccess, path: String)
+        case target(AccessTarget, directory: [String])
+    }
+
+    private func performCheck() async {
         // Probe a subset of independent areas: a single Library result
         // cannot distinguish "no privilege at all" from "partial
         // privilege", and the remedies for those are different.
-        let probes: [(name: String, access: FileLocationAccess, path: String)] = [
-            ("Library", .privateDirectory(rootPath: "/private/var/mobile/Library"),
-             "/private/var/mobile/Library"),
-            ("App Groups", .privateDirectory(rootPath: "/private/var/mobile/Containers/Shared/AppGroup"),
-             "/private/var/mobile/Containers/Shared/AppGroup"),
-            ("MobileGestalt", .privateDirectory(rootPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"),
-             "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"),
-            ("Wallet Passes", .passes(rootPath: "/private/var/mobile/Library/Passes/Cards"),
-             "/private/var/mobile/Library/Passes/Cards"),
-            ("App Data", .privateDirectory(rootPath: "/private/var/mobile/Containers/Data/Application"),
-             "/private/var/mobile/Containers/Data/Application")
+        // MobileGestalt is probed through its dedicated system-group
+        // target (the exact cache container the MG engine acquires),
+        // not the SystemGroup ancestor root: on device the ancestor
+        // root gets no scope at all while the cache container itself
+        // is reachable, so the root probe reported a false denial.
+        let probes: [(name: String, kind: ProbeKind)] = [
+            ("Library", .location(
+                .privateDirectory(rootPath: "/private/var/mobile/Library"),
+                path: "/private/var/mobile/Library")),
+            ("App Groups", .location(
+                .privateDirectory(rootPath: "/private/var/mobile/Containers/Shared/AppGroup"),
+                path: "/private/var/mobile/Containers/Shared/AppGroup")),
+            ("MobileGestalt", .target(
+                .systemGroup("systemgroup.com.apple.mobilegestaltcache"),
+                directory: ["Library", "Caches"])),
+            ("Wallet Passes", .location(
+                .passes(rootPath: "/private/var/mobile/Library/Passes/Cards"),
+                path: "/private/var/mobile/Library/Passes/Cards")),
+            ("App Data", .location(
+                .privateDirectory(rootPath: "/private/var/mobile/Containers/Data/Application"),
+                path: "/private/var/mobile/Containers/Data/Application"))
         ]
         var granted: [String] = []
         var denied: [String] = []
+        var unverified: [String] = []
         var routeName: String?
         var firstFailure: String?
         for probe in probes {
             do {
-                let lease = try await PrivilegedDirectoryAccess.acquire(
-                    access: probe.access,
-                    path: probe.path,
-                    using: access,
-                    route: routes.route
-                )
+                let lease = try await acquire(probe.kind)
                 do {
                     _ = try await lease.list()
                     if routeName == nil { routeName = lease.route.displayName }
@@ -693,19 +726,81 @@ final class PrivilegedAccessModel {
                     await lease.close()
                     throw error
                 }
+            } catch is CancellationError {
+                // A cancelled sub-probe (timeout race loser, engine
+                // cancellation check after a grant) is no verdict at
+                // all: record this area unverified, never let it flip
+                // granted areas or surface as the overall error.
+                unverified.append(probe.name)
+            } catch SystemAccessError.timedOut {
+                unverified.append(probe.name)
+                if firstFailure == nil {
+                    firstFailure = SystemAccessError.timedOut.localizedDescription
+                }
             } catch {
                 denied.append(probe.name)
                 if firstFailure == nil { firstFailure = error.localizedDescription }
             }
         }
-        if denied.isEmpty {
-            state = .granted(routeName: routeName ?? routes.route.displayName)
-        } else if granted.isEmpty {
-            state = .notGranted(message: firstFailure ?? "")
-        } else {
-            state = .partial(grantedAreas: granted, deniedAreas: denied)
-        }
+        state = Self.aggregate(
+            granted: granted,
+            denied: denied,
+            unverified: unverified,
+            routeName: routeName ?? routes.route.displayName,
+            firstFailure: firstFailure ?? ""
+        )
         lastLogLine = readLastLogLine()
+    }
+
+    private func acquire(_ kind: ProbeKind) async throws -> any AccessLease {
+        switch kind {
+        case .location(let locationAccess, let path):
+            return try await PrivilegedDirectoryAccess.acquire(
+                access: locationAccess,
+                path: path,
+                using: access,
+                route: routes.route
+            )
+        case .target(let target, let directory):
+            return try await access.acquire(
+                target,
+                directory: directory,
+                actions: [.list, .read],
+                route: routes.route,
+                timeout: .seconds(12),
+                lifetime: .seconds(60)
+            )
+        }
+    }
+
+    /// Pure aggregation, split out so tests can pin every combination.
+    /// The reinstall-with-certificate-ID verdict (`notGranted`) is only
+    /// reached when every area was really probed and really denied.
+    static func aggregate(
+        granted: [String],
+        denied: [String],
+        unverified: [String],
+        routeName: String,
+        firstFailure: String
+    ) -> State {
+        if denied.isEmpty && unverified.isEmpty {
+            return .granted(routeName: routeName)
+        }
+        if !granted.isEmpty {
+            return .partial(
+                grantedAreas: granted,
+                deniedAreas: denied,
+                unverifiedAreas: unverified
+            )
+        }
+        if !unverified.isEmpty {
+            return .unverified(
+                deniedAreas: denied,
+                unverifiedAreas: unverified,
+                message: firstFailure
+            )
+        }
+        return .notGranted(message: firstFailure)
     }
 
     private func readLastLogLine() -> String? {
