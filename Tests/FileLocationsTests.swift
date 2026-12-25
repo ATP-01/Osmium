@@ -141,12 +141,6 @@ final class FileLocationsTests: XCTestCase {
              ["ABC", "Documents"]),
             ("/private/var/mobile/Containers/Shared/AppGroup",
              "/private/var/mobile/Containers/Shared/AppGroup/ABC",
-             ["ABC"]),
-            ("/private/var/containers/Shared/SystemGroup",
-             "/private/var/containers/Shared/SystemGroup/systemgroup.example",
-             ["systemgroup.example"]),
-            ("/private/var/containers/Bundle/Application",
-             "/private/var/containers/Bundle/Application/ABC",
              ["ABC"])
         ] {
             let mapped = try PrivilegedDirectoryAccess.request(
@@ -159,6 +153,49 @@ final class FileLocationsTests: XCTestCase {
             }
             XCTAssertEqual(granted, root)
             XCTAssertEqual(mapped.directory, expectedDirectory)
+        }
+
+        // Structural roots are never granted themselves (no scope on
+        // device); a deep path grants the first container below the
+        // root and walks the remainder inside that grant.
+        for (root, leaf, expectedGrant, expectedDirectory) in [
+            ("/private/var/containers/Shared/SystemGroup",
+             "/private/var/containers/Shared/SystemGroup/systemgroup.example",
+             "/private/var/containers/Shared/SystemGroup/systemgroup.example",
+             [String]()),
+            ("/private/var/containers/Shared/SystemGroup",
+             "/private/var/containers/Shared/SystemGroup/systemgroup.example/Library",
+             "/private/var/containers/Shared/SystemGroup/systemgroup.example",
+             ["Library"]),
+            ("/private/var/containers/Bundle/Application",
+             "/private/var/containers/Bundle/Application/ABC",
+             "/private/var/containers/Bundle/Application/ABC",
+             [String]()),
+            ("/private/var/containers/Bundle/Application",
+             "/private/var/containers/Bundle/Application/ABC/App.app",
+             "/private/var/containers/Bundle/Application/ABC",
+             ["App.app"])
+        ] {
+            let mapped = try PrivilegedDirectoryAccess.request(
+                access: .privateDirectory(rootPath: root),
+                path: leaf,
+                route: .auto
+            )
+            guard case .privateDirectory(let granted) = mapped.target else {
+                return XCTFail("expected privateDirectory target for \(leaf)")
+            }
+            XCTAssertEqual(granted, expectedGrant)
+            XCTAssertEqual(mapped.directory, expectedDirectory)
+        }
+
+        // The exact structural root itself must refuse, never acquire.
+        for root in ["/private/var/containers/Shared/SystemGroup",
+                     "/private/var/containers/Bundle/Application"] {
+            XCTAssertThrowsError(try PrivilegedDirectoryAccess.request(
+                access: .privateDirectory(rootPath: root),
+                path: root,
+                route: .auto
+            ))
         }
 
         let passes = FileLocationAccess.passes(
