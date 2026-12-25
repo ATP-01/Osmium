@@ -757,13 +757,19 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                         fileName: planned.resource.fileName,
                         cardsRoot: lease.cardsRootURL
                     )
+                    // Intent-first: in-place writes can tear if the
+                    // process dies mid-file; the journal must name
+                    // the target before mutation so recovery rolls
+                    // it back from backup instead of blocking.
+                    journal.writtenTargets.append(entryKey(.artwork, planned.resource.fileName))
+                    journal.updatedAt = Date()
+                    try await journalStore.save(journal)
                     try await fileAccess.writeRegularFileAtomically(
                         data: planned.data,
                         to: targetURL,
                         within: lease.cardsRootURL,
                         permissions: planned.resource.posixPermissions
                     )
-                    journal.writtenTargets.append(entryKey(.artwork, planned.resource.fileName))
                     journal.updatedAt = Date()
                     try await journalStore.save(journal)
                 }
@@ -778,13 +784,15 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                         target: cache.target,
                         cardsRoot: lease.cardsRootURL
                     )
+                    journal.writtenTargets.append(entryKey(.cache, cache.target.canonicalKey))
+                    journal.updatedAt = Date()
+                    try await journalStore.save(journal)
                     try await fileAccess.writeRegularFileAtomically(
                         data: WalletCacheConstants.invalidationMarkerData,
                         to: targetURL,
                         within: lease.cardsRootURL,
                         permissions: cache.posixPermissions
                     )
-                    journal.writtenTargets.append(entryKey(.cache, cache.target.canonicalKey))
                     journal.updatedAt = Date()
                     try await journalStore.save(journal)
                 }
@@ -1190,6 +1198,9 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                         fileName: action.entry.target,
                         cardsRoot: lease.cardsRootURL
                     )
+                    journal.writtenTargets.append(entryKey(.artwork, action.entry.target))
+                    journal.updatedAt = Date()
+                    try await journalStore.save(journal)
                     if action.entry.afterExisted, let payload = action.payload {
                         try await fileAccess.writeRegularFileAtomically(
                             data: payload,
@@ -1200,7 +1211,6 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                     } else {
                         try await fileAccess.removeRegularFileIfPresent(at: targetURL, within: lease.cardsRootURL)
                     }
-                    journal.writtenTargets.append(entryKey(.artwork, action.entry.target))
                     journal.updatedAt = Date()
                     try await journalStore.save(journal)
                 }
@@ -1218,6 +1228,9 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                         target: cacheTarget,
                         cardsRoot: lease.cardsRootURL
                     )
+                    journal.writtenTargets.append(entryKey(.cache, action.entry.target))
+                    journal.updatedAt = Date()
+                    try await journalStore.save(journal)
                     if action.entry.afterExisted, let payload = action.payload {
                         try await fileAccess.writeRegularFileAtomically(
                             data: payload,
@@ -1228,7 +1241,6 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                     } else {
                         try await fileAccess.removeRegularFileIfPresent(at: targetURL, within: lease.cardsRootURL)
                     }
-                    journal.writtenTargets.append(entryKey(.cache, action.entry.target))
                     journal.updatedAt = Date()
                     try await journalStore.save(journal)
                 }
@@ -1596,6 +1608,7 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
             var allMatchBefore = true
             var allMatchAfter = true
             var allKnownState = true
+            var unknownKeys: [String] = []
             var observations: [String] = []
 
             for entry in journal.entries {
@@ -1606,9 +1619,20 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                 if !isAfter { allMatchAfter = false }
                 if !isBefore && !isAfter {
                     allKnownState = false
+                    unknownKeys.append(entryKey(entry.kind, entry.target))
                     observations.append("\(entry.target): observed=\(snap.sha256?.prefix(12) ?? "absent")")
                 }
             }
+
+            // In-place writes can tear mid-file if the process dies:
+            // the target is then neither before nor after, but the
+            // intent-first journal named it in writtenTargets before
+            // mutation, so it is our torn write, not external
+            // modification — roll it back from backup. Unknown
+            // targets the journal never claimed still block.
+            let tornOnlyWritten = !unknownKeys.isEmpty
+                && unknownKeys.allSatisfy { journal.writtenTargets.contains($0) }
+            let canRollBack = allKnownState || tornOnlyWritten
 
             if journal.phase == .rollingBack {
                 if allMatchBefore {
@@ -1620,9 +1644,14 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                     try await journalStore.save(journal)
                     await updateLinkedTask(taskID: journal.taskID, state: .failed, resultVersionID: nil, errorSummary: journal.errorMessage)
                     return .rolledBack(journal)
-                } else if allKnownState {
+                } else if canRollBack {
                     var rollbackCopy = journal
                     rollbackCopy.writtenTargets = journal.entries.map { entryKey($0.kind, $0.target) }
+                    // Intent-first: persist the rollback claim before
+                    // rewriting, so a crash mid-rollback is recognized
+                    // as our torn write, not external modification.
+                    rollbackCopy.phase = .rollingBack
+                    try await journalStore.save(rollbackCopy)
                     try await performVerifiedRollback(journal: rollbackCopy, lease: lease)
                     journal.phase = .failed
                     journal.subStage = .finalized
@@ -1703,11 +1732,13 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                 return .rolledBack(journal)
             }
 
-            if allKnownState && journal.phase != .prepared {
+            if canRollBack && journal.phase != .prepared {
                 // Partial write (some files updated to `after`, others still `before`):
                 // cleanly roll back all entries to verified `before` state.
                 var rollbackCopy = journal
                 rollbackCopy.writtenTargets = journal.entries.map { entryKey($0.kind, $0.target) }
+                rollbackCopy.phase = .rollingBack
+                try await journalStore.save(rollbackCopy)
                 try await performVerifiedRollback(journal: rollbackCopy, lease: lease)
                 journal.phase = .failed
                 journal.subStage = .finalized
