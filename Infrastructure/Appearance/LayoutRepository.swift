@@ -548,10 +548,10 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
             commitDirection: .restoreCommit,
             recordAutoSnapshotLabel: nil,
             note: "Restore original baseline IconState.plist",
-            deleteDesiredWhenTargetAbsent: true,
             expectedPageCount: pageCount,
             expectedAppCount: appCount,
-            expectedWidgetCount: widgetCount
+            expectedWidgetCount: widgetCount,
+            deleteDesiredWhenTargetAbsent: true
         )
     }
 
