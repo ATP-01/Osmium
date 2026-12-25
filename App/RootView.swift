@@ -230,9 +230,9 @@ private struct TabNavigationHost: View {
         case .statusAppearance:
             StatusAppearanceModuleView(services: container.systemTweaks)
         case .homeIcons:
-            HomeIconsModuleView(draftStore: container.moduleDraftStore)
+            HomeIconsModuleView(services: container.appearanceServices)
         case .wallpapersCarPlay:
-            WallpapersCarPlayModuleView(draftStore: container.moduleDraftStore)
+            WallpapersCarPlayModuleView(services: container.appearanceServices)
         case .audioCapture:
             AudioCaptureModuleView(
                 model: AudioCaptureViewModel(
@@ -265,11 +265,11 @@ private struct TabNavigationHost: View {
         case .camera:
             CameraModuleView(services: container.systemTweaks)
         case .systemAccess:
-            SystemAccessModuleView(container: container, draftStore: container.moduleDraftStore)
+            SystemAccessModuleView(container: container)
         case .pairingDiagnostics:
             PairingDiagnosticsModuleView(container: container)
         case .shortcutsShare:
-            ShortcutsShareModuleView(draftStore: container.moduleDraftStore)
+            ShortcutsShareModuleView(container: container)
         }
     }
 }

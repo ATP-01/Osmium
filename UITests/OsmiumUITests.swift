@@ -409,14 +409,48 @@ final class OsmiumUITests: XCTestCase {
 
         let detail = app.descendants(matching: .any)[detailID].firstMatch
         XCTAssertTrue(detail.waitForExistence(timeout: 5), "Detail view \(detailID) should load")
-        if ["statusAppearance", "mobileGestalt", "systemTweaks", "camera"].contains(String(detailID.split(separator: ".").last ?? "")) {
-            XCTAssertTrue(app.descendants(matching: .any)["tweaks.authorization"].firstMatch.waitForExistence(timeout: 3))
-            XCTAssertFalse(app.buttons["tweaks.apply"].exists)
-            if rowID == "module.row.mobileGestalt" {
-                XCTAssertTrue(app.buttons["gestalt.inspect"].exists)
+        let detailKey = String(detailID.split(separator: ".").last ?? "")
+        if detailKey == "statusAppearance" {
+            let destinations = [
+                ("status.config", "Status Bar", "状态栏"),
+                ("status.glass", "Liquid Glass", "液态玻璃"),
+                ("status.badges", "App Badges", "应用角标")
+            ]
+            for (identifier, english, chinese) in destinations {
+                let link = app.buttons[identifier].firstMatch
+                XCTAssertTrue(link.waitForExistence(timeout: 5), "Missing \(identifier)")
+                XCTAssertTrue(link.isHittable)
+                XCTAssertFalse(app.buttons["tweaks.apply"].exists)
+                link.tap()
+                let title = NSPredicate(format: "identifier IN %@", [english, chinese])
+                XCTAssertTrue(app.navigationBars.matching(title).firstMatch.waitForExistence(timeout: 5),
+                              "Wrong destination for \(identifier)")
+                navigateBack(in: app)
+                XCTAssertTrue(detail.waitForExistence(timeout: 5))
             }
+        } else if ["mobileGestalt", "systemTweaks", "camera"].contains(detailKey) {
+            #if targetEnvironment(simulator)
+            let failure = NSPredicate(
+                format: "label MATCHES %@",
+                #"(?s).+ could not acquire the target \(code -[0-9]+\): \S.*"#
+            )
+            let feedback = app.staticTexts.matching(failure).firstMatch
+            XCTAssertTrue(feedback.waitForExistence(timeout: 10),
+                          "Missing access failure on \(detailKey): \(app.staticTexts.debugDescription)")
+            #endif
+            XCTAssertFalse(app.buttons["tweaks.apply"].exists)
         } else {
             XCTAssertTrue(detail.cells.count >= 2 || app.cells.count >= 2 || app.switches.count > 0)
+        }
+
+        if ["statusAppearance", "mobileGestalt", "systemTweaks", "camera"].contains(detailKey) {
+            let inspect = app.buttons["gestalt.inspect"].firstMatch
+            if detailKey == "mobileGestalt" {
+                XCTAssertTrue(inspect.waitForExistence(timeout: 5))
+                XCTAssertTrue(inspect.isEnabled && inspect.isHittable)
+            } else {
+                XCTAssertFalse(inspect.exists)
+            }
         }
 
         if let screenshotName {

@@ -19,8 +19,16 @@ public final class AppContainer {
     public let documentFileService: DocumentFileService
     public let walletStore: any WalletStoreProtocol
     public let moduleDraftStore: ModuleDraftStore
+    public let appearanceServices: AppearanceServices?
     public let appToolboxService: AppToolboxService
     public let mediaServices: MediaEngineServices
+    let connectivitySessionLog: ConnectivitySessionLog
+    let connectivityConsoleController: ConnectivityConsoleController
+    let connectivityDiagnosticsEngine: ConnectivityDiagnosticsEngine
+    public let pairingSession: DevicePairingSession
+    public let intentPolicyStore: any IntentPolicyStore
+    public let intentDispatcher: IntentDispatcher
+    public let importInboxes: [ImportInbox]
 
     /// viewer/editor engines. Built once so every page shares the same codec,
     /// patcher and journal bridge.
@@ -64,9 +72,15 @@ public final class AppContainer {
         documentsRootURL: URL? = nil,
         walletRootAccess: (any WalletPassesRootAccess)? = nil,
         systemAccess: (any SystemTweakAccessProvider)? = nil,
+        appearanceAuthorization: (any AppearanceAuthorizationProvider)? = nil,
+        appearanceHooks: AppearanceServiceHooks = AppearanceServiceHooks(),
         appRootAccessProvider: (any AppRootAccessProvider)? = nil,
         mediaRootProvider: (any MediaRootProviding)? = nil,
-        mediaCaptureProvider: (any NotificationCaptureProviding)? = nil
+        mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
+        pairingSession: DevicePairingSession? = nil,
+        intentPolicyStore: (any IntentPolicyStore)? = nil,
+        intentDispatcher: IntentDispatcher? = nil,
+        importInboxes: [ImportInbox]? = nil
     ) {
         self.paths = paths
         let resolvedDocs = documentsRootURL ?? DocumentFileService.defaultDocumentsDirectory()
@@ -82,6 +96,20 @@ public final class AppContainer {
             taskStore: taskStore, journalStore: journalStore, coordinator: taskCoordinator
         )
         self.systemTweaks = systemAccess.map { SystemTweakServices(access: $0, context: context) }
+        if let authorizer = appearanceAuthorization?.appearanceAuthorizer() {
+            self.appearanceServices = AppearanceServices(
+                authorizer: authorizer,
+                paths: paths,
+                blobStore: blobStore,
+                versionStore: versionStore,
+                journalStore: journalStore,
+                coordinator: taskCoordinator,
+                deviceID: systemAccess?.deviceID ?? "local-device",
+                hooks: appearanceHooks
+            )
+        } else {
+            self.appearanceServices = nil
+        }
         self.walletStore = WalletStore(
             paths: paths,
             rootAccess: DeviceWalletRootAccess(provider: walletRootAccess),
@@ -129,28 +157,81 @@ public final class AppContainer {
             coordinator: taskCoordinator,
             rootAccessProvider: appRootAccessProvider
         )
-        self.mediaServices = MediaEngineServices(
+        let mediaServices = MediaEngineServices(
             paths: paths,
             journalStore: journalStore,
             blobStore: blobStore,
             rootProvider: mediaRootProvider,
             captureProvider: mediaCaptureProvider
         )
+        self.mediaServices = mediaServices
+        let resolvedIntentPolicyStore = intentPolicyStore ?? UserDefaultsIntentPolicyStore()
+        self.intentPolicyStore = resolvedIntentPolicyStore
+        self.intentDispatcher = intentDispatcher ?? IntentDispatcher(policyStore: resolvedIntentPolicyStore)
+        self.pairingSession = pairingSession ?? DevicePairingSession(
+            store: DevicePairingStore(
+                directory: paths.stateDirectory.appendingPathComponent("Connectivity/Pairing", isDirectory: true),
+                device: systemAccess?.deviceID
+                    ?? UIDevice.current.identifierForVendor?.uuidString
+                    ?? "local-device"
+            ),
+            hostModel: UIDevice.current.model
+        )
+        if let importInboxes {
+            self.importInboxes = importInboxes
+        } else if let sharedContainer = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.atp01.osmium"
+        ) {
+            self.importInboxes = ImportAttachmentKind.allCases.map {
+                try! ImportInbox(container: sharedContainer, namespace: "default", kind: $0)
+            }
+        } else {
+            self.importInboxes = []
+        }
+        let sessionLog = ConnectivitySessionLog(
+            directory: paths.stateDirectory.appendingPathComponent("Connectivity/Logs", isDirectory: true)
+        )
+        self.connectivitySessionLog = sessionLog
+        self.connectivityConsoleController = ConnectivityConsoleController(
+            captureStore: mediaServices.captureStore,
+            sessionLog: sessionLog
+        )
+        self.connectivityDiagnosticsEngine = ConnectivityDiagnosticsEngine(
+            environment: ConnectivityDiagnosticsEnvironment(
+                documentsRootURL: resolvedDocs,
+                scratchDirectory: paths.stateDirectory.appendingPathComponent("Connectivity/Scratch", isDirectory: true),
+                storagePaths: paths,
+                versionStore: versionStore,
+                journalStore: journalStore,
+                blobStore: blobStore,
+                sessionLog: sessionLog
+            )
+        )
     }
 
     public static func makeDefault(
         walletRootAccess: (any WalletPassesRootAccess)? = nil,
         systemAccess: (any SystemTweakAccessProvider)? = nil,
+        appearanceAuthorization: (any AppearanceAuthorizationProvider)? = nil,
         appRootAccessProvider: (any AppRootAccessProvider)? = nil,
         mediaRootProvider: (any MediaRootProviding)? = nil,
-        mediaCaptureProvider: (any NotificationCaptureProviding)? = nil
+        mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
+        pairingSession: DevicePairingSession? = nil,
+        intentPolicyStore: (any IntentPolicyStore)? = nil,
+        intentDispatcher: IntentDispatcher? = nil,
+        importInboxes: [ImportInbox]? = nil
     ) -> AppContainer {
         makeDefault(
             walletRootAccess: walletRootAccess,
             systemAccess: systemAccess,
+            appearanceAuthorization: appearanceAuthorization,
             appRootAccessProvider: appRootAccessProvider,
             mediaRootProvider: mediaRootProvider,
             mediaCaptureProvider: mediaCaptureProvider,
+            pairingSession: pairingSession,
+            intentPolicyStore: intentPolicyStore,
+            intentDispatcher: intentDispatcher,
+            importInboxes: importInboxes,
             resolvePaths: { try StoragePaths.defaultApplicationSupport() }
         )
     }
@@ -158,9 +239,14 @@ public final class AppContainer {
     static func makeDefault(
         walletRootAccess: (any WalletPassesRootAccess)? = nil,
         systemAccess: (any SystemTweakAccessProvider)?,
+        appearanceAuthorization: (any AppearanceAuthorizationProvider)? = nil,
         appRootAccessProvider: (any AppRootAccessProvider)? = nil,
         mediaRootProvider: (any MediaRootProviding)? = nil,
         mediaCaptureProvider: (any NotificationCaptureProviding)? = nil,
+        pairingSession: DevicePairingSession? = nil,
+        intentPolicyStore: (any IntentPolicyStore)? = nil,
+        intentDispatcher: IntentDispatcher? = nil,
+        importInboxes: [ImportInbox]? = nil,
         resolvePaths: () throws -> StoragePaths
     ) -> AppContainer {
         do {
@@ -170,9 +256,14 @@ public final class AppContainer {
                 paths: paths,
                 walletRootAccess: walletRootAccess,
                 systemAccess: systemAccess,
+                appearanceAuthorization: appearanceAuthorization,
                 appRootAccessProvider: appRootAccessProvider,
                 mediaRootProvider: mediaRootProvider,
-                mediaCaptureProvider: mediaCaptureProvider
+                mediaCaptureProvider: mediaCaptureProvider,
+                pairingSession: pairingSession,
+                intentPolicyStore: intentPolicyStore,
+                intentDispatcher: intentDispatcher,
+                importInboxes: importInboxes
             )
         } catch {
             let fallback = StoragePaths(
@@ -183,9 +274,14 @@ public final class AppContainer {
                 paths: fallback,
                 walletRootAccess: walletRootAccess,
                 systemAccess: systemAccess,
+                appearanceAuthorization: appearanceAuthorization,
                 appRootAccessProvider: appRootAccessProvider,
                 mediaRootProvider: mediaRootProvider,
-                mediaCaptureProvider: mediaCaptureProvider
+                mediaCaptureProvider: mediaCaptureProvider,
+                pairingSession: pairingSession,
+                intentPolicyStore: intentPolicyStore,
+                intentDispatcher: intentDispatcher,
+                importInboxes: importInboxes
             )
             container.lastErrorMessage = error.localizedDescription
             return container
@@ -195,6 +291,10 @@ public final class AppContainer {
     public func bootstrap() async {
         guard !isBootstrapped else { return }
         isBootstrapped = true
+
+        #if canImport(AppIntents)
+        ConnectivityIntentRuntime.shared.installDispatcher(intentDispatcher)
+        #endif
 
         _ = await taskCoordinator.addObserver { [weak self] in
             guard let self else { return }

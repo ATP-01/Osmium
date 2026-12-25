@@ -1,0 +1,487 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Wallpapers & CarPlay
+
+public struct WallpapersCarPlayModuleView: View {
+    @State private var packageModel: WallpaperPackageModel
+    @State private var videoModel: WallpaperVideoModel
+    @State private var carPlayModel: CarPlayModel
+
+    @State private var importingPack = false
+    @State private var importingVideo = false
+    @State private var importingSlotImage = false
+    @State private var importFailure: String?
+    @State private var pendingPackApply: WallpaperPack?
+    @State private var pendingDelete: WallpaperPack?
+    @State private var pendingUninstall: WallpaperPack?
+    @State private var confirmRestoreWallpapers = false
+    @State private var confirmRestoreAllSlots = false
+    @State private var pendingSlotRestore: String?
+
+    public init(services: AppearanceServices?) {
+        _packageModel = State(initialValue: WallpaperPackageModel(services: services))
+        _videoModel = State(initialValue: WallpaperVideoModel(services: services))
+        _carPlayModel = State(initialValue: CarPlayModel(services: services))
+    }
+
+    private var busy: Bool { packageModel.busy || videoModel.busy || carPlayModel.busy }
+
+    private var dirty: Bool { videoModel.dirty || carPlayModel.dirty }
+
+    private var canApply: Bool {
+        let videoReady = !videoModel.dirty || videoModel.canGenerate
+        let carPlayReady = !carPlayModel.dirty || carPlayModel.canApply
+        return dirty && videoReady && carPlayReady && !busy
+    }
+
+    private var feedbackFailure: String? {
+        importFailure ?? packageModel.failure ?? videoModel.failure ?? carPlayModel.failure
+    }
+
+    private var feedbackMessage: String? {
+        feedbackFailure == nil
+            ? (carPlayModel.message ?? videoModel.message ?? packageModel.message)
+            : nil
+    }
+
+    public var body: some View {
+        List {
+            if packageModel.authorized {
+                packSection
+                videoSection
+                carPlaySection
+            } else {
+                AppearanceAuthorizationRow()
+            }
+        }
+        .accessibilityIdentifier("module.detail.wallpapersCarPlay")
+        .navigationTitle("module.d6.wallpapers_carplay")
+        .navigationBarTitleDisplayMode(.inline)
+        .appearanceChrome(
+            busy: busy,
+            dirty: dirty,
+            canApply: canApply,
+            failure: feedbackFailure,
+            message: feedbackMessage,
+            onApply: {
+                Task {
+                    if videoModel.dirty { await videoModel.generateAndApply() }
+                    if carPlayModel.dirty { await carPlayModel.apply() }
+                }
+            },
+            onDiscard: {
+                videoModel.discard()
+                carPlayModel.discard()
+            },
+            onReload: {
+                Task {
+                    await packageModel.load()
+                    await videoModel.load()
+                    await carPlayModel.load()
+                }
+            }
+        )
+        .task {
+            await packageModel.load()
+            await videoModel.load()
+            await carPlayModel.load()
+        }
+        .fileImporter(isPresented: $importingPack, allowedContentTypes: [.zip, .data]) { result in
+            Task {
+                guard let services = packageModel.services else { return }
+                do {
+                    let directory = services.storageDirectory
+                        .appendingPathComponent("Imports", isDirectory: true)
+                    let copied = try appearanceCopyPickedFile(
+                        result,
+                        into: directory,
+                        limit: CustomizationFiles.maximumFile
+                    )
+                    defer { try? FileManager().removeItem(at: copied) }
+                    await packageModel.importArchive(at: copied)
+                    importFailure = packageModel.failure
+                } catch {
+                    importFailure = appearanceErrorText(error)
+                }
+            }
+        }
+        .fileImporter(isPresented: $importingVideo, allowedContentTypes: [.movie, .video], allowsMultipleSelection: true) { result in
+            Task {
+                guard let services = packageModel.services else { return }
+                do {
+                    let directory = services.storageDirectory
+                        .appendingPathComponent("VideoImports", isDirectory: true)
+                    let copied = try appearanceCopyPickedFiles(
+                        result,
+                        into: directory,
+                        limit: CustomizationFiles.maximumFile
+                    )
+                    await videoModel.addClips(copied)
+                    importFailure = videoModel.failure
+                } catch {
+                    importFailure = appearanceErrorText(error)
+                }
+            }
+        }
+        .fileImporter(isPresented: $importingSlotImage, allowedContentTypes: [.image]) { result in
+            do {
+                let (name, data) = try appearanceReadPickedData(result, limit: 24 * 1024 * 1024)
+                carPlayModel.setImage(data, name: name)
+                importFailure = nil
+            } catch {
+                importFailure = appearanceErrorText(error)
+            }
+        }
+        .confirmationDialog(
+            appearanceString("wallpapers.pack.confirm_apply", pendingPackApply?.name ?? ""),
+            isPresented: Binding(get: { pendingPackApply != nil }, set: { if !$0 { pendingPackApply = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(appearanceString("wallpapers.action.apply"), role: .destructive) {
+                if let pack = pendingPackApply {
+                    Task { await packageModel.apply(pack) }
+                }
+                pendingPackApply = nil
+            }
+            Button(appearanceString("common.cancel"), role: .cancel) { pendingPackApply = nil }
+        }
+        .confirmationDialog(
+            appearanceString("wallpapers.pack.confirm_delete", pendingDelete?.name ?? ""),
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(appearanceString("wallpapers.action.delete_local"), role: .destructive) {
+                if let pack = pendingDelete {
+                    Task { await packageModel.deleteLocal(pack) }
+                }
+                pendingDelete = nil
+            }
+            Button(appearanceString("common.cancel"), role: .cancel) { pendingDelete = nil }
+        }
+        .confirmationDialog(
+            appearanceString("wallpapers.pack.confirm_uninstall", pendingUninstall?.name ?? "", pendingUninstall?.installations.count ?? 0),
+            isPresented: Binding(get: { pendingUninstall != nil }, set: { if !$0 { pendingUninstall = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(appearanceString("wallpapers.action.uninstall"), role: .destructive) {
+                if let pack = pendingUninstall {
+                    Task { await packageModel.uninstall(pack) }
+                }
+                pendingUninstall = nil
+            }
+            Button(appearanceString("common.cancel"), role: .cancel) { pendingUninstall = nil }
+        }
+        .confirmationDialog(
+            appearanceString("wallpapers.confirm_restore_original"),
+            isPresented: $confirmRestoreWallpapers,
+            titleVisibility: .visible
+        ) {
+            Button(appearanceString("wallpapers.action.restore_original"), role: .destructive) {
+                Task { await packageModel.restoreOriginal() }
+            }
+            Button(appearanceString("common.cancel"), role: .cancel) {}
+        }
+        .confirmationDialog(
+            appearanceString("wallpapers.carplay.confirm_restore_all", carPlayModel.slots.filter(\.hasBackup).count),
+            isPresented: $confirmRestoreAllSlots,
+            titleVisibility: .visible
+        ) {
+            Button(appearanceString("wallpapers.carplay.action.restore_all"), role: .destructive) {
+                Task { await carPlayModel.restoreAll() }
+            }
+            Button(appearanceString("common.cancel"), role: .cancel) {}
+        }
+        .confirmationDialog(
+            appearanceString("wallpapers.carplay.confirm_restore_slot", pendingSlotRestore ?? ""),
+            isPresented: Binding(get: { pendingSlotRestore != nil }, set: { if !$0 { pendingSlotRestore = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(appearanceString("wallpapers.carplay.action.restore_slot"), role: .destructive) {
+                if let name = pendingSlotRestore {
+                    Task { await carPlayModel.restoreSlot(name) }
+                }
+                pendingSlotRestore = nil
+            }
+            Button(appearanceString("common.cancel"), role: .cancel) { pendingSlotRestore = nil }
+        }
+    }
+
+    // MARK: Packs
+
+    private var packSection: some View {
+        Section("wallpapers.section.packs") {
+            LabeledContent("wallpapers.pack_limit", value: ByteFormatter.format(Int64(CustomizationFiles.maximumFile)))
+            LabeledContent("wallpapers.total_limit", value: ByteFormatter.format(Int64(CustomizationFiles.maximumTotal)))
+
+            Button {
+                importingPack = true
+            } label: {
+                Label("wallpapers.action.import_pack", systemImage: "square.and.arrow.down")
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("wallpapers.importPack")
+
+            if packageModel.packs.isEmpty {
+                Text("wallpapers.pack.empty")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            ForEach(packageModel.packs) { pack in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        AppearanceThumbnail(data: packageModel.previews[pack.id], size: 44)
+                        VStack(alignment: .leading) {
+                            Text(pack.name)
+                            Text(appearanceString(
+                                "wallpapers.pack.summary",
+                                pack.descriptors.count,
+                                pack.installations.count
+                            ))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    HStack {
+                        Button {
+                            pendingPackApply = pack
+                        } label: {
+                            Label("wallpapers.action.apply", systemImage: "iphone.and.arrow.forward")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(busy)
+                        .accessibilityIdentifier("wallpapers.pack.apply.\(pack.id.uuidString)")
+
+                        Button(role: .destructive) {
+                            pendingDelete = pack
+                        } label: {
+                            Label("wallpapers.action.delete_local", systemImage: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(busy)
+                        .accessibilityIdentifier("wallpapers.pack.delete.\(pack.id.uuidString)")
+
+                        if pack.isApplied {
+                            Button(role: .destructive) {
+                                pendingUninstall = pack
+                            } label: {
+                                Label("wallpapers.action.uninstall", systemImage: "xmark.bin")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(busy)
+                            .accessibilityIdentifier("wallpapers.pack.uninstall.\(pack.id.uuidString)")
+                        }
+                    }
+                }
+            }
+
+            Button(role: .destructive) {
+                confirmRestoreWallpapers = true
+            } label: {
+                Label("wallpapers.action.restore_original", systemImage: "arrow.counterclockwise")
+            }
+            .disabled(busy || !packageModel.restorable)
+            .accessibilityIdentifier("wallpapers.restoreOriginal")
+        }
+    }
+
+    // MARK: Video
+
+    private var videoSection: some View {
+        Section("wallpapers.section.video") {
+            Picker("wallpapers.loop_mode", selection: Binding(
+                get: { videoModel.draft.autoReverses },
+                set: { videoModel.draft.autoReverses = $0 }
+            )) {
+                Text("wallpapers.loop.one_way").tag(false)
+                Text("wallpapers.loop.boomerang").tag(true)
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("wallpapers.video.loopMode")
+
+            Toggle("wallpapers.video.extend_limit", isOn: Binding(
+                get: { videoModel.draft.ignoreTwelveSecondLimit },
+                set: { videoModel.draft.ignoreTwelveSecondLimit = $0 }
+            ))
+            .disabled(busy)
+            .accessibilityIdentifier("wallpapers.video.extendLimit")
+
+            LabeledContent(
+                "wallpapers.max_clip",
+                value: appearanceString("wallpapers.video.limit_value", videoModel.bounds.effectiveMaxDuration)
+            )
+            LabeledContent("wallpapers.video.clip_limit", value: "\(WallpaperVideoBounds.maxVideosPerBatch)")
+
+            TextField("wallpapers.video.name", text: Binding(
+                get: { videoModel.draft.name },
+                set: { videoModel.draft.name = $0 }
+            ))
+            .disabled(busy)
+            .accessibilityIdentifier("wallpapers.video.name")
+
+            Button {
+                importingVideo = true
+            } label: {
+                Label("wallpapers.video.action.import", systemImage: "film")
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("wallpapers.video.import")
+
+            ForEach(videoModel.draft.clips) { clip in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(clip.url.lastPathComponent)
+                        Text(appearanceString("wallpapers.video.duration", clip.duration))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(role: .destructive) {
+                        videoModel.removeClip(clip)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("wallpapers.video.remove.\(clip.url.lastPathComponent)")
+                }
+            }
+
+            if let progress = videoModel.progress {
+                ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
+            }
+
+            Button {
+                Task { await videoModel.generate() }
+            } label: {
+                Label("wallpapers.video.action.generate", systemImage: "gearshape.2")
+            }
+            .disabled(!videoModel.canGenerate || busy)
+            .accessibilityIdentifier("wallpapers.video.generate")
+        }
+    }
+
+    // MARK: CarPlay
+
+    private var carPlaySection: some View {
+        Section("wallpapers.section.carplay") {
+            LabeledContent("wallpapers.carplay.slots", value: "\(carPlayModel.slots.count)")
+
+            Button {
+                Task { await carPlayModel.rescan() }
+            } label: {
+                Label("wallpapers.action.scan_slots", systemImage: "car.fill")
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("wallpapers.carplay.scan")
+
+            Picker("wallpapers.carplay.pixel_format", selection: Binding(
+                get: { carPlayModel.draft.order },
+                set: { carPlayModel.draft.order = $0 }
+            )) {
+                ForEach(CarPlayChannelOrder.allCases) { order in
+                    Text(order.label).tag(order)
+                }
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("wallpapers.carplay.order")
+
+            Picker("wallpapers.carplay.scope", selection: Binding(
+                get: { carPlayModel.draft.scope },
+                set: { carPlayModel.draft.scope = $0 }
+            )) {
+                ForEach(CarPlayScopeSelection.allCases) { scope in
+                    Text(LocalizedStringKey(scope.titleKey)).tag(scope)
+                }
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("wallpapers.carplay.scope")
+
+            if carPlayModel.draft.scope == .single {
+                Picker("wallpapers.carplay.single_slot", selection: Binding(
+                    get: { carPlayModel.draft.singleSlotFileName },
+                    set: { carPlayModel.draft.singleSlotFileName = $0 }
+                )) {
+                    Text("wallpapers.carplay.select_slot").tag("")
+                    ForEach(carPlayModel.slots) { slot in
+                        Text(slot.fileName).tag(slot.fileName)
+                    }
+                }
+                .disabled(busy)
+                .accessibilityIdentifier("wallpapers.carplay.singleSlot")
+            }
+
+            Button {
+                importingSlotImage = true
+            } label: {
+                Label("wallpapers.carplay.action.import_image", systemImage: "photo")
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("wallpapers.carplay.import")
+
+            if let data = carPlayModel.draft.imageData {
+                HStack {
+                    AppearanceThumbnail(data: data, size: 44)
+                    Text(carPlayModel.draft.imageName).font(.caption)
+                }
+            }
+
+            Button {
+                Task { await carPlayModel.previewAllTargets() }
+            } label: {
+                Label("wallpapers.carplay.action.preview", systemImage: "eye")
+            }
+            .disabled(busy || carPlayModel.draft.imageData == nil)
+            .accessibilityIdentifier("wallpapers.carplay.preview")
+
+            ForEach(carPlayModel.slots) { slot in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        AppearanceThumbnail(data: carPlayModel.previews[slot.fileName], size: 40)
+                        VStack(alignment: .leading) {
+                            Text(slot.fileName)
+                            Text(appearanceString(
+                                "wallpapers.carplay.slot.summary",
+                                slot.appearance.rawValue,
+                                slot.width ?? 0,
+                                slot.height ?? 0,
+                                ByteFormatter.format(Int64(slot.bytes))
+                            ))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    HStack {
+                        Button {
+                            Task { await carPlayModel.preview(slotFileName: slot.fileName) }
+                        } label: {
+                            Label("wallpapers.carplay.action.preview_slot", systemImage: "eye")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(busy || carPlayModel.draft.imageData == nil)
+                        .accessibilityIdentifier("wallpapers.carplay.previewSlot.\(slot.fileName)")
+
+                        if slot.hasBackup {
+                            Button(role: .destructive) {
+                                pendingSlotRestore = slot.fileName
+                            } label: {
+                                Label("wallpapers.carplay.action.restore_slot", systemImage: "arrow.uturn.backward")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(busy)
+                            .accessibilityIdentifier("wallpapers.carplay.restoreSlot.\(slot.fileName)")
+                        }
+                    }
+                }
+            }
+
+            Button(role: .destructive) {
+                confirmRestoreAllSlots = true
+            } label: {
+                Label("wallpapers.carplay.action.restore_all", systemImage: "arrow.counterclockwise")
+            }
+            .disabled(busy || !carPlayModel.slots.contains(where: \.hasBackup))
+            .accessibilityIdentifier("wallpapers.carplay.restoreAll")
+        }
+    }
+}

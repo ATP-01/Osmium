@@ -32,6 +32,17 @@ int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
 /// Releases a handle returned by `OSMSystemAccessAcquire` exactly once.
 void OSMSystemAccessRelease(int64_t handle);
 
+/// Drops cached hotd0g connection state after the user applies a different route.
+void OSMSystemAccessReset(void);
+
+/// Resolves and identity-checks an app's real data container without retaining a lease.
+NSString * _Nullable OSMSystemAccessResolveDataContainer(
+    NSString *identifier,
+    NSInteger route,
+    NSInteger * _Nullable actualRoute,
+    NSError * _Nullable * _Nullable error
+);
+
 /// Last attempt of every route, for logs and the About summary.
 NSDictionary<NSString *, id> *OSMSystemAccessDiagnostics(void);
 
