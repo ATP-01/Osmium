@@ -12,6 +12,10 @@ private actor FileLocationsAccessSpy: SystemAccess {
     let cancellingTargetNames: Set<String>
     let delay: Duration?
     private(set) var acquisitions: [String] = []
+    private var failureOverride: SystemAccessError?
+
+    func setFailureOverride(_ error: SystemAccessError?) { failureOverride = error }
+    func acquisitionCount() -> Int { acquisitions.count }
 
     init(
         root: URL,
@@ -35,13 +39,15 @@ private actor FileLocationsAccessSpy: SystemAccess {
         timeout: Duration,
         lifetime: Duration
     ) async throws -> any AccessLease {
-        acquisitions.append(String(describing: target))
+        let key = String(describing: target) + "/" + directory.joined(separator: "/")
+        acquisitions.append(key)
         if let delay { try await Task.sleep(for: delay) }
-        if cancellingTargetNames.contains(where: { String(describing: target).contains($0) }) {
+        if cancellingTargetNames.contains(where: { key.contains($0) }) {
             throw CancellationError()
         }
+        if let failureOverride { throw failureOverride }
         if let failure { throw failure }
-        if failingTargetNames.contains(where: { String(describing: target).contains($0) }) {
+        if failingTargetNames.contains(where: { key.contains($0) }) {
             throw SystemAccessError.permissionDenied
         }
         // The directories exist on device; materialize the requested
@@ -135,12 +141,6 @@ final class FileLocationsTests: XCTestCase {
              ["ABC", "Documents"]),
             ("/private/var/mobile/Containers/Shared/AppGroup",
              "/private/var/mobile/Containers/Shared/AppGroup/ABC",
-             ["ABC"]),
-            ("/private/var/containers/Shared/SystemGroup",
-             "/private/var/containers/Shared/SystemGroup/systemgroup.example",
-             ["systemgroup.example"]),
-            ("/private/var/containers/Bundle/Application",
-             "/private/var/containers/Bundle/Application/ABC",
              ["ABC"])
         ] {
             let mapped = try PrivilegedDirectoryAccess.request(
@@ -155,6 +155,49 @@ final class FileLocationsTests: XCTestCase {
             XCTAssertEqual(mapped.directory, expectedDirectory)
         }
 
+        // Structural roots are never granted themselves (no scope on
+        // device); a deep path grants the first container below the
+        // root and walks the remainder inside that grant.
+        for (root, leaf, expectedGrant, expectedDirectory) in [
+            ("/private/var/containers/Shared/SystemGroup",
+             "/private/var/containers/Shared/SystemGroup/systemgroup.example",
+             "/private/var/containers/Shared/SystemGroup/systemgroup.example",
+             [String]()),
+            ("/private/var/containers/Shared/SystemGroup",
+             "/private/var/containers/Shared/SystemGroup/systemgroup.example/Library",
+             "/private/var/containers/Shared/SystemGroup/systemgroup.example",
+             ["Library"]),
+            ("/private/var/containers/Bundle/Application",
+             "/private/var/containers/Bundle/Application/ABC",
+             "/private/var/containers/Bundle/Application/ABC",
+             [String]()),
+            ("/private/var/containers/Bundle/Application",
+             "/private/var/containers/Bundle/Application/ABC/App.app",
+             "/private/var/containers/Bundle/Application/ABC",
+             ["App.app"])
+        ] {
+            let mapped = try PrivilegedDirectoryAccess.request(
+                access: .privateDirectory(rootPath: root),
+                path: leaf,
+                route: .auto
+            )
+            guard case .privateDirectory(let granted) = mapped.target else {
+                return XCTFail("expected privateDirectory target for \(leaf)")
+            }
+            XCTAssertEqual(granted, expectedGrant)
+            XCTAssertEqual(mapped.directory, expectedDirectory)
+        }
+
+        // The exact structural root itself must refuse, never acquire.
+        for root in ["/private/var/containers/Shared/SystemGroup",
+                     "/private/var/containers/Bundle/Application"] {
+            XCTAssertThrowsError(try PrivilegedDirectoryAccess.request(
+                access: .privateDirectory(rootPath: root),
+                path: root,
+                route: .auto
+            ))
+        }
+
         let passes = FileLocationAccess.passes(
             rootPath: "/private/var/mobile/Library/Passes/Cards"
         )
@@ -164,7 +207,7 @@ final class FileLocationsTests: XCTestCase {
             route: .auto
         )
         guard case .passes = cards.target else {
-            return XCTFail("expected passes target at the cards root")
+            return XCTFail("expected leaf passes target at the cards root")
         }
         XCTAssertEqual(cards.directory, [])
 
@@ -174,7 +217,7 @@ final class FileLocationsTests: XCTestCase {
             route: .auto
         )
         guard case .passes = passSubdir.target else {
-            return XCTFail("expected passes target for a pass subdirectory")
+            return XCTFail("expected leaf passes target for a pass subdirectory")
         }
         XCTAssertEqual(passSubdir.directory, ["pass-1"])
 
@@ -462,5 +505,91 @@ final class FileLocationsTests: XCTestCase {
                 granted: [], denied: ["Library", "App Groups"], unverified: [],
                 routeName: "hotd0g", firstFailure: "denied"),
             .notGranted(message: "denied"))
+    }
+    @MainActor
+    func testProbeCacheSkipsReprobeUntilForcedOrExpired() async throws {
+        let root = try makeTemporaryDirectory()
+        let spy = FileLocationsAccessSpy(root: root)
+        let model = PrivilegedAccessModel(access: spy, documentsRootURL: root)
+        await model.check()
+        let firstCount = await spy.acquisitionCount()
+        XCTAssertGreaterThan(firstCount, 0)
+        // Cached: appearing again must not re-probe.
+        await model.check()
+        let cachedCount = await spy.acquisitionCount()
+        XCTAssertEqual(cachedCount, firstCount)
+        // Manual re-probe forces.
+        await model.check(force: true)
+        let forcedCount = await spy.acquisitionCount()
+        XCTAssertGreaterThan(forcedCount, firstCount)
+        // Expired entry is ignored.
+        let cache = PrivilegedProbeCache()
+        cache.storeBanner(.granted(routeName: "hotd0g"),
+                          at: Date().addingTimeInterval(-PrivilegedProbeCache.ttl - 1))
+        XCTAssertNil(cache.bannerState())
+        cache.storeBanner(.granted(routeName: "hotd0g"))
+        XCTAssertNotNil(cache.bannerState())
+    }
+
+    @MainActor
+    func testTransientFailureRetainsGrantedAreas() async throws {
+        let root = try makeTemporaryDirectory()
+        let spy = FileLocationsAccessSpy(root: root)
+        let model = PrivilegedAccessModel(access: spy, documentsRootURL: root)
+        await model.check()
+        guard case .granted = model.state else {
+            return XCTFail("expected granted first, got \(model.state)")
+        }
+        // Daemon now answers code -2 for everything: banner must
+        // become unverified, never notGranted and never fake-green.
+        await spy.setFailureOverride(
+            .acquisitionFailed(route: .hotd0g, code: -2, reason: "did not answer"))
+        await model.check(force: true)
+        switch model.state {
+        case .unverified, .partial:
+            break
+        default:
+            XCTFail("transient failure flipped banner to \(model.state)")
+        }
+    }
+
+    @MainActor
+    func testLocationsProbeCacheAndStructuralRoots() async throws {
+        let root = try makeTemporaryDirectory()
+        let spy = FileLocationsAccessSpy(root: root)
+        let model = FileLocationsModel(
+            documentsRootURL: root,
+            appGroupIdentifier: "group.atp01.osmium",
+            access: spy
+        )
+        await model.probeAll()
+        // Structural roots reported unavailable without acquisition.
+        guard case .unavailable = model.probes["system-group-containers"] ?? .notProbed else {
+            return XCTFail("system group root should be unavailable")
+        }
+        guard case .unavailable = model.probes["bundle-containers"] ?? .notProbed else {
+            return XCTFail("bundle root should be unavailable")
+        }
+        let acquisitions = await spy.acquisitions
+        XCTAssertFalse(acquisitions.contains { $0.contains("SystemGroup") && !$0.contains("systemgroup") },
+                       "SystemGroup root must not be probed: \(acquisitions)")
+        let firstCount = await spy.acquisitionCount()
+        await model.probeAll()
+        let cachedCount = await spy.acquisitionCount()
+        XCTAssertEqual(cachedCount, firstCount, "cached probeAll must not re-acquire")
+        await model.probeAll(force: true)
+        let forcedCount = await spy.acquisitionCount()
+        XCTAssertGreaterThan(forcedCount, firstCount)
+    }
+
+    func testIsTransientCodes() {
+        XCTAssertTrue(PrivilegedAccessModel.isTransient(SystemAccessError.timedOut))
+        for code in [-2, -6, -44] {
+            XCTAssertTrue(PrivilegedAccessModel.isTransient(
+                SystemAccessError.acquisitionFailed(route: .hotd0g, code: code, reason: "x")))
+        }
+        XCTAssertFalse(PrivilegedAccessModel.isTransient(SystemAccessError.permissionDenied))
+        XCTAssertFalse(PrivilegedAccessModel.isTransient(
+            SystemAccessError.acquisitionFailed(route: .hotd0g, code: -5, reason: "x")))
     }
 }

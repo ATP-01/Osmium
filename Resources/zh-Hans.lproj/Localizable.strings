@@ -126,6 +126,9 @@
 "files.locations.probe.readable" = "可读";
 "files.locations.probe.readable_writable" = "可读 · 可写";
 "files.locations.probe.unavailable" = "不可用";
+"files.locations.probe.partial" = "部分可用";
+"files.locations.probe.unverified" = "尚未验证";
+"files.locations.probe.root_unavailable" = "该根目录无法整体授权；更窄的位置仍可通过各自功能访问。";
 "files.locations.unavailable.title" = "特权访问未授予";
 "files.locations.unavailable.message" = "全部特权目录探测均失败，Osmium 目前没有系统访问权限。证书安装时这通常意味着 Bundle ID 与证书的 application-identifier 不一致。请用证书的 Bundle ID 重新安装后重新探测。";
 "files.privileged.header" = "特权目录";
@@ -1153,6 +1156,7 @@
 "tweaks.activation.restart_only" = "请重启设备，切勿单独重新加载主屏幕。";
 "tweaks.activation.restart" = "仍需重启设备。";
 "tweaks.changes_written_and_verified" = "已写入并重读核对。";
+"tweaks.glass.sb_global_only" = "SB* 键仅写入了 Global；当前安装无法写 SpringBoard 域，部分键可能被系统忽略。";
 "tweaks.opacity" = "不透明度";
 "tweaks.custom_highlight_opacity" = "自定义镜面高光";
 "tweaks.custom_border_opacity" = "自定义边框";
@@ -1701,7 +1705,7 @@
 "home_icons.pool_count" = "作用范围内应用";
 "home_icons.preview.page" = "预览第 %d 页";
 "home_icons.preview.summary" = "%d 个应用，%d 个文件夹（%d 个应用），%d 个小组件";
-"home_icons.applied" = "布局已写入并校验：%d 页、%d 个应用、%d 个小组件。";
+"home_icons.applied" = "布局已写入并校验：%d 页、%d 个应用、%d 个小组件。重启设备后生效。";
 "home_icons.verified_digest" = "已校验 IconState SHA-256";
 "home_icons.restored_original" = "原始布局已恢复并校验。";
 "home_icons.confirm_restore_original" = "恢复原始主屏布局？所有页面、文件夹与图标位置都会回到首次备份的状态。";
@@ -1752,6 +1756,7 @@
 "wallpapers.pack.summary" = "%d 个描述符，已安装 %d 个";
 "wallpapers.pack.imported" = "已导入 %d 个壁纸包到本地库。";
 "wallpapers.pack.applied" = "已应用“%@”，安装 %d 个描述符并完成设备校验。";
+"wallpapers.pack.provider_hint" = "若壁纸选择器中未出现，可能是 PosterBoard 活跃 provider 不同，请反馈给开发者。";
 "wallpapers.pack.deleted_local" = "已删除“%@”的本地副本，设备上已安装的内容保留。";
 "wallpapers.pack.uninstalled" = "已从设备容器卸载“%@”。";
 "wallpapers.pack.confirm_apply" = "将“%@”应用到设备？其描述符会安装到 PosterBoard。";
@@ -1788,7 +1793,7 @@
 "wallpapers.carplay.need_slot" = "请选择目标槽位。";
 "wallpapers.carplay.slot.summary" = "%@，%d x %d，%@";
 "wallpapers.carplay.scanned" = "已扫描 %d 个 CarPlay 槽位。";
-"wallpapers.carplay.applied" = "已应用并校验 %d 个槽位。";
+"wallpapers.carplay.applied" = "已应用并校验 %d 个槽位。断开并重新连接 CarPlay 后刷新。";
 "wallpapers.carplay.restored_slot" = "已恢复 %@。";
 "wallpapers.carplay.restored_all" = "已从备份恢复 %d 个槽位。";
 "wallpapers.carplay.confirm_restore_slot" = "恢复 CarPlay 槽位 %@？其当前图片会被首次备份替换。";

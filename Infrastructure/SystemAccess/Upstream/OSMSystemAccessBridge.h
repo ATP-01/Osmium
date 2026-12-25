@@ -29,11 +29,20 @@ int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
                                NSInteger * _Nullable actualRoute,
                                NSError * _Nullable * _Nullable error);
 
+/// Cooperative deadline for the in-flight acquisition (seconds since
+/// 1970, 0 = none). Bridge loops check it between attempts so a
+/// zombie call cannot hold the serialization semaphore for minutes;
+/// a single in-flight daemon query may overrun once.
+void OSMSystemAccessSetDeadline(double epochSeconds);
+BOOL OSMSystemAccessDeadlineExceeded(void);
+
 /// Releases a handle returned by `OSMSystemAccessAcquire` exactly once.
 void OSMSystemAccessRelease(int64_t handle);
 
 /// Drops cached hotd0g connection state after the user applies a different route.
 void OSMSystemAccessReset(void);
+NSDate *_Nullable OSMSystemAccessBackoffSnapshot(void);
+void OSMSystemAccessResetPreservingBackoff(NSDate *_Nullable backoffAtSwitch);
 
 /// Resolves and identity-checks an app's real data container without retaining a lease.
 NSString * _Nullable OSMSystemAccessResolveDataContainer(

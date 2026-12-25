@@ -158,7 +158,12 @@ private struct StatusPage: View {
 
     private func readActive() async throws -> Data? {
         let url = await services.status.fileURL(for: engine.activeFormat)
-        return try services.executor.readSnapshot(at: url).data
+        // First touch may synchronously acquire a daemon grant;
+        // never block the main thread on it.
+        let executor = services.executor
+        return try await Task.detached(priority: .userInitiated) {
+            try executor.readSnapshot(at: url).data
+        }.value
     }
 
     private func encoded(_ config: StatusBarConfig) throws -> Data {

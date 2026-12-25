@@ -112,8 +112,14 @@ public enum WallpaperPackages {
                 guard let url = try? CustomizationFiles.checked(relative, in: root) else { return false }
                 return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
             }
-            if !existing.isEmpty {
-                return existing
+            if let first = existing.first {
+                // Single active provider only (Samae): writing the
+                // same descriptor into two provider stores can trap
+                // PosterBoard's wallpaper picker. Without a verified
+                // ProviderInfo determination, the first existing provider is
+                // the safe choice — wrong pick means the wallpaper
+                // does not appear, double write risks the picker.
+                return [first]
             }
         }
         throw AppearanceError.posterBoardStoreNotFound
@@ -491,7 +497,12 @@ public actor WallpaperPackageEngine: WallpaperPackageEngineProtocol {
                     if remaining.isEmpty {
                         workingPack.installedDevice = nil
                     }
-                    try? CustomizationFiles.saveVerified(workingPack, to: packManifest)
+                    do {
+                        try CustomizationFiles.saveVerified(workingPack, to: packManifest)
+                    } catch {
+                        throw AppearanceError.externalModificationDetected(
+                            "Wallpaper rollback manifest could not be saved (\(error.localizedDescription)); ownership records may be stale. Original error: \(originalError.localizedDescription)")
+                    }
                     if !remaining.isEmpty {
                         throw AppearanceError.externalModificationDetected(
                             "Some wallpaper descriptors could not be rolled back; ownership records have been kept."

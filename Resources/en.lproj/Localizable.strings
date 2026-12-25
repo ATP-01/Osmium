@@ -125,6 +125,9 @@
 "files.locations.probe.readable" = "Readable";
 "files.locations.probe.readable_writable" = "Readable · Writable";
 "files.locations.probe.unavailable" = "Unavailable";
+"files.locations.probe.partial" = "Partially available";
+"files.locations.probe.unverified" = "Not verified yet";
+"files.locations.probe.root_unavailable" = "This root cannot be granted as a whole; narrower locations remain available through their own features.";
 "files.locations.unavailable.title" = "Privileged access not granted";
 "files.locations.unavailable.message" = "Every privileged directory probe failed, so Osmium currently has no system access. On a certificate install this usually means the bundle ID does not match the certificate's application-identifier. Reinstall with the certificate's bundle ID, then re-probe.";
 "files.privileged.header" = "Privileged Directory";
@@ -1153,6 +1156,7 @@
 "tweaks.activation.restart_only" = "Restart the device. Do not reload the Home Screen separately.";
 "tweaks.activation.restart" = "Restart the device to apply the changes.";
 "tweaks.changes_written_and_verified" = "Changes written and verified.";
+"tweaks.glass.sb_global_only" = "SB* keys were written to Global only; the SpringBoard domain is not writable on this install, so some may be ignored by the system.";
 "tweaks.opacity" = "Opacity";
 "tweaks.custom_highlight_opacity" = "Custom highlight opacity";
 "tweaks.custom_border_opacity" = "Custom border opacity";
@@ -1701,7 +1705,7 @@
 "home_icons.pool_count" = "Apps In Scope";
 "home_icons.preview.page" = "Preview page %d";
 "home_icons.preview.summary" = "%d apps, %d folders (%d apps), %d widgets";
-"home_icons.applied" = "Layout written and verified: %d pages, %d apps, %d widgets.";
+"home_icons.applied" = "Layout written and verified: %d pages, %d apps, %d widgets. Restart the device to see the change.";
 "home_icons.verified_digest" = "Verified IconState SHA-256";
 "home_icons.restored_original" = "Original layout restored and verified.";
 "home_icons.confirm_restore_original" = "Restore the original Home Screen layout? Every page, folder and icon position returns to the first backup.";
@@ -1752,6 +1756,7 @@
 "wallpapers.pack.summary" = "%d descriptor(s), %d installed";
 "wallpapers.pack.imported" = "Imported %d pack(s) into the local library.";
 "wallpapers.pack.applied" = "Applied '%@' with %d installed descriptor(s), verified on device.";
+"wallpapers.pack.provider_hint" = "If it does not appear in the wallpaper picker, the active PosterBoard provider may differ — tell the developer.";
 "wallpapers.pack.deleted_local" = "Deleted the local copy of '%@'. Installed content was kept.";
 "wallpapers.pack.uninstalled" = "Uninstalled '%@' from the device container.";
 "wallpapers.pack.confirm_apply" = "Apply '%@' to the device? Its descriptors are installed into PosterBoard.";
@@ -1788,7 +1793,7 @@
 "wallpapers.carplay.need_slot" = "Choose a target slot.";
 "wallpapers.carplay.slot.summary" = "%@, %d x %d, %@";
 "wallpapers.carplay.scanned" = "Scanned %d CarPlay slot(s).";
-"wallpapers.carplay.applied" = "Applied and verified %d slot(s).";
+"wallpapers.carplay.applied" = "Applied and verified %d slot(s). Disconnect and reconnect CarPlay to refresh.";
 "wallpapers.carplay.restored_slot" = "Restored %@.";
 "wallpapers.carplay.restored_all" = "Restored %d slot(s) from backup.";
 "wallpapers.carplay.confirm_restore_slot" = "Restore CarPlay slot %@? Its current image is replaced by the first backup.";

@@ -168,7 +168,126 @@ enum FileLocationProbe: Equatable, Sendable {
     case notProbed
     case probing
     case available(routeName: String?, writable: Bool, entryCount: Int)
+    /// Root refused but known subdirectories work (Library root vs
+    /// SpringBoard/Preferences on device): usable, not hard-denied.
+    case partial(message: String)
+    /// Transient daemon failure: no verdict, never cached as denial
+    /// and never triggers the certificate-mismatch banner.
+    case unverified(message: String)
     case unavailable(message: String)
+}
+
+/// Shared probe-result cache for the Home banner and Files Locations.
+///
+/// Device evidence 2026-12-26: every appearance re-probed every area,
+/// and concurrent probes/pages hammered the daemon until verdicts
+/// flip-flopped. One cache, five-minute TTL, manual re-probe forces a
+/// refresh; navigation alone never re-probes.
+final class PrivilegedProbeCache: @unchecked Sendable {
+    static let shared = PrivilegedProbeCache()
+    static let ttl: TimeInterval = 300
+    /// Transient verdicts cache briefly: long enough to stop every
+    /// appearance re-probing a loaded daemon, short enough to recover.
+    static let transientTTL: TimeInterval = 60
+
+    private let lock = NSLock()
+    private var banner: (state: PrivilegedAccessModel.State, at: Date, ttl: TimeInterval)?
+    private var locations: (probes: [String: FileLocationProbe], at: Date, ttl: TimeInterval)?
+    private var grantedAreas: (areas: [String], at: Date)?
+    private var generation = 0
+    /// Shared single-flight: Home banner and Files models join the
+    /// same in-flight probe instead of interleaving two rounds.
+    private var bannerTask: (id: UUID, task: Task<Void, Never>)?
+    private var locationsTask: (id: UUID, task: Task<Void, Never>)?
+
+    var currentGeneration: Int { lock.lock(); defer { lock.unlock() }; return generation }
+
+    func bannerState(now: Date = Date()) -> PrivilegedAccessModel.State? {
+        lock.lock(); defer { lock.unlock() }
+        guard let banner, now.timeIntervalSince(banner.at) < banner.ttl else { return nil }
+        return banner.state
+    }
+
+    func storeBanner(_ state: PrivilegedAccessModel.State, at date: Date = Date(),
+                     generation expected: Int? = nil, ttl: TimeInterval = PrivilegedProbeCache.ttl) {
+        lock.lock(); defer { lock.unlock() }
+        if let expected, expected != generation { return }
+        banner = (state, date, ttl)
+    }
+
+    func locationProbes(now: Date = Date()) -> [String: FileLocationProbe]? {
+        lock.lock(); defer { lock.unlock() }
+        guard let locations, now.timeIntervalSince(locations.at) < locations.ttl else { return nil }
+        return locations.probes
+    }
+
+    func storeLocations(_ probes: [String: FileLocationProbe], at date: Date = Date(),
+                        generation expected: Int? = nil, ttl: TimeInterval = PrivilegedProbeCache.ttl) {
+        lock.lock(); defer { lock.unlock() }
+        if let expected, expected != generation { return }
+        locations = (probes, date, ttl)
+    }
+
+    /// Freshly granted areas only (retained areas never refresh the
+    /// timestamp), retained at most one probe TTL.
+    var lastGrantedAreas: [String] {
+        lock.lock(); defer { lock.unlock() }
+        guard let grantedAreas,
+              Date().timeIntervalSince(grantedAreas.at) < Self.ttl else { return [] }
+        return grantedAreas.areas
+    }
+
+    func storeGrantedAreas(_ areas: [String], generation expected: Int? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        if let expected, expected != generation { return }
+        grantedAreas = areas.isEmpty ? nil : (areas, Date())
+    }
+
+    func clearBannerTask(id: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        if bannerTask?.id == id { bannerTask = nil }
+    }
+    func clearLocationsTask(id: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        if locationsTask?.id == id { locationsTask = nil }
+    }
+
+    /// Atomic join-or-claim: returns the in-flight task to join, or
+    /// installs `make()`'s task as the single flight. Creating the
+    /// task under the lock is safe (its @MainActor body is enqueued,
+    /// never run synchronously here) and closes the force-after-join
+    /// race where two joiners both fell through and started
+    /// concurrent probe rounds.
+    @MainActor
+    func claimLocationsTask(
+        _ make: @MainActor () -> Task<Void, Never>
+    ) -> (task: Task<Void, Never>, id: UUID, claimed: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        if let locationsTask { return (locationsTask.task, locationsTask.id, false) }
+        let task = make()
+        let id = UUID()
+        locationsTask = (id, task)
+        return (task, id, true)
+    }
+    @MainActor
+    func claimBannerTask(
+        _ make: @MainActor () -> Task<Void, Never>
+    ) -> (task: Task<Void, Never>, id: UUID, claimed: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        if let bannerTask { return (bannerTask.task, bannerTask.id, false) }
+        let task = make()
+        let id = UUID()
+        bannerTask = (id, task)
+        return (task, id, true)
+    }
+
+    func clear() {
+        lock.lock(); defer { lock.unlock() }
+        generation += 1
+        banner = nil
+        locations = nil
+        grantedAreas = nil
+    }
 }
 
 @MainActor
@@ -181,6 +300,8 @@ final class FileLocationsModel {
     private let documentsRootURL: URL
     private let access: any SystemAccess
     private let routes: SystemAccessRouteStore
+    /// Injectable for tests; production shares one cache app-wide.
+    var probeCache = PrivilegedProbeCache()
 
     init(
         documentsRootURL: URL,
@@ -209,6 +330,9 @@ final class FileLocationsModel {
         // opens.
         let privileged = locations.filter { location in
             if case .appGroup = location.access { return false }
+            // Structural roots are always unavailable; counting them
+            // would fake a certificate mismatch on transient failure.
+            if Self.structurallyUnavailableIDs.contains(location.id) { return false }
             return location.access.isPrivileged
         }
         guard !privileged.isEmpty else { return false }
@@ -221,13 +345,92 @@ final class FileLocationsModel {
     /// Probes every location in turn. Sequential on purpose: acquisitions
     /// already serialize inside the engine, and one slow target must not
     /// starve the rows above it of their result.
-    func probeAll() async {
-        guard !isProbing else { return }
-        isProbing = true
-        defer { isProbing = false }
+    /// Roots the daemon structurally refuses as a whole (no scope for
+    /// SystemGroup root, worse_query -6 for Bundle/Application root on
+    /// device). Probing them every time only loads the daemon and
+    /// poisons neighbouring verdicts; report honest unavailability
+    /// once per probe round without an acquisition. Narrower known
+    /// subtargets (MobileGestalt cache container, app containers via
+    /// Data/Application) remain reachable through their own features.
+    static let structurallyUnavailableIDs: Set<String> = [
+        "system-group-containers", "bundle-containers"
+    ]
+
+    func probeAll(force: Bool = false) async {
+        // Join-or-claim loop: exactly one probe round runs at a time
+        // across model instances. A force caller that joined someone
+        // else's round loops and claims its own round afterwards
+        // (sequential, never concurrent); a non-force caller takes
+        // the joined round's cached verdict when one exists.
+        while true {
+            if !force, let cached = probeCache.locationProbes() {
+                probes = cached
+                return
+            }
+            let generation = probeCache.currentGeneration
+            let claim = probeCache.claimLocationsTask {
+                Task { @MainActor in await self.performProbeAll(generation: generation) }
+            }
+            if claim.claimed {
+                isProbing = true
+                defer { isProbing = false }
+                await claim.task.value
+                probeCache.clearLocationsTask(id: claim.id)
+                return
+            }
+            await claim.task.value
+            if !force {
+                if let cached = probeCache.locationProbes() {
+                    probes = cached
+                    return
+                }
+                // Joined round left no cached verdict (transient or
+                // generation-cleared): loop to claim a fresh round
+                // instead of returning verdict-less.
+            }
+        }
+    }
+
+    private func performProbeAll(generation: Int) async {
         for location in locations {
+            if Self.structurallyUnavailableIDs.contains(location.id) {
+                probes[location.id] = .unavailable(
+                    message: NSLocalizedString(
+                        "files.locations.probe.root_unavailable", comment: "")
+                )
+                continue
+            }
             probes[location.id] = .probing
             probes[location.id] = await probe(location)
+        }
+        applyLibraryFallback()
+        // Transient verdicts cache only briefly (never five minutes
+        // as hard denials, never zero — that re-probed every
+        // appearance and joiners claimed a second full round).
+        let hasUnverified = probes.values.contains {
+            if case .unverified = $0 { return true }
+            return false
+        }
+        probeCache.storeLocations(
+            probes, generation: generation,
+            ttl: hasUnverified ? PrivilegedProbeCache.transientTTL
+                               : PrivilegedProbeCache.ttl)
+    }
+
+    /// Library root denied while SpringBoard/Preferences work is a
+    /// partial grant, not a hard denial (device 2026-12-26).
+    private func applyLibraryFallback() {
+        let message: String
+        switch probes["mobile-library"] ?? .notProbed {
+        case .unavailable(let text), .unverified(let text): message = text
+        default: return
+        }
+        let childWorks = ["springboard", "preferences", "passes-cards"].contains { id in
+            if case .available = probes[id] ?? .notProbed { return true }
+            return false
+        }
+        if childWorks {
+            probes["mobile-library"] = .partial(message: message)
         }
     }
 
@@ -280,6 +483,9 @@ final class FileLocationsModel {
                 throw error
             }
         } catch {
+            if error is CancellationError || PrivilegedAccessModel.isTransient(error) {
+                return .unverified(message: error.localizedDescription)
+            }
             return .unavailable(message: error.localizedDescription)
         }
     }
@@ -302,14 +508,33 @@ enum PrivilegedDirectoryAccess {
             path: path,
             route: route
         )
-        return try await access.acquire(
-            target,
-            directory: directory,
-            actions: [.list, .read, .write, .replace],
-            route: effectiveRoute,
-            timeout: .seconds(12),
-            lifetime: .seconds(15 * 60)
-        )
+        do {
+            return try await access.acquire(
+                target,
+                directory: directory,
+                actions: [.list, .read, .write, .replace],
+                route: effectiveRoute,
+                timeout: .seconds(12),
+                lifetime: .seconds(15 * 60)
+            )
+        } catch {
+            // Library ancestor refused but exact leaf may grant
+            // (SpringBoard/Preferences on device): one leaf retry,
+            // serialized + negative-cached by the engine.
+            let libraryRoot = "/private/var/mobile/Library"
+            guard case .privateDirectory(let targetPath) = target,
+                  targetPath == libraryRoot, path != libraryRoot,
+                  !path.hasPrefix(libraryRoot + "/Passes/Cards")
+            else { throw error }
+            return try await access.acquire(
+                .privateDirectory(path),
+                directory: [],
+                actions: [.list, .read, .write, .replace],
+                route: effectiveRoute,
+                timeout: .seconds(12),
+                lifetime: .seconds(15 * 60)
+            )
+        }
     }
 
     /// Pure mapping from a location + absolute path to the engine request,
@@ -329,12 +554,37 @@ enum PrivilegedDirectoryAccess {
             // engines open next, and re-acquiring per leaf churns leases.
             // The relative components are walked descriptor-by-descriptor
             // (O_NOFOLLOW) inside the grant, so containment is preserved.
+            // Wallet descendant: leaf Cards grant, never Library ancestor.
+            let cards = "/private/var/mobile/Library/Passes/Cards"
+            if path == cards || path.hasPrefix(cards + "/") {
+                return (.passes, try relativeComponents(path: path, inside: cards), route)
+            }
+            // Structural roots: exact root never acquires; deep paths
+            // grant the first container below the root.
+            for structural in ["/private/var/containers/Shared/SystemGroup",
+                               "/private/var/containers/Bundle/Application"] {
+                if path == structural {
+                    throw SystemAccessError.acquisitionFailed(
+                        route: route, code: -6,
+                        reason: NSLocalizedString(
+                            "files.locations.probe.root_unavailable", comment: ""))
+                }
+                if path.hasPrefix(structural + "/") {
+                    let rest = path.dropFirst(structural.count + 1)
+                    let first = rest.split(separator: "/").first.map(String.init) ?? ""
+                    let container = structural + "/" + first
+                    return (.privateDirectory(container),
+                            try relativeComponents(path: path, inside: container), route)
+                }
+            }
             if let ancestor = ancestorRoot(for: path) {
                 let components = try relativeComponents(path: path, inside: ancestor)
                 return (.privateDirectory(ancestor), components, route)
             }
             return (.privateDirectory(path), [], route)
         case .passes(let rootPath):
+            // Leaf Passes/Cards grant (upstream pattern); Library root
+            // is refused on device and must not gate Wallet.
             let components = try relativeComponents(path: path, inside: rootPath)
             return (.passes, components, route)
         case .appGroup(let identifier, let rootPath):
@@ -645,6 +895,12 @@ final class PrivilegedAccessModel {
     private let access: any SystemAccess
     private let routes: SystemAccessRouteStore
     private let documentsRootURL: URL?
+    /// Injectable for tests; production shares one cache app-wide.
+    var probeCache = PrivilegedProbeCache()
+    /// Areas granted by the last completed check, retained across a
+    /// transient daemon failure so the banner never flips
+    /// partial -> not-granted on a timeout.
+    private var lastGrantedAreas: [String] = []
 
     init(
         access: any SystemAccess = AuthorizedSystemAccess(),
@@ -658,24 +914,43 @@ final class PrivilegedAccessModel {
 
     private var isChecking = false
 
-    func check() async {
-        guard !isChecking else { return }
-        isChecking = true
-        state = .checking
-        // Shield the probe from caller cancellation. The banner's
-        // SwiftUI `.task` is cancelled whenever the view disappears or
-        // its identity changes; device evidence 2026-12-25 showed that
-        // cancellation landing mid-probe converted already-granted
-        // areas (Library, App Groups — grants visible in the bridge
-        // log) into a latched total-failure verdict carrying
-        // CancellationError. An unstructured task does not inherit
-        // cancellation, so the probe always reaches a real per-area
-        // verdict and the banner never latches a cancelled state.
-        let probe = Task { @MainActor in
-            await self.performCheck()
+    func check(force: Bool = false) async {
+        // Join-or-claim loop, same discipline as probeAll: one
+        // banner round at a time across instances; force after
+        // joining claims a sequential fresh round.
+        while true {
+            if !force, let cached = probeCache.bannerState() {
+                state = cached
+                return
+            }
+            isChecking = true
+            state = .checking
+            // Shield the probe from caller cancellation. The banner's
+            // SwiftUI `.task` is cancelled whenever the view disappears or
+            // its identity changes; device evidence 2026-12-25 showed that
+            // cancellation landing mid-probe converted already-granted
+            // areas (Library, App Groups — grants visible in the bridge
+            // log) into a latched total-failure verdict carrying
+            // CancellationError. An unstructured task does not inherit
+            // cancellation, so the probe always reaches a real per-area
+            // verdict and the banner never latches a cancelled state.
+            let generation = probeCache.currentGeneration
+            let claim = probeCache.claimBannerTask {
+                Task { @MainActor in await self.performCheck(generation: generation) }
+            }
+            if claim.claimed {
+                await claim.task.value
+                probeCache.clearBannerTask(id: claim.id)
+                isChecking = false
+                return
+            }
+            await claim.task.value
+            isChecking = false
+            if !force, let cached = probeCache.bannerState() {
+                state = cached
+                return
+            }
         }
-        await probe.value
-        isChecking = false
     }
 
     private enum ProbeKind {
@@ -683,7 +958,7 @@ final class PrivilegedAccessModel {
         case target(AccessTarget, directory: [String])
     }
 
-    private func performCheck() async {
+    private func performCheck(generation: Int) async {
         // Probe a subset of independent areas: a single Library result
         // cannot distinguish "no privilege at all" from "partial
         // privilege", and the remedies for those are different.
@@ -712,6 +987,7 @@ final class PrivilegedAccessModel {
         var granted: [String] = []
         var denied: [String] = []
         var unverified: [String] = []
+        var transient: Set<String> = []
         var routeName: String?
         var firstFailure: String?
         for probe in probes {
@@ -727,28 +1003,67 @@ final class PrivilegedAccessModel {
                     throw error
                 }
             } catch is CancellationError {
+                transient.insert(probe.name)
                 // A cancelled sub-probe (timeout race loser, engine
                 // cancellation check after a grant) is no verdict at
                 // all: record this area unverified, never let it flip
                 // granted areas or surface as the overall error.
                 unverified.append(probe.name)
             } catch SystemAccessError.timedOut {
+                transient.insert(probe.name)
                 unverified.append(probe.name)
                 if firstFailure == nil {
                     firstFailure = SystemAccessError.timedOut.localizedDescription
                 }
             } catch {
-                denied.append(probe.name)
+                if Self.isTransient(error) {
+                    // Daemon-load failure is no verdict: unverified,
+                    // never a hard denial / reinstall verdict.
+                    transient.insert(probe.name)
+                    unverified.append(probe.name)
+                } else {
+                    denied.append(probe.name)
+                }
                 if firstFailure == nil { firstFailure = error.localizedDescription }
             }
         }
+        // Retain previously granted areas whose recheck failed only
+        // transiently (daemon timeout / -2 / -6 / MG race -44): a
+        // loaded daemon must not flip partial to not-granted.
+        // Retention only bridges a partial verdict: with no fresh
+        // grant at all, previously granted areas stay unverified
+        // instead of resurrecting a full-green banner indefinitely.
+        // Retained areas stay unverified (never fabricate all-green,
+        // never refresh their own timestamp): they only keep the
+        // verdict partial instead of flipping to not-granted.
+        let freshGranted = granted
+        let retained = freshGranted.isEmpty ? [] : probeCache.lastGrantedAreas
+        var retainedAreas: [String] = []
+        for area in retained
+        where transient.contains(area) && !granted.contains(area) {
+            retainedAreas.append(area)
+            denied.removeAll { $0 == area }
+            // Area stays in unverified only (never listed as both
+            // granted and unverified); retention keeps the verdict
+            // partial via aggregate's retained input.
+        }
+        lastGrantedAreas = freshGranted
+        probeCache.storeGrantedAreas(freshGranted, generation: generation)
         state = Self.aggregate(
             granted: granted,
             denied: denied,
             unverified: unverified,
+            retained: retainedAreas,
             routeName: routeName ?? routes.route.displayName,
             firstFailure: firstFailure ?? ""
         )
+        // Transient verdicts cache briefly only: a loaded daemon
+        // must not pin an unverified banner for the full TTL, nor
+        // be re-probed on every appearance.
+        probeCache.storeBanner(
+            state, generation: generation,
+            ttl: transient.isEmpty ? PrivilegedProbeCache.ttl
+                                   : PrivilegedProbeCache.transientTTL)
         lastLogLine = readLastLogLine()
     }
 
@@ -762,14 +1077,43 @@ final class PrivilegedAccessModel {
                 route: routes.route
             )
         case .target(let target, let directory):
-            return try await access.acquire(
-                target,
-                directory: directory,
-                actions: [.list, .read],
-                route: routes.route,
-                timeout: .seconds(12),
-                lifetime: .seconds(60)
-            )
+            // MobileGestalt race fails transiently (-44) under load;
+            // retry once — acquisitions are serialized and the MG
+            // lease is cached, so the retry is cheap when it succeeds.
+            do {
+                return try await access.acquire(
+                    target,
+                    directory: directory,
+                    actions: [.list, .read],
+                    route: routes.route,
+                    timeout: .seconds(12),
+                    lifetime: .seconds(60)
+                )
+            } catch {
+                guard Self.isTransient(error) else { throw error }
+                return try await access.acquire(
+                    target,
+                    directory: directory,
+                    actions: [.list, .read],
+                    route: routes.route,
+                    timeout: .seconds(12),
+                    lifetime: .seconds(60)
+                )
+            }
+        }
+    }
+
+    /// Daemon-load failures that say nothing about the grant itself:
+    /// timeouts and bridge codes -2 (VoiceShortcuts did not answer),
+    /// -6 (daemon refused) and -44 (MG race lost).
+    nonisolated static func isTransient(_ error: any Error) -> Bool {
+        switch error {
+        case SystemAccessError.timedOut:
+            return true
+        case SystemAccessError.acquisitionFailed(_, let code, _):
+            return [-2, -6, -44].contains(code)
+        default:
+            return false
         }
     }
 
@@ -780,13 +1124,14 @@ final class PrivilegedAccessModel {
         granted: [String],
         denied: [String],
         unverified: [String],
+        retained: [String] = [],
         routeName: String,
         firstFailure: String
     ) -> State {
         if denied.isEmpty && unverified.isEmpty {
             return .granted(routeName: routeName)
         }
-        if !granted.isEmpty {
+        if !granted.isEmpty || !retained.isEmpty {
             return .partial(
                 grantedAreas: granted,
                 deniedAreas: denied,
@@ -806,8 +1151,15 @@ final class PrivilegedAccessModel {
     private func readLastLogLine() -> String? {
         guard let documentsRootURL else { return nil }
         let logURL = documentsRootURL.appendingPathComponent("osmium-system-access.log")
-        guard let data = try? Data(contentsOf: logURL),
-              let text = String(data: data.suffix(8192), encoding: .utf8)
+        // Seek-read only the tail: the bridge log is append-only and
+        // unbounded; reading it whole on the main actor grows with it.
+        guard let handle = try? FileHandle(forReadingFrom: logURL) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        let tail: UInt64 = 8192
+        try? handle.seek(toOffset: size > tail ? size - tail : 0)
+        guard let data = try? handle.readToEnd(),
+              let text = String(data: data, encoding: .utf8)
         else { return nil }
         return text.split(separator: "\n").last.map(String.init)
     }

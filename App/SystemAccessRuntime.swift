@@ -1,6 +1,54 @@
+import Darwin
 import Dispatch
 import Foundation
 import UIKit
+
+/// Container identity from metadata plist, falling back to the
+/// containermanager xattr (upstream: metadata is often unreadable).
+/// Used inside an already-granted ancestor lease; never acquires.
+enum ContainerIdentity {
+    static func identifier(atContainerPath path: String) -> String? {
+        let metadata = (path as NSString).appendingPathComponent(
+            ".com.apple.mobile_container_manager.metadata.plist")
+        if let plist = NSDictionary(contentsOfFile: metadata) as? [String: Any],
+           let identifier = plist["MCMMetadataIdentifier"] as? String,
+           !identifier.isEmpty {
+            return identifier
+        }
+        for key in ["com.apple.containermanager.identity",
+                    "com.apple.containermanager.identifier"] {
+            var buffer = [CChar](repeating: 0, count: 4096)
+            let length = getxattr(path, key, &buffer, buffer.count - 1, 0, XATTR_NOFOLLOW)
+            guard length > 0 else { continue }
+            let value = String(cString: buffer)
+            for line in value.split(separator: "\n") {
+                let candidate = line.trimmingCharacters(in: .whitespaces)
+                if candidate.hasPrefix("identifier:") {
+                    let identifier = candidate.dropFirst("identifier:".count)
+                        .trimmingCharacters(in: .whitespaces)
+                    if !identifier.isEmpty { return identifier }
+                }
+            }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
+    /// identifier -> container URL for every readable child of `root`.
+    static func scan(root: String) -> [String: URL] {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: root)
+        else { return [:] }
+        var result: [String: URL] = [:]
+        for name in names {
+            let container = (root as NSString).appendingPathComponent(name)
+            if let identifier = identifier(atContainerPath: container) {
+                result[identifier] = URL(fileURLWithPath: container, isDirectory: true)
+            }
+        }
+        return result
+    }
+}
 
 private nonisolated(unsafe) let appearanceContainerResolutionQueue = DispatchQueue(
     label: "atp01.osmium.appearance-container-resolution", qos: .userInitiated
@@ -23,7 +71,7 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
 
     private let access: any SystemAccess
     private let routes: SystemAccessRouteStore
-    private let containerResolver: ContainerResolver
+    private let containerResolver: ContainerResolver?
 
     init(
         access: any SystemAccess = AuthorizedSystemAccess(),
@@ -32,9 +80,7 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
     ) {
         self.access = access
         self.routes = routes
-        self.containerResolver = containerResolver ?? { identifier, route in
-            try await Self.resolveDataContainer(identifier: identifier, route: route)
-        }
+        self.containerResolver = containerResolver
     }
 
     func withAuthorizedRoot<T: Sendable>(
@@ -42,6 +88,47 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
         operation: @Sendable (URL) async throws -> T
     ) async throws -> T {
         let route = routes.route
+        // CarPlay/PosterBoard production path: grant the
+        // Data/Application ancestor FIRST, then identify the
+        // container inside the lease (upstream order). The old
+        // order ran an inode full-scan with per-candidate acquires
+        // before any grant — the discard/-6 shape seen on device.
+        if containerResolver == nil {
+            switch location {
+            case .carPlayWallpaperCache, .posterBoardContainer:
+                let identifier = location == .posterBoardContainer
+                    ? "com.apple.PosterBoard" : "com.apple.CarPlayWallpaper"
+                let lease = try await access.acquire(
+                    .privateDirectory("/private/var/mobile/Containers/Data/Application"),
+                    directory: [],
+                    actions: Set(AccessAction.allCases),
+                    route: route,
+                    timeout: .seconds(12),
+                    lifetime: .seconds(15 * 60)
+                )
+                do {
+                    guard let container = ContainerIdentity.scan(
+                        root: "/private/var/mobile/Containers/Data/Application")[identifier]
+                    else {
+                        throw AppearanceError.authorizationFailed(
+                            "No verified data container was found for \(identifier).")
+                    }
+                    let root = location == .posterBoardContainer
+                        ? container
+                        : container.appendingPathComponent(
+                            "Library/Caches/MappedImageCache/com.apple.CarPlayApp.wallpaper-images",
+                            isDirectory: true)
+                    let result = try await operation(root)
+                    await access.release(lease)
+                    return result
+                } catch {
+                    await access.release(lease)
+                    throw error
+                }
+            case .springBoard, .webClips, .custom:
+                break
+            }
+        }
         let root = try await rootURL(for: location, route: route)
         // Grant ancestor roots, not leaves (upstream pattern): the deep
         // CarPlay wallpaper cache directory resolves to a discarded token
@@ -91,9 +178,9 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
         case .webClips:
             return URL(fileURLWithPath: "/private/var/mobile/Library/WebClips", isDirectory: true)
         case .posterBoardContainer:
-            return try await containerResolver("com.apple.PosterBoard", route)
+            return try await resolveContainer("com.apple.PosterBoard", route: route)
         case .carPlayWallpaperCache:
-            let container = try await containerResolver("com.apple.CarPlayWallpaper", route)
+            let container = try await resolveContainer("com.apple.CarPlayWallpaper", route: route)
             return container.appendingPathComponent(
                 "Library/Caches/MappedImageCache/com.apple.CarPlayApp.wallpaper-images",
                 isDirectory: true
@@ -103,17 +190,34 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
         }
     }
 
+    private func resolveContainer(_ identifier: String, route: AccessRoute) async throws -> URL {
+        if let containerResolver {
+            return try await containerResolver(identifier, route)
+        }
+        return try await Self.resolveDataContainer(identifier: identifier, route: route)
+    }
+
     private static func resolveDataContainer(identifier: String, route: AccessRoute) async throws -> URL {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, any Error>) in
             appearanceContainerResolutionQueue.async {
+                // Same bridge discipline as acquisitions: never run a
+                // container-manager query concurrently with a grant.
+                guard AuthorizedSystemAccess.bridgeSemaphore.wait(timeout: .now() + 20) == .success else {
+                    continuation.resume(throwing: AppearanceError.authorizationFailed(
+                        "Bridge busy: another acquisition is in flight."))
+                    return
+                }
+                defer { AuthorizedSystemAccess.bridgeSemaphore.signal() }
                 var actual = route.bridgeIndex
                 var failure: NSError?
+                OSMSystemAccessSetDeadline(Date().timeIntervalSince1970 + 12)
                 let path = OSMSystemAccessResolveDataContainer(
                     identifier,
                     route.bridgeIndex,
                     &actual,
                     &failure
                 )
+                OSMSystemAccessSetDeadline(0)
                 guard let path else {
                     let reason = failure?.localizedDescription
                         ?? "No verified data container was found for \(identifier)."
@@ -137,7 +241,7 @@ final class SystemAccessRouteStore: @unchecked Sendable {
     init(
         defaults: UserDefaults = .standard,
         key: String = "osmium.systemAccess.route.v1",
-        resetBackend: @escaping @Sendable () -> Void = { OSMSystemAccessReset() }
+        resetBackend: @escaping @Sendable (Date?) -> Void = { OSMSystemAccessResetPreservingBackoff($0) }
     ) {
         self.defaults = defaults
         self.key = key
@@ -149,7 +253,7 @@ final class SystemAccessRouteStore: @unchecked Sendable {
         self.resetBackend = resetBackend
     }
 
-    private let resetBackend: @Sendable () -> Void
+    private let resetBackend: @Sendable (Date?) -> Void
 
     var route: AccessRoute {
         lock.lock()
@@ -167,7 +271,31 @@ final class SystemAccessRouteStore: @unchecked Sendable {
         }
         lock.unlock()
         if changed {
-            resetBackend()
+            // Grants/probe verdicts from the old route must not be
+            // served under the new one.
+            AncestorGrantCache.shared.removeAll()
+            TweakHandleCache.shared.clear()
+            PrivilegedProbeCache.shared.clear()
+            // resetBackend takes the hotd0g lock an in-flight bridge
+            // call may hold for minutes; never block the caller
+            // (Settings is MainActor) on it. Serialize through the
+            // bridge semaphore so reset cannot mutate hotd0g inode
+            // globals mid-sweep or clear a backoff armed after the
+            // switch; bounded wait, and on timeout skip the reset:
+            // resetting unlocked can clear a backoff the new route
+            // armed meanwhile (daemon re-hammer). A stale backoff
+            // merely delays the new route honestly.
+            let reset = resetBackend
+            // Snapshot backoff identity NOW: a new-route acquire may
+            // win the semaphore first and arm a fresh backoff; the
+            // reset must not clear that one (daemon re-hammer).
+            let backoffAtSwitch = OSMSystemAccessBackoffSnapshot()
+            DispatchQueue.global(qos: .utility).async {
+                guard AuthorizedSystemAccess.bridgeSemaphore
+                    .wait(timeout: .now() + 20) == .success else { return }
+                reset(backoffAtSwitch)
+                AuthorizedSystemAccess.bridgeSemaphore.signal()
+            }
         }
     }
 }
@@ -195,6 +323,10 @@ actor SystemWalletRootAccess: WalletPassesRootAccess {
     }
 
     func acquireCardsRoot(forWrite: Bool) async throws -> WalletAuthorizedRootLease {
+        // Leaf Passes/Cards grant (upstream Facet/Samae pattern): the
+        // Library root is the grant the daemon refuses on device, so
+        // Wallet must not be bound to it. Serialization + grant cache
+        // keep the leaf acquire from failing code -2 under load.
         let lease = try await access.acquire(
             .passes,
             directory: [],
@@ -222,6 +354,218 @@ actor SystemWalletRootAccess: WalletPassesRootAccess {
     func releaseCardsRoot(_ lease: WalletAuthorizedRootLease) async {
         guard let active = leases.removeValue(forKey: lease.id) else { return }
         await active.close()
+    }
+}
+
+/// Cached sandbox-extension handles for synchronous tweak leases,
+/// keyed by target path + route. Bounded by the small set of tweak
+/// targets (Library ancestor, MobileGestalt file, ...).
+final class TweakHandleCache: @unchecked Sendable {
+    static let shared = TweakHandleCache()
+    private struct Entry {
+        var handle: Int64
+        var refs: Int
+        var expiresAt: ContinuousClock.Instant
+        var stale: Bool
+    }
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private var failures: [String: (error: Error, expiresAt: ContinuousClock.Instant)] = [:]
+    private var mgStrikes: [String: ContinuousClock.Instant] = [:]
+    private var generation = 0
+    /// Handles are re-acquired after this instead of being trusted
+    /// for the process lifetime (dead extension detection).
+    static let ttl: Duration = .seconds(600)
+
+    func clear() {
+        lock.lock()
+        generation += 1
+        var toRelease: [Int64] = []
+        for key in Array(entries.keys) {
+            guard var entry = entries[key] else { continue }
+            if entry.refs <= 0 {
+                toRelease.append(entry.handle)
+                entries.removeValue(forKey: key)
+            } else {
+                // In use: mark stale, release when last ref drops.
+                entry.stale = true
+                entries[key] = entry
+            }
+        }
+        failures.removeAll()
+        mgStrikes.removeAll()
+        lock.unlock()
+        for handle in toRelease { OSMSystemAccessRelease(handle) }
+    }
+
+    /// Drops one reference taken by `handle(path:route:)`.
+    func release(handle: Int64) {
+        lock.lock()
+        var toRelease: Int64?
+        for key in Array(entries.keys) where entries[key]?.handle == handle {
+            guard var entry = entries[key] else { continue }
+            entry.refs = max(0, entry.refs - 1)
+            if entry.refs == 0, entry.stale || entry.expiresAt <= ContinuousClock.now {
+                toRelease = entry.handle
+                entries.removeValue(forKey: key)
+            } else {
+                entries[key] = entry
+            }
+            break
+        }
+        lock.unlock()
+        if let toRelease { OSMSystemAccessRelease(toRelease) }
+    }
+
+    /// Marks a cached handle dead (op failed under it): next
+    /// checkout re-acquires instead of trusting it until TTL.
+    /// In-use refs keep it alive until their release.
+    func evict(handle: Int64) {
+        lock.lock()
+        var toRelease: Int64?
+        for key in Array(entries.keys) where entries[key]?.handle == handle {
+            guard var entry = entries[key] else { continue }
+            // Negative-cache the refusal (ancestor cache shape):
+            // evict alone re-acquires from the daemon next checkout
+            // and fails the same way, forever.
+            if !key.contains("|stale|") {
+                if failures.count > 32 { failures.removeAll() }
+                failures[key] = (SystemAccessError.permissionDenied,
+                    ContinuousClock.now.advanced(by: .seconds(5)))
+            }
+            entry.stale = true
+            if entry.refs <= 0 {
+                toRelease = entry.handle
+                entries.removeValue(forKey: key)
+            } else {
+                entries[key] = entry
+            }
+            break
+        }
+        lock.unlock()
+        if let toRelease { OSMSystemAccessRelease(toRelease) }
+    }
+
+    /// Serializes cache-miss acquisitions: concurrent checkouts of
+    /// the same path otherwise each queue on the bridge semaphore
+    /// and each hit the daemon (failure stampede — the negative
+    /// cache is only written by the first finisher). The bridge
+    /// semaphore already serializes daemon calls globally, so this
+    /// lock adds no new blocking beyond rechecking the cache.
+    private let missLock = NSLock()
+
+    func handle(path: String, route: AccessRoute) throws -> Int64 {
+        let key = path + "|" + route.rawValue
+        lock.lock()
+        let gen = generation
+        if var entry = entries[key], !entry.stale,
+           entry.expiresAt > ContinuousClock.now {
+            entry.refs += 1
+            entries[key] = entry
+            lock.unlock()
+            return entry.handle
+        }
+        if let failure = failures[key], failure.expiresAt > ContinuousClock.now {
+            lock.unlock()
+            throw failure.error
+        }
+        lock.unlock()
+        // Bounded: behind a zombie bridge call an unbounded miss
+        // lock piles every tweak actor on the cooperative pool.
+        // One shared 20s budget for miss-lock queue + acquire:
+        // stacking 20s + 12s can pin a thread ~32s (watchdog).
+        let budgetDeadline = ContinuousClock.now.advanced(by: .seconds(20))
+        guard missLock.lock(before: Date().addingTimeInterval(12)) else {
+            throw SystemAccessError.timedOut
+        }
+        defer { missLock.unlock() }
+        // Recheck after the miss lock: a concurrent checkout may
+        // have filled the entry or recorded the failure meanwhile.
+        lock.lock()
+        if var entry = entries[key], !entry.stale,
+           entry.expiresAt > ContinuousClock.now {
+            entry.refs += 1
+            entries[key] = entry
+            lock.unlock()
+            return entry.handle
+        }
+        if let failure = failures[key], failure.expiresAt > ContinuousClock.now {
+            lock.unlock()
+            throw failure.error
+        }
+        lock.unlock()
+        let acquired: Int64
+        do {
+            // One 12s budget for semaphore wait + bridge loops, so a
+            // sync lease cannot block its thread ~40s.
+            acquired = try AuthorizedSystemAccess.acquireExtension(
+                path: path, route: route,
+                deadline: budgetDeadline).handle
+        } catch {
+            let isTimeout = (error as? SystemAccessError) == .timedOut
+            if !isTimeout {
+                lock.lock()
+                // Route switched mid-acquire: don't repopulate the
+                // cleared failure cache with an old-route verdict.
+                if gen != generation { lock.unlock(); throw error }
+                // MG two-strike, same as AncestorGrantCache.
+                var cacheFailure = true
+                if path.contains("mobilegestaltcache") {
+                    if let strike = mgStrikes[key], strike > ContinuousClock.now {
+                        mgStrikes.removeValue(forKey: key)
+                    } else {
+                        mgStrikes[key] = ContinuousClock.now.advanced(by: .seconds(5))
+                        cacheFailure = false
+                    }
+                }
+                if cacheFailure {
+                    if failures.count > 32 { failures.removeAll() }
+                    failures[key] = (error, ContinuousClock.now.advanced(by: .seconds(5)))
+                }
+                lock.unlock()
+            }
+            throw error
+        }
+        lock.lock()
+        if gen != generation {
+            // Route switched mid-acquire: do not insert old-route
+            // handle; hand it out stale with one ref so release
+            // frees it. Track under a unique key.
+            let staleKey = key + "|stale|" + UUID().uuidString
+            entries[staleKey] = Entry(
+                handle: acquired, refs: 1,
+                expiresAt: ContinuousClock.now.advanced(by: Self.ttl), stale: true)
+            lock.unlock()
+            return acquired
+        }
+        if var existing = entries[key], !existing.stale,
+           existing.expiresAt > ContinuousClock.now {
+            existing.refs += 1
+            entries[key] = existing
+            lock.unlock()
+            OSMSystemAccessRelease(acquired)
+            return existing.handle
+        }
+        var evicted: [Int64] = []
+        if entries.count >= 32 {
+            for evictKey in Array(entries.keys) where entries.count >= 32 {
+                guard let entry = entries[evictKey], entry.refs <= 0 else { continue }
+                evicted.append(entry.handle)
+                entries.removeValue(forKey: evictKey)
+            }
+        }
+        if let replaced = entries[key], replaced.refs <= 0 {
+            evicted.append(replaced.handle)
+        } else if var replaced = entries[key] {
+            replaced.stale = true
+            entries[key + "|stale|" + UUID().uuidString] = replaced
+        }
+        entries[key] = Entry(
+            handle: acquired, refs: 1,
+            expiresAt: ContinuousClock.now.advanced(by: Self.ttl), stale: false)
+        lock.unlock()
+        for handle in evicted { OSMSystemAccessRelease(handle) }
+        return acquired
     }
 }
 
@@ -268,17 +612,15 @@ struct LiveSystemTweakAccessProvider: SystemTweakAccessProvider {
     var lease: AuthorizedAccessLease {
         AuthorizedAccessLease(
             acquire: { [routes] url in
-                let route = routes.route
-                var actual = route.bridgeIndex
-                var failure: NSError?
-                let handle = OSMSystemAccessAcquire(
-                    Self.acquireTargetPath(for: url), route.bridgeIndex, &actual, &failure)
-                guard handle >= 0 else {
-                    throw AuthorizedSystemAccess.mapFailure(handle: handle, actualRoute: actual, error: failure)
-                }
-                return handle
+                // Process-wide handle cache (upstream Facet/Samae never
+                // release grants): one daemon acquire per target path
+                // instead of one per executor step. The bridge
+                // semaphore still serializes the first acquire.
+                try TweakHandleCache.shared.handle(
+                    path: Self.acquireTargetPath(for: url), route: routes.route)
             },
-            release: { OSMSystemAccessRelease($0) }
+            release: { handle in TweakHandleCache.shared.release(handle: handle) },
+            invalidate: { handle in TweakHandleCache.shared.evict(handle: handle) }
         )
     }
 
@@ -337,6 +679,18 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
         ]
         var rootStates: [AppRootAccessState] = []
         for root in namedRoots {
+            // Bundle/Application root is structurally refused on
+            // iOS 27.3.1 (worse_query -6); FileLocations already
+            // treats it as unavailable. Do not hammer the daemon
+            // with a known refusal every time App Toolbox opens.
+            if root.path == "/private/var/containers/Bundle/Application"
+                || root.path == "/var/containers/Bundle/Application" {
+                rootStates.append(AppRootAccessState(
+                    name: root.name, path: root.path, granted: false,
+                    reason: NSLocalizedString("files.locations.probe.root_unavailable", comment: "")
+                ))
+                continue
+            }
             do {
                 leases.append(try await acquireRoot(root.path, route: route))
                 rootStates.append(AppRootAccessState(

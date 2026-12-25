@@ -91,11 +91,15 @@ final class WallpaperPackageModel {
                     throw AppearanceVerifyFailure.installedFileMissing(relative)
                 }
             }
+            // Provider determination is unverified (first existing
+            // store): files are verified on disk, but if PosterBoard's
+            // active provider is the other store the wallpaper will
+            // not appear — disclose instead of plain success.
             pendingMessage = appearanceString(
                 "wallpapers.pack.applied",
                 receipt.pack.name,
                 receipt.installedRelatives.count
-            )
+            ) + " " + appearanceString("wallpapers.pack.provider_hint")
         } catch {
             pendingFailure = appearanceErrorText(error)
         }

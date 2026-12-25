@@ -95,12 +95,13 @@ final class PersonalizationAuditFixTests: XCTestCase {
         )
     }
 
-    // MARK: - 1. Liquid Glass SB* keys primary-write com.apple.springboard
+    // MARK: - 1. Liquid Glass Global primary, springboard best-effort (Facet)
 
-    func testGlassSBKeysWriteSpringboardDomainOnIOS27AndLoadMerges() async throws {
+    func testGlassSBKeysWriteGlobalOnlyOnIOS27Sandbox() async throws {
         let repository = AuditFixPreferenceRepository()
-        // Stale .GlobalPreferences-only value must not present as "on":
-        // SpringBoard reads SB* keys from its own domain.
+        // Global is primary (Facet semantics): a Global-only SB* value
+        // presents as on; springboard domain is unwritable on iOS 27
+        // sandbox and must not gate the toggle.
         await repository.seed(.globalPreferences, ["SBDisableFolderSpecular": .boolean(true)])
         let engine = GlassPolicyEngine(
             repository: repository,
@@ -108,18 +109,20 @@ final class PersonalizationAuditFixTests: XCTestCase {
         )
 
         let initial = try await engine.load()
-        XCTAssertEqual(initial.toggles["SBDisableFolderSpecular"], false)
+        XCTAssertEqual(initial.toggles["SBDisableFolderSpecular"], true)
 
         var desired = initial
         desired.toggles["SBDisableGlassDock"] = true
         desired.toggles["SBDisableSpecularEverywhere"] = true
         let results = try await engine.apply(desired, baseline: initial)
-        XCTAssertEqual(Set(results.map(\.domain)), [.springboard, .globalPreferences])
-
+        // iOS 27 sandbox: springboard domain is not attempted at all
+        // (known refusal); Global is the only verified write.
+        XCTAssertEqual(Set(results.map(\.domain)), [.globalPreferences])
         let springboard = try await repository.readDictionary(for: .springboard)
-        XCTAssertEqual(springboard["SBDisableGlassDock"]?.boolValue, true)
-        XCTAssertEqual(springboard["SBDisableSpecularEverywhere"]?.boolValue, true)
-        XCTAssertEqual(springboard["SBDisableSpecularEverywhereUsingLSSAssertion"]?.boolValue, true)
+        XCTAssertTrue(springboard.isEmpty)
+        let global = try await repository.readDictionary(for: .globalPreferences)
+        XCTAssertEqual(global["SBDisableGlassDock"]?.boolValue, true)
+        XCTAssertEqual(global["SBDisableSpecularEverywhere"]?.boolValue, true)
 
         let loaded = try await engine.load()
         XCTAssertEqual(loaded.toggles["SBDisableGlassDock"], true)
@@ -137,7 +140,7 @@ final class PersonalizationAuditFixTests: XCTestCase {
         XCTAssertNil(resetGlobal["SBDisableFolderSpecular"])
     }
 
-    func testGlassSpringboardWriteFailureSurfacesAndSkipsGlobalMirror() async throws {
+    func testGlassSpringboardWriteFailureStillAppliesGlobal() async throws {
         let repository = AuditFixPreferenceRepository()
         await repository.setFailing([.springboard])
         let engine = GlassPolicyEngine(
@@ -146,23 +149,17 @@ final class PersonalizationAuditFixTests: XCTestCase {
         )
         var desired = GlassPolicyState()
         desired.toggles["SBDisableGlassDock"] = true
-        do {
-            _ = try await engine.apply(desired, baseline: GlassPolicyState())
-            XCTFail("Expected springboard write failure to surface")
-        } catch let error as SystemTweaksError {
-            guard case .accessDenied = error else {
-                XCTFail("Unexpected error: \(error)")
-                return
-            }
-        }
-        // Primary domain is written first, so the mirror never landed.
+        // iOS 27 sandbox: springboard unwritable, Global primary must
+        // still land and verify instead of aborting the whole apply.
+        let results = try await engine.apply(desired, baseline: GlassPolicyState())
+        XCTAssertEqual(results.map(\.domain), [.globalPreferences])
         let global = try await repository.readDictionary(for: .globalPreferences)
-        XCTAssertNil(global["SBDisableGlassDock"])
+        XCTAssertEqual(global["SBDisableGlassDock"]?.boolValue, true)
     }
 
     func testGlassReadbackMismatchThrowsInsteadOfVerified() async throws {
         let repository = AuditFixPreferenceRepository()
-        await repository.setDropping([.springboard])
+        await repository.setDropping([.globalPreferences])
         let engine = GlassPolicyEngine(
             repository: repository,
             environment: DeviceEnvironment(osMajor: 27, iPhoneMajor: 17)
@@ -177,7 +174,7 @@ final class PersonalizationAuditFixTests: XCTestCase {
                 XCTFail("Unexpected error: \(error)")
                 return
             }
-            XCTAssertTrue(detail.contains("com.apple.springboard"))
+            XCTAssertTrue(detail.contains(".GlobalPreferences") || detail.contains("GlobalPreferences"))
             XCTAssertTrue(detail.contains("SBDisableGlassDock"))
         }
     }

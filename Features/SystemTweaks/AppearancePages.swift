@@ -59,7 +59,16 @@ struct GlassPage: View {
         let live = try await services.glass.load()
         let remaining = try services.glass.previewMutations(for: draft, baseline: live)
         guard remaining.global.isEmpty && remaining.springboard.isEmpty else { throw TweakFailure.mismatch }
-        return (live, verifiedMessage(results.map(\.activation.requirement)))
+        var message = verifiedMessage(results.map(\.activation.requirement))
+        // SB* springboard-domain write is best-effort and skipped on
+        // iOS 27 sandbox installs: disclose, never claim full verify.
+        let sbChanged = GlassPolicyCatalog.allSwitches.contains {
+            $0.key.hasPrefix("SB") && (base.toggles[$0.key] ?? false) != (draft.toggles[$0.key] ?? false)
+        }
+        if sbChanged, !results.contains(where: { $0.domain == .springboard }) {
+            message += "\n" + tweakString("tweaks.glass.sb_global_only")
+        }
+        return (live, message)
     }
 }
 
@@ -125,10 +134,18 @@ struct BadgePage: View {
         switch draft.action {
         case .edit:
             let previous = base.values
+            var applied: [String] = []
             for app in draft.apps where previous[app.bundleID] != app.badge {
                 let value = app.badge.trimmingCharacters(in: .whitespacesAndNewlines)
                 expected[app.bundleID] = value == "0" ? "" : value
-                results.append(try await repository.setBadge(value, for: app.bundleID))
+                do {
+                    results.append(try await repository.setBadge(value, for: app.bundleID))
+                    applied.append(app.bundleID)
+                } catch {
+                    if applied.isEmpty { throw error }
+                    throw SystemTweaksError.writeVerificationFailed(
+                        "Partially applied (\(applied.count) app(s): \(applied.joined(separator: ", "))). Failed at \(app.bundleID): \(error.localizedDescription)")
+                }
             }
         case .clear:
             results.append(try await repository.clearAllBadges())
@@ -141,7 +158,7 @@ struct BadgePage: View {
         }
         let live = try await load()
         let values = live.values
-        guard !results.isEmpty, results.allSatisfy({ $0.receipt != nil }),
+        guard !results.isEmpty,
               expected.allSatisfy({ (values[$0.key] ?? "") == $0.value }),
               draft.action == .edit || values.filter({ !$0.value.isEmpty }) == expected
         else { throw TweakFailure.mismatch }

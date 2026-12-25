@@ -331,7 +331,21 @@ public actor GestaltRepository: GestaltRepositoryProtocol {
             }
         }
 
-        let liveState = try executor.readSnapshot(at: deviceURL)
+        // One authorization handle wraps the whole device commit
+        // (baseline read, executor precheck/write/reread, final
+        // readback): upstream GestaltX races once per commit, while
+        // re-acquiring per step exhausted the race on device (-44).
+        let handle = try executor.lease.acquireHandle(to: deviceURL)
+        let heldLease = executor.lease
+        defer { heldLease.releaseHandle(handle) }
+        let executor = executor.withDirectLease()
+        let liveState: (snapshot: FileSnapshot, data: Data?, permissions: Int?)
+        do {
+            liveState = try executor.readSnapshot(at: deviceURL)
+        } catch {
+            heldLease.invalidateIfAccessDenied(error, handle: handle)
+            throw error
+        }
         guard let currentData = liveState.data, currentData == expected.data else {
             throw SystemTweaksError.baselineChanged("MobileGestalt changed since it was loaded. Refresh before applying edits.")
         }
@@ -399,9 +413,23 @@ public actor GestaltRepository: GestaltRepositoryProtocol {
             }
         )
 
-        let receipt = try await executor.commit(writeRequest)
-        let rereadState = try executor.readSnapshot(at: deviceURL)
-        let finalData = rereadState.data ?? output
+        let receipt: WriteReceipt
+        let rereadState: (snapshot: FileSnapshot, data: Data?, permissions: Int?)
+        do {
+            receipt = try await executor.commit(writeRequest)
+            rereadState = try executor.readSnapshot(at: deviceURL)
+        } catch {
+            heldLease.invalidateIfAccessDenied(error, handle: handle)
+            throw error
+        }
+        guard let finalData = rereadState.data else {
+            throw SystemTweaksError.writeVerificationFailed("MobileGestalt file disappeared after write.")
+        }
+        let finalDoc = try GestaltDocument(data: finalData)
+        guard edited.matches(finalDoc) else {
+            throw SystemTweaksError.writeVerificationFailed(
+                "MobileGestalt committed but final readback did not match edited values.")
+        }
 
         return GestaltDocumentSnapshot(
             data: finalData,

@@ -168,6 +168,7 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
         try await ensureOriginalLayoutBackup()
 
         var records = try readRecordsStrict()
+        let originalRecords = records
         let existingIndex = records.firstIndex { $0.bundleID == cleanID }
         let previous = existingIndex.map { records[$0] }
         let webclipID = previous?.webclipID ?? UUID().uuidString.replacingOccurrences(of: "-", with: "")
@@ -179,8 +180,9 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
             "ClassicMode": false,
             "IconIsPrecomposed": true,
             "IconIsScreenShotBased": false,
-            "RemovalDisallowed": false,
-            "URL": ""
+            "RemovalDisallowed": false
+            // No "URL" key at all (Samae): an empty string is opened
+            // as a web page instead of launching the app.
         ]
         let infoData = try AppearanceFileIO.encodeBinaryPlist(infoDict)
 
@@ -328,6 +330,7 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
                 return actual
             }
 
+            touched.mark("records")
             try saveRecords(records)
 
             // Step 4: Save thumbnail and commit Osmium version + journal.
@@ -417,12 +420,20 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
                 }
             }
 
+            if touched.contains("records") {
+                do { try saveRecords(originalRecords) } catch { rollbackFailed = true }
+            }
+
             try? await recorder.transition(
                 &journal,
                 to: .failed,
                 needsManualResolution: rollbackFailed,
                 errorMessage: rollbackFailed ? "Rollback incomplete after: \(error.localizedDescription)" : error.localizedDescription
             )
+            if rollbackFailed {
+                throw AppearanceError.ioFailed(
+                    "Rollback incomplete; icon state may be partially applied. Original error: \(error.localizedDescription)")
+            }
             throw error
         }
     }
@@ -591,6 +602,10 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
                 needsManualResolution: rollbackFailed,
                 errorMessage: rollbackFailed ? "Rollback incomplete after: \(error.localizedDescription)" : error.localizedDescription
             )
+            if rollbackFailed {
+                throw AppearanceError.ioFailed(
+                    "Rollback incomplete; icon state may be partially applied. Original error: \(error.localizedDescription)")
+            }
             throw error
         }
     }
@@ -821,6 +836,10 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
                 needsManualResolution: rollbackFailed,
                 errorMessage: rollbackFailed ? "Rollback incomplete after: \(error.localizedDescription)" : error.localizedDescription
             )
+            if rollbackFailed {
+                throw AppearanceError.ioFailed(
+                    "Rollback incomplete; icon state may be partially applied. Original error: \(error.localizedDescription)")
+            }
             throw error
         }
     }

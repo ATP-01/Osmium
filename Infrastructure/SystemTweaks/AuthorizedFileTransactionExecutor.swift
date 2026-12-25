@@ -14,13 +14,16 @@ public enum AuthorizedWriteStrategy: Sendable, Hashable {
 public struct AuthorizedAccessLease: Sendable {
     private let acquire: @Sendable (URL) throws -> Int64
     private let release: @Sendable (Int64) -> Void
+    private let invalidate: @Sendable (Int64) -> Void
 
     public init(
         acquire: @escaping @Sendable (URL) throws -> Int64,
-        release: @escaping @Sendable (Int64) -> Void
+        release: @escaping @Sendable (Int64) -> Void,
+        invalidate: @escaping @Sendable (Int64) -> Void = { _ in }
     ) {
         self.acquire = acquire
         self.release = release
+        self.invalidate = invalidate
     }
 
     /// Passthrough lease for caller-authorized local/temporary URLs that do not require an OS sandbox token.
@@ -30,13 +33,78 @@ public struct AuthorizedAccessLease: Sendable {
     )
 
     public func withAccess<T>(to url: URL, _ body: () throws -> T) throws -> T {
+        let handle = try acquireHandle(to: url)
+        defer { releaseHandle(handle) }
+        do {
+            return try body()
+        } catch {
+            // Only an access-denied failure suggests the extension
+            // is dead; evict then so the next checkout re-acquires.
+            // Deterministic body errors (baseline conflict,
+            // validation, ENOENT-class I/O) must keep the cached
+            // handle, or every retry re-runs the daemon acquisition.
+            // No retry either way: body may have partially written
+            // before failing.
+            if Self.isAccessDenied(error) {
+                invalidate(handle)
+            }
+            throw error
+        }
+    }
+
+    /// Access-denied class across the error types a tweak body can
+    /// throw: the typed tweak error, Cocoa file-permission errors
+    /// from FileManager/FileHandle, raw POSIX errors, and the
+    /// executor's ioFailed wrapper (which embeds strerror text).
+    private static func isAccessDenied(_ error: any Error) -> Bool {
+        switch error {
+        case SystemTweaksError.accessDenied:
+            return true
+        case SystemTweaksError.ioFailed(let message):
+            return message.contains("Permission denied")
+                || message.contains("Operation not permitted")
+        default:
+            break
+        }
+        let nsError = error as NSError
+        switch (nsError.domain, nsError.code) {
+        case (NSCocoaErrorDomain, CocoaError.Code.fileReadNoPermission.rawValue),
+             (NSCocoaErrorDomain, CocoaError.Code.fileWriteNoPermission.rawValue),
+             (NSPOSIXErrorDomain, Int(EACCES)),
+             (NSPOSIXErrorDomain, Int(EPERM)):
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Acquires one handle the caller holds across a whole transaction
+    /// (upstream GestaltX: one MobileGestalt race wraps read, backup,
+    /// write and readback instead of re-racing per step). Pair with
+    /// exactly one `releaseHandle`.
+    public func acquireHandle(to url: URL) throws -> Int64 {
         let handle = try acquire(url)
         guard handle >= 0 else {
             throw SystemTweaksError.accessDenied("Authorization handle denied for \(url.path).")
         }
-        defer { release(handle) }
-        return try body()
+        return handle
     }
+
+    public func releaseHandle(_ handle: Int64) {
+        release(handle)
+    }
+
+    /// Held-handle counterpart of withAccess's eviction: a caller
+    /// holding a handle across a whole transaction (MobileGestalt
+    /// commit) reports failures here so an access-denied result
+    /// evicts the dead extension instead of every retry checking
+    /// out the same dead handle until TTL expiry.
+    public func invalidateIfAccessDenied(_ error: any Error, handle: Int64) {
+        if Self.isAccessDenied(error) {
+            invalidate(handle)
+        }
+    }
+
 }
 
 public struct SystemTweaksTransactionContext: Sendable {
@@ -133,6 +201,13 @@ public final class AuthorizedFileTransactionExecutor: Sendable {
         self.context = context
         self.lease = lease
         self.writeOverride = writeOverride
+    }
+
+    /// Same context/journal, passthrough lease: caller already holds
+    /// the authorization handle for the whole transaction.
+    public func withDirectLease() -> AuthorizedFileTransactionExecutor {
+        AuthorizedFileTransactionExecutor(
+            context: context, lease: .direct, writeOverride: writeOverride)
     }
 
     public func readSnapshot(at url: URL) throws -> (snapshot: FileSnapshot, data: Data?, permissions: Int?) {
@@ -439,6 +514,11 @@ public final class AuthorizedFileTransactionExecutor: Sendable {
                 guard actualHash == targetBlobDigest, Int64(rereadData.count) == targetBytes else {
                     throw OsmiumError.verificationMismatch(expectedHash: targetBlobDigest, actualHash: actualHash)
                 }
+                if request.preservePermissions, let actualPermissions = reread.permissions,
+                   actualPermissions != permissions {
+                    throw SystemTweaksError.writeVerificationFailed(
+                        "Permissions \(String(actualPermissions, radix: 8)) != expected \(String(permissions, radix: 8)) for \(targetURL.lastPathComponent)")
+                }
                 if let validator = request.postWriteValidator {
                     try validator(rereadData)
                 }
@@ -647,22 +727,25 @@ public final class AuthorizedFileTransactionExecutor: Sendable {
             try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
             try AtomicFileIO.writeAtomically(data, to: targetURL)
             if preservePermissions {
-                try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: targetURL.path)
+                try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: targetURL.path)
             }
         case .inPlace:
             if !fm.fileExists(atPath: targetURL.path) {
-                try? fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
                 guard fm.createFile(atPath: targetURL.path, contents: nil) else {
                     throw SystemTweaksError.ioFailed("Failed to create \(targetURL.lastPathComponent)")
                 }
             }
             let handle = try FileHandle(forWritingTo: targetURL)
             defer { try? handle.close() }
-            try handle.truncate(atOffset: 0)
+            // Write first, truncate after (upstream order): truncating
+            // first zeroes a system plist if the write then fails.
+            try handle.seek(toOffset: 0)
             try handle.write(contentsOf: data)
+            try handle.truncate(atOffset: UInt64(data.count))
             try handle.synchronize()
             if preservePermissions {
-                try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: targetURL.path)
+                try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: targetURL.path)
             }
         }
     }

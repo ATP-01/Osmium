@@ -93,7 +93,7 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
                 }
             }
         )
-        return BadgeWriteResult(receipt: receipt, activation: .respring)
+        return BadgeWriteResult(receipt: receipt, activation: .rebootRequired(forbidsRespring: false))
     }
 
     public func clearAllBadges() async throws -> BadgeWriteResult {
@@ -109,7 +109,7 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
                 }
             }
         )
-        return BadgeWriteResult(receipt: receipt, activation: .respring)
+        return BadgeWriteResult(receipt: receipt, activation: .rebootRequired(forbidsRespring: false))
     }
 
     public func restoreBackup() async throws -> BadgeWriteResult {
@@ -132,110 +132,58 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
                 }
             }
         )
+        // Restore already committed; backup-removal failure must not
+        // report the restore as failed. Best-effort cleanup.
         if FileManager().fileExists(atPath: backupSnapshotURL.path) {
-            try FileManager().removeItem(at: backupSnapshotURL)
+            try? FileManager().removeItem(at: backupSnapshotURL)
         }
-        return BadgeWriteResult(receipt: receipt, activation: .respring)
+        return BadgeWriteResult(receipt: receipt, activation: .rebootRequired(forbidsRespring: false))
     }
 
     // MARK: - Transactional SQLite Mutation
 
+    /// Direct live-database transaction (upstream Facet): one lease
+    /// wraps backup capture, BEGIN IMMEDIATE, mutation, in-transaction
+    /// verification and COMMIT on FrontBoard's own database. The old
+    /// copy-to-workspace + whole-file overwrite + sidecar deletion
+    /// fought the live FrontBoard connection and burned ~8 uncached
+    /// acquisitions per edit.
     private func mutateDatabase(
         captureBackup: Bool,
         note: String,
-        mutation: @Sendable (OpaquePointer) throws -> Void,
-        verify: @Sendable ([String: String]) throws -> Void
-    ) async throws -> WriteReceipt {
-        let baseState = try executor.readSnapshot(at: databaseURL)
-        guard baseState.snapshot.existed, let originalBytes = baseState.data else {
-            throw SystemTweaksError.ioFailed("applicationState.db not found at \(databaseURL.path).")
-        }
-
+        mutation: @escaping @Sendable (OpaquePointer) throws -> Void,
+        verify: @escaping @Sendable ([String: String]) throws -> Void
+    ) async throws -> WriteReceipt? {
+        _ = note
+        // Backup snapshot is the original baseline: capture only the
+        // first time (restore deletes it). A corrupt existing
+        // snapshot throws instead of being silently replaced.
+        var needsBackup = false
         if captureBackup {
-            let (currentBadges, _) = try executor.lease.withAccess(to: databaseURL) {
-                try Self.readBadgesAndApps(at: databaseURL)
-            }
-            // The backup snapshot is the original baseline: capture it
-            // only the first time (restore deletes it, so the next
-            // mutation captures a fresh baseline). Overwriting it on
-            // every mutation would move the baseline to the last edit.
-            // A corrupt existing snapshot throws instead of being
-            // silently replaced.
-            if try await loadBackupSnapshot() == nil {
+            needsBackup = try await loadBackupSnapshot() == nil
+        }
+        try executor.lease.withAccess(to: databaseURL) {
+            if needsBackup {
+                let (currentBadges, _) = try Self.readBadgesAndApps(at: databaseURL)
                 let snapshot = BadgeBackupSnapshot(createdAt: Date(), badges: currentBadges)
                 let encoded = try AtomicFileIO.makeEncoder().encode(snapshot)
                 try FileManager().createDirectory(at: storageDirectory, withIntermediateDirectories: true)
                 try AtomicFileIO.writeAtomically(encoded, to: backupSnapshotURL)
             }
-        }
-
-        let workDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("osmium-badge-work-\(UUID().uuidString)", isDirectory: true)
-        try FileManager().createDirectory(at: workDir, withIntermediateDirectories: true)
-        defer { try? FileManager().removeItem(at: workDir) }
-
-        let workDBURL = workDir.appendingPathComponent("applicationState.db", isDirectory: false)
-        try originalBytes.write(to: workDBURL)
-
-        // Copy optional WAL/SHM sidecars if present on disk so pending WAL frames are included.
-        try executor.lease.withAccess(to: databaseURL) {
-            for suffix in ["-wal", "-shm"] {
-                let sidecar = URL(fileURLWithPath: databaseURL.path + suffix)
-                if FileManager().fileExists(atPath: sidecar.path) {
-                    // A sidecar that cannot be copied means pending WAL
-                    // frames would be lost; fail instead of proceeding
-                    // with a silently incomplete working copy.
-                    let bytes = try Data(contentsOf: sidecar)
-                    try bytes.write(to: URL(fileURLWithPath: workDBURL.path + suffix))
-                }
+            try Self.runSQLiteTransaction(at: databaseURL, mutation: mutation, verify: verify)
+            // Independent readback on a fresh connection. Failure here
+            // is post-commit: say so instead of plain failure.
+            do {
+                let (rereadBadges, _) = try Self.readBadgesAndApps(at: databaseURL)
+                try verify(rereadBadges)
+            } catch {
+                throw SystemTweaksError.writeVerificationFailed(
+                    "Badge changes committed but readback verification failed: \(error.localizedDescription)")
             }
         }
-
-        try Self.runSQLiteTransaction(at: workDBURL, mutation: mutation)
-        let (stagedBadges, _) = try Self.readBadgesAndApps(at: workDBURL)
-        try verify(stagedBadges)
-
-        let updatedBytes = try Data(contentsOf: workDBURL, options: .uncached)
-        let request = AuthorizedWriteRequest(
-            asset: asset,
-            targetURL: databaseURL,
-            targetData: updatedBytes,
-            expectedBaseSnapshot: baseState.snapshot,
-            strategy: writeStrategy,
-            note: note,
-            postWriteValidator: { rereadData in
-                guard let rereadData, !rereadData.isEmpty else {
-                    throw SystemTweaksError.writeVerificationFailed("applicationState.db missing after commit.")
-                }
-            }
-        )
-
-        let receipt = try await executor.commit(request)
-
-        // Remove stale WAL/SHM sidecars after committing the checkpointed
-        // database file. Failure here is reported: a stale -wal left
-        // behind would overlay the committed database on next open.
-        do {
-            try executor.lease.withAccess(to: databaseURL) {
-                for suffix in ["-wal", "-shm"] {
-                    let sidecar = URL(fileURLWithPath: databaseURL.path + suffix)
-                    if FileManager().fileExists(atPath: sidecar.path) {
-                        try FileManager().removeItem(at: sidecar)
-                    }
-                }
-            }
-        } catch {
-            throw SystemTweaksError.ioFailed(
-                "Badge database was committed, but stale -wal/-shm sidecars could not be removed: \(error.localizedDescription)"
-            )
-        }
-
-        // Independent SQLite readback verification on the committed database.
-        let (rereadBadges, _) = try executor.lease.withAccess(to: databaseURL) {
-            try Self.readBadgesAndApps(at: databaseURL)
-        }
-        try verify(rereadBadges)
-        return receipt
+        // No journal receipt: verification is the in-transaction and
+        // fresh-connection readback above, reported honestly as such.
+        return nil
     }
 
     // MARK: - SQLite Helpers
@@ -255,7 +203,8 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
 
     private static func runSQLiteTransaction(
         at url: URL,
-        mutation: (OpaquePointer) throws -> Void
+        mutation: (OpaquePointer) throws -> Void,
+        verify: (([String: String]) throws -> Void)? = nil
     ) throws {
         let db = try openDB(at: url, readWrite: true)
         var committed = false
@@ -271,21 +220,40 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
             throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
         }
         try mutation(db)
+        if let verify {
+            // Verify on the same connection before COMMIT so a
+            // mismatch rolls back instead of landing.
+            let (badges, _) = try readBadgesAndApps(db: db)
+            try verify(badges)
+        }
+        // Integrity check BEFORE commit: failing after COMMIT would
+        // report failure for data already landed (fake failure).
+        var checkStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA quick_check;", -1, &checkStmt, nil) == SQLITE_OK,
+              let checkStmt else {
+            throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        var checkRows: [String] = []
+        var stepResult = sqlite3_step(checkStmt)
+        while stepResult == SQLITE_ROW {
+            if let text = sqlite3_column_text(checkStmt, 0) {
+                checkRows.append(String(cString: text))
+            }
+            stepResult = sqlite3_step(checkStmt)
+        }
+        let finalizeResult = sqlite3_finalize(checkStmt)
+        guard stepResult == SQLITE_DONE, finalizeResult == SQLITE_OK else {
+            throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        let checkStatus: String? = checkRows.count == 1 ? checkRows.first : checkRows.joined(separator: "; ")
+        guard checkStatus?.lowercased() == "ok" else {
+            throw SystemTweaksError.sqliteFailed(
+                "Integrity check failed: \(checkStatus ?? "no result")")
+        }
         guard sqlite3_exec(db, "COMMIT;", nil, nil, nil) == SQLITE_OK else {
             throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
         }
         committed = true
-
-        var checkStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "PRAGMA quick_check;", -1, &checkStmt, nil) == SQLITE_OK, let checkStmt {
-            defer { sqlite3_finalize(checkStmt) }
-            if sqlite3_step(checkStmt) == SQLITE_ROW, let cstr = sqlite3_column_text(checkStmt, 0) {
-                let status = String(cString: cstr)
-                guard status.lowercased() == "ok" else {
-                    throw SystemTweaksError.sqliteFailed("Integrity check failed: \(status)")
-                }
-            }
-        }
     }
 
     private static func readBadgesAndApps(at url: URL) throws -> ([String: String], Set<String>) {
@@ -294,6 +262,10 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
         }
         let db = try openDB(at: url, readWrite: false)
         defer { sqlite3_close(db) }
+        return try readBadgesAndApps(db: db)
+    }
+
+    private static func readBadgesAndApps(db: OpaquePointer) throws -> ([String: String], Set<String>) {
 
         var badges: [String: String] = [:]
         var knownIDs = Set<String>()
@@ -311,29 +283,44 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
         }
         defer { sqlite3_finalize(stmt) }
 
-        badgeKey.withCString { cstr in
-            _ = sqlite3_bind_text(stmt, 1, cstr, -1, sqliteTransient)
+        let bindResult = badgeKey.withCString { cstr in
+            sqlite3_bind_text(stmt, 1, cstr, -1, sqliteTransient)
         }
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let cstr = sqlite3_column_text(stmt, 0) else { continue }
-            let bundleID = String(cString: cstr)
-            let value = decodeBadgeColumn(stmt, index: 1)
-            if !value.isEmpty {
-                badges[bundleID] = value
+        guard bindResult == SQLITE_OK else {
+            throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        var badgeStep = sqlite3_step(stmt)
+        while badgeStep == SQLITE_ROW {
+            if let cstr = sqlite3_column_text(stmt, 0) {
+                let bundleID = String(cString: cstr)
+                let value = decodeBadgeColumn(stmt, index: 1)
+                if !value.isEmpty {
+                    badges[bundleID] = value
+                }
+                knownIDs.insert(bundleID)
             }
-            knownIDs.insert(bundleID)
+            badgeStep = sqlite3_step(stmt)
+        }
+        guard badgeStep == SQLITE_DONE else {
+            throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
         }
 
         let allSQL = "SELECT application_identifier FROM application_identifier_tab"
         var allStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, allSQL, -1, &allStmt, nil) == SQLITE_OK, let allStmt {
-            defer { sqlite3_finalize(allStmt) }
-            while sqlite3_step(allStmt) == SQLITE_ROW {
-                if let cstr = sqlite3_column_text(allStmt, 0) {
-                    let bundleID = String(cString: cstr)
-                    if !bundleID.isEmpty { knownIDs.insert(bundleID) }
-                }
+        guard sqlite3_prepare_v2(db, allSQL, -1, &allStmt, nil) == SQLITE_OK, let allStmt else {
+            throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(allStmt) }
+        var allStep = sqlite3_step(allStmt)
+        while allStep == SQLITE_ROW {
+            if let cstr = sqlite3_column_text(allStmt, 0) {
+                let bundleID = String(cString: cstr)
+                if !bundleID.isEmpty { knownIDs.insert(bundleID) }
             }
+            allStep = sqlite3_step(allStmt)
+        }
+        guard allStep == SQLITE_DONE else {
+            throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
         }
 
         return (badges, knownIDs)
@@ -450,7 +437,10 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
             throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
         }
         defer { sqlite3_finalize(stmt) }
-        text.withCString { _ = sqlite3_bind_text(stmt, 1, $0, -1, sqliteTransient) }
+        let bindResult = text.withCString { sqlite3_bind_text(stmt, 1, $0, -1, sqliteTransient) }
+        guard bindResult == SQLITE_OK else {
+            throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
+        }
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw SystemTweaksError.sqliteFailed(String(cString: sqlite3_errmsg(db)))
         }

@@ -397,4 +397,143 @@ final class SystemAccessTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [name])
         await lease.close()
     }
+    func testAcquireGateSerializesAndWaiterCancellation() async throws {
+        let gate = AcquireGate()
+        let counter = ConcurrencyCounter()
+        // Ten concurrent slot holders must never overlap.
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<10 {
+                group.addTask {
+                    try? await gate.withSlot {
+                        await counter.enter()
+                        try? await Task.sleep(for: .milliseconds(20))
+                        await counter.leave()
+                    }
+                }
+            }
+        }
+        let peak = await counter.peak
+        XCTAssertEqual(peak, 1)
+
+        // A cancelled waiter throws without disturbing the holder.
+        try await gate.acquire()
+        let waiter = Task { try await gate.acquire() }
+        try await Task.sleep(for: .milliseconds(30))
+        waiter.cancel()
+        do {
+            try await waiter.value
+            XCTFail("cancelled waiter should throw")
+        } catch is CancellationError {
+        }
+        await gate.release()
+        // Gate still usable afterwards.
+        try await gate.withSlot {}
+    }
+
+    func testAncestorGrantCacheHitAvoidsDaemonAndRefcounts() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AncestorCacheTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("Sub", isDirectory: true),
+            withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let cache = AncestorGrantCache()
+        let grant = try DirectoryGrant(source: .hotd0g, url: root, directory: [])
+        cache.store(grant, for: root.path, route: .hotd0g)
+        grant.release()
+        XCTAssertFalse(grant.isReleased, "cache retain must keep grant alive")
+
+        // Route mismatch misses; auto hits.
+        XCTAssertNil(cache.retainedGrant(for: root.path, route: .worseQuery))
+        let hit = try XCTUnwrap(cache.retainedGrant(for: root.path, route: .auto))
+        let child = try DirectoryGrant(parent: hit, directory: ["Sub"])
+        XCTAssertEqual(child.root.path, root.appendingPathComponent("Sub").path)
+        child.release()
+        XCTAssertFalse(grant.isReleased, "cache still holds the ancestor")
+        cache.removeAll()
+        XCTAssertTrue(grant.isReleased, "last retain released closes the grant")
+    }
+
+    func testFreshRootChildCloseKeepsCachedGrantForSequentialReuse() throws {
+        // Production fresh-root sequence: creator retain transfers to
+        // the child, cache holds its own. Closing the first lease
+        // must not kill the cached grant (stage-2 P1 regression:
+        // an extra root.release() shared one retain between cache
+        // and child, so sequential reuse always missed).
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FreshRootTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let cache = AncestorGrantCache()
+        let grant = try DirectoryGrant(source: .hotd0g, url: root, directory: [])
+        cache.store(grant, for: root.path, route: .hotd0g)
+        let child = try DirectoryGrant(parent: grant, directory: [])
+        child.release()
+        XCTAssertFalse(grant.isReleased, "cache retain survives first lease close")
+        let hit = try XCTUnwrap(cache.retainedGrantCovering(path: root.path, route: .auto),
+                                "sequential acquire must hit the cache")
+        hit.grant.release()
+        cache.removeAll()
+        XCTAssertTrue(grant.isReleased)
+    }
+
+    func testChildGrantFailureDoesNotDoubleReleaseParent() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ChildFailTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let cache = AncestorGrantCache()
+        let grant = try DirectoryGrant(source: .hotd0g, url: root, directory: [])
+        cache.store(grant, for: root.path, route: .hotd0g)
+        grant.release()
+        // Child walk fails: caller releases its retain exactly once;
+        // the cached ancestor must survive (regression: init(parent:)
+        // also released, closing the cached grant early).
+        let hit = try XCTUnwrap(cache.retainedGrant(for: root.path, route: .auto))
+        XCTAssertThrowsError(try DirectoryGrant(parent: hit, directory: ["Missing"]))
+        hit.release()
+        XCTAssertFalse(grant.isReleased)
+        cache.removeAll()
+        XCTAssertTrue(grant.isReleased)
+    }
+
+    func testAncestorCoverageAndNegativeCache() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CoverageTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("A/B", isDirectory: true),
+            withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let cache = AncestorGrantCache()
+        let grant = try DirectoryGrant(source: .hotd0g, url: root, directory: [])
+        cache.store(grant, for: root.path, route: .hotd0g)
+        grant.release()
+        let hit = try XCTUnwrap(cache.retainedGrantCovering(
+            path: root.appendingPathComponent("A/B").path, route: .auto))
+        XCTAssertEqual(hit.relative, ["A", "B"])
+        hit.grant.release()
+        XCTAssertNil(cache.retainedGrantCovering(
+            path: root.path + "Sibling", route: .auto))
+        // Negative cache: stored refusal served under any route
+        // spelling; MG path is two-strike (first failure retryable,
+        // second negative-cached).
+        let error = SystemAccessError.acquisitionFailed(route: .hotd0g, code: -2, reason: "x")
+        cache.storeFailure(error, for: "/private/var/mobile/Library", route: .auto)
+        XCTAssertEqual(
+            cache.negativeError(for: "/private/var/mobile/Library", route: .hotd0g), error)
+        let mgPath = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"
+        cache.storeFailure(error, for: mgPath, route: .auto)
+        XCTAssertNil(cache.negativeError(for: mgPath, route: .auto))
+        cache.storeFailure(error, for: mgPath, route: .auto)
+        XCTAssertEqual(cache.negativeError(for: mgPath, route: .auto), error)
+        cache.removeAll()
+    }
+}
+
+private actor ConcurrencyCounter {
+    private var current = 0
+    private(set) var peak = 0
+    func enter() { current += 1; peak = max(peak, current) }
+    func leave() { current -= 1 }
 }
