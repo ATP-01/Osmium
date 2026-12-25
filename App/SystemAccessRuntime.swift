@@ -12,7 +12,7 @@ final class SystemAccessRouteStore: @unchecked Sendable {
     init(
         defaults: UserDefaults = .standard,
         key: String = "osmium.systemAccess.route.v1",
-        resetBackend: @Sendable () -> Void = { OSMSystemAccessReset() }
+        resetBackend: @escaping @Sendable () -> Void = { OSMSystemAccessReset() }
     ) {
         self.defaults = defaults
         self.key = key
@@ -76,7 +76,7 @@ actor SystemWalletRootAccess: WalletPassesRootAccess {
             actions: forWrite ? Set(AccessAction.allCases) : [.list, .read],
             route: routes.route,
             timeout: .seconds(12),
-            lifetime: .minutes(15)
+            lifetime: .seconds(15 * 60)
         )
         let root = WalletAuthorizedRootLease(
             cardsRootURL: lease.workspaceRootURL,
