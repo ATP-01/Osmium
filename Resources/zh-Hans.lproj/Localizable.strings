@@ -127,6 +127,7 @@
 "files.locations.probe.readable_writable" = "可读 · 可写";
 "files.locations.probe.unavailable" = "不可用";
 "files.locations.probe.partial" = "部分可用";
+"files.locations.probe.unverified" = "尚未验证";
 "files.locations.probe.root_unavailable" = "该根目录无法整体授权；更窄的位置仍可通过各自功能访问。";
 "files.locations.unavailable.title" = "特权访问未授予";
 "files.locations.unavailable.message" = "全部特权目录探测均失败，Osmium 目前没有系统访问权限。证书安装时这通常意味着 Bundle ID 与证书的 application-identifier 不一致。请用证书的 Bundle ID 重新安装后重新探测。";
@@ -1155,6 +1156,7 @@
 "tweaks.activation.restart_only" = "请重启设备，切勿单独重新加载主屏幕。";
 "tweaks.activation.restart" = "仍需重启设备。";
 "tweaks.changes_written_and_verified" = "已写入并重读核对。";
+"tweaks.glass.sb_global_only" = "SB* 键仅写入了 Global；当前安装无法写 SpringBoard 域，部分键可能被系统忽略。";
 "tweaks.opacity" = "不透明度";
 "tweaks.custom_highlight_opacity" = "自定义镜面高光";
 "tweaks.custom_border_opacity" = "自定义边框";
