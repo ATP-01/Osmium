@@ -167,7 +167,9 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
 
         // If destination exists, refuse non-regular files (symlinks, directories, FIFOs).
         var existingStat = stat()
+        var existed = false
         if Darwin.lstat(validated.path, &existingStat) == 0 {
+            existed = true
             guard (existingStat.st_mode & S_IFMT) == S_IFREG else {
                 throw WalletError.nonRegularFileDetected(path: validated.path)
             }
@@ -182,25 +184,46 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
         // (upstream Facet). The sandbox extension may not cover
         // creating/renaming files inside a .pkpass bundle, so
         // temp+rename can fail where in-place succeeds.
-        if existingStat.st_mode & S_IFMT == S_IFREG {
+        if existed {
             let fd = Darwin.open(validated.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else {
                 let code = errno
                 throw WalletError.ioFailed("Failed to open existing file (\(code)): \(String(cString: strerror(code)))")
             }
             defer { _ = Darwin.close(fd) }
-            try Self.writeAll(data, to: fd, name: validated.lastPathComponent)
-            if Darwin.ftruncate(fd, off_t(data.count)) != 0 {
-                let code = errno
-                throw WalletError.ioFailed("ftruncate failed (\(code)): \(String(cString: strerror(code)))")
+            // lstat->open race guard: same inode, still regular.
+            var openedStat = stat()
+            guard Darwin.fstat(fd, &openedStat) == 0,
+                  (openedStat.st_mode & S_IFMT) == S_IFREG,
+                  openedStat.st_dev == existingStat.st_dev,
+                  openedStat.st_ino == existingStat.st_ino else {
+                throw WalletError.nonRegularFileDetected(path: validated.path)
             }
-            if permissions != nil, Darwin.fchmod(fd, effectiveMode) != 0 {
-                let code = errno
-                throw WalletError.ioFailed("fchmod failed (\(code)): \(String(cString: strerror(code)))")
-            }
-            if Darwin.fsync(fd) != 0 {
-                let code = errno
-                throw WalletError.ioFailed("fsync failed (\(code)): \(String(cString: strerror(code)))")
+            // Snapshot original bytes: in-place write is not atomic,
+            // restore on any failure instead of leaving a torn pass.
+            let original = try? Data(contentsOf: validated)
+            do {
+                try Self.writeAll(data, to: fd, name: validated.lastPathComponent)
+                if Darwin.ftruncate(fd, off_t(data.count)) != 0 {
+                    let code = errno
+                    throw WalletError.ioFailed("ftruncate failed (\(code)): \(String(cString: strerror(code)))")
+                }
+                if permissions != nil, Darwin.fchmod(fd, effectiveMode) != 0 {
+                    let code = errno
+                    throw WalletError.ioFailed("fchmod failed (\(code)): \(String(cString: strerror(code)))")
+                }
+                if Darwin.fsync(fd) != 0 {
+                    let code = errno
+                    throw WalletError.ioFailed("fsync failed (\(code)): \(String(cString: strerror(code)))")
+                }
+            } catch {
+                if let original,
+                   Darwin.lseek(fd, 0, SEEK_SET) >= 0 {
+                    try? Self.writeAll(original, to: fd, name: validated.lastPathComponent)
+                    _ = Darwin.ftruncate(fd, off_t(original.count))
+                    _ = Darwin.fsync(fd)
+                }
+                throw error
             }
             return
         }
