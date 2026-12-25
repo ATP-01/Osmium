@@ -168,6 +168,13 @@ public struct FileBrowserView: View {
             syncSortFromDefaults()
             Task { await viewModel.reload() }
         }
+        .onChange(of: storedSortAscending) { _, newValue in
+            // The sort menu already applied + reloaded its own toggle; only
+            // an external defaults change needs syncing here.
+            guard viewModel.sortAscending != newValue else { return }
+            syncSortFromDefaults()
+            Task { await viewModel.reload() }
+        }
         .onChange(of: storedFoldersFirst) { _, _ in
             syncSortFromDefaults()
             Task { await viewModel.reload() }
@@ -556,9 +563,16 @@ public struct FileBrowserView: View {
                     systemImage: "square.and.arrow.up",
                     disabled: viewModel.selectedPaths.isEmpty
                 ) {
-                    let urls = viewModel.shareURLs(for: Array(viewModel.selectedPaths))
-                    if !urls.isEmpty {
+                    let paths = Array(viewModel.selectedPaths)
+                    let urls = viewModel.shareURLs(for: paths)
+                    if urls.count == paths.count, !urls.isEmpty {
                         sharePayload = SharePayload(urls: urls)
+                    } else {
+                        // Never silently share a subset of the selection.
+                        viewModel.errorMessage = String(
+                            format: NSLocalizedString("files.share.unresolved", comment: ""),
+                            paths.count - urls.count
+                        )
                     }
                 }
 

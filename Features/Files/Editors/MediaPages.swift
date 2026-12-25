@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Combine
 import ImageIO
 import Observation
 import QuickLook
@@ -140,6 +141,7 @@ public struct MediaPlayerPage: View {
     @State private var failureMessage: String?
     @State private var isLoading = false
     @State private var isPlaying = false
+    @State private var didPlayToEnd = false
     @State private var reader: MediaFileReader?
     @State private var relay = MediaFailureRelay()
 
@@ -161,10 +163,10 @@ public struct MediaPlayerPage: View {
                     Button {
                         if isPlaying {
                             player.pause()
-                            isPlaying = false
+                        } else if didPlayToEnd {
+                            restart(player)
                         } else {
                             player.play()
-                            isPlaying = true
                         }
                     } label: {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
@@ -173,13 +175,31 @@ public struct MediaPlayerPage: View {
                     .accessibilityIdentifier("files.editor.mediaPlayPause")
 
                     Button {
-                        player.seek(to: .zero)
+                        restart(player)
                     } label: {
                         Image(systemName: "backward.end.fill")
                     }
                     .accessibilityIdentifier("files.editor.mediaRestart")
                 }
                 .padding(.bottom, 12)
+                // The VideoPlayer's own controls can start/stop playback too;
+                // mirror the player's real state instead of assuming taps here
+                // are the only source of truth.
+                .onReceive(player.publisher(for: \.timeControlStatus)) { status in
+                    isPlaying = status != .paused
+                    if status == .playing {
+                        didPlayToEnd = false
+                    }
+                }
+                .onReceive(
+                    NotificationCenter.default.publisher(
+                        for: AVPlayerItem.didPlayToEndTimeNotification,
+                        object: player.currentItem
+                    )
+                ) { _ in
+                    isPlaying = false
+                    didPlayToEnd = true
+                }
             } else if let failureMessage {
                 Text(failureMessage)
                     .font(.subheadline)
@@ -209,14 +229,23 @@ public struct MediaPlayerPage: View {
             reader = made.reader
             player = AVPlayer(playerItem: made.item)
             isPlaying = false
+            didPlayToEnd = false
         } catch {
             failureMessage = editorErrorText(error)
         }
     }
 
+    private func restart(_ player: AVPlayer) {
+        didPlayToEnd = false
+        player.seek(to: .zero)
+        player.play()
+    }
+
     private func teardown() {
         player?.pause()
         player = nil
+        isPlaying = false
+        didPlayToEnd = false
         reader?.close()
         reader = nil
     }

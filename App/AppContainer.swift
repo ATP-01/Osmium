@@ -45,6 +45,10 @@ public final class AppContainer {
     public private(set) var storageUsage: StorageUsageInfo?
     public private(set) var lastErrorMessage: String?
     public private(set) var isBootstrapped: Bool = false
+    /// Active theme package, consumed as the accent tint by the Settings
+    /// tab and theme library. `nil` is the default (system accent).
+    public private(set) var activeTheme: ThemePackage?
+    private var themeChangeObserver: NSObjectProtocol?
 
     public var selectedRecoveryJournal: WriteTransactionJournal?
 
@@ -101,7 +105,8 @@ public final class AppContainer {
             paths: paths, blobStore: blobStore, versionStore: versionStore,
             taskStore: taskStore, journalStore: journalStore, coordinator: taskCoordinator
         )
-        self.systemTweaks = systemAccess.map { SystemTweakServices(access: $0, context: context) }
+        let resolvedSystemTweaks = systemAccess.map { SystemTweakServices(access: $0, context: context) }
+        self.systemTweaks = resolvedSystemTweaks
         if let authorizer = appearanceAuthorization?.appearanceAuthorizer() {
             self.appearanceServices = AppearanceServices(
                 authorizer: authorizer,
@@ -155,7 +160,7 @@ public final class AppContainer {
             ),
             inspectorRootURL: resolvedDocs.appendingPathComponent("Inspectors", isDirectory: true)
         )
-        self.appToolboxService = AppToolboxService(
+        let resolvedAppToolboxService = AppToolboxService(
             paths: paths,
             blobStore: blobStore,
             versionStore: versionStore,
@@ -163,6 +168,7 @@ public final class AppContainer {
             coordinator: taskCoordinator,
             rootAccessProvider: appRootAccessProvider
         )
+        self.appToolboxService = resolvedAppToolboxService
         let mediaServices = MediaEngineServices(
             paths: paths,
             journalStore: journalStore,
@@ -178,7 +184,17 @@ public final class AppContainer {
         self.mediaServices = mediaServices
         let resolvedIntentPolicyStore = intentPolicyStore ?? UserDefaultsIntentPolicyStore()
         self.intentPolicyStore = resolvedIntentPolicyStore
-        self.intentDispatcher = intentDispatcher ?? IntentDispatcher(policyStore: resolvedIntentPolicyStore)
+        // Real backends for the app-maintenance and badge intents. There is
+        // no SpringBoard-refresh backend in this build, so that backend
+        // stays nil and its intents/toggle are hidden/disabled honestly.
+        self.intentDispatcher = intentDispatcher ?? IntentDispatcher(
+            policyStore: resolvedIntentPolicyStore,
+            appBackend: AppToolboxIntentBackend(service: resolvedAppToolboxService),
+            badgeBackend: resolvedSystemTweaks.map {
+                BadgeRepositoryIntentBackend(repository: $0.badges)
+            },
+            springBoardBackend: nil
+        )
         self.pairingSession = pairingSession ?? DevicePairingSession(
             store: DevicePairingStore(
                 directory: paths.stateDirectory.appendingPathComponent("Connectivity/Pairing", isDirectory: true),
@@ -193,8 +209,11 @@ public final class AppContainer {
         } else if let sharedContainer = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: "group.atp01.osmium"
         ) {
-            self.importInboxes = ImportAttachmentKind.allCases.map {
-                try! ImportInbox(container: sharedContainer, namespace: "default", kind: $0)
+            // A kind that cannot be constructed is dropped; an empty
+            // result gates the inbox UI with an explanation instead of
+            // crashing on a force-try.
+            self.importInboxes = ImportAttachmentKind.allCases.compactMap {
+                try? ImportInbox(container: sharedContainer, namespace: "default", kind: $0)
             }
         } else {
             self.importInboxes = []
@@ -307,12 +326,38 @@ public final class AppContainer {
         ConnectivityIntentRuntime.shared.installDispatcher(intentDispatcher)
         #endif
 
+        if themeChangeObserver == nil {
+            themeChangeObserver = NotificationCenter.default.addObserver(
+                forName: .osmiumActiveThemeDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    await self?.refreshActiveTheme()
+                }
+            }
+        }
+        await refreshActiveTheme()
+
         _ = await taskCoordinator.addObserver { [weak self] in
             guard let self else { return }
             await self.refreshAll()
         }
 
         await runRecoveryScan()
+    }
+
+    /// Seeds the built-in themes (first launch) and reloads the active
+    /// theme so accent consumers see the stored selection.
+    public func refreshActiveTheme() async {
+        if let local = themeRepository as? LocalThemeRepository {
+            try? await local.seedBuiltInThemes()
+        }
+        do {
+            activeTheme = try await themeRepository.activeTheme()
+        } catch {
+            activeTheme = nil
+        }
     }
 
     public func runRecoveryScan() async {

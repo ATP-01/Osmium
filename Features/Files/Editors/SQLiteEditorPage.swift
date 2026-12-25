@@ -388,8 +388,17 @@ struct SQLiteRowView: View {
                     Spacer()
                     ForEach(Array(row.values.enumerated()), id: \.offset) { index, value in
                         if value.isEditableAsText {
-                            Button("editor.sqlite.cell.edit") { onEdit(index, value) }
-                                .font(.caption)
+                            Button {
+                                onEdit(index, value)
+                            } label: {
+                                Text(
+                                    String(
+                                        format: NSLocalizedString("editor.sqlite.cell.edit_column", comment: ""),
+                                        index < columns.count ? columns[index] : "?"
+                                    )
+                                )
+                            }
+                            .font(.caption)
                         }
                     }
                     Button("editor.sqlite.row.delete", role: .destructive) { onDelete() }

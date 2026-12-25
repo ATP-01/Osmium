@@ -235,6 +235,7 @@ public struct FileDestinationPickerSheet: View {
     @State private var directories: [FileItem] = []
     @State private var selectedDestination: String
     @State private var errorMessage: String?
+    @State private var loadErrorMessage: String?
     @State private var isProcessing = false
 
     public init(
@@ -248,7 +249,13 @@ public struct FileDestinationPickerSheet: View {
         self.itemCount = itemCount
         self.currentDirectory = currentDirectory
         self.service = service
-        self._selectedDestination = State(initialValue: currentDirectory)
+        // Moving into the current directory always fails, so a move starts
+        // from the parent directory; copying in place stays available.
+        self._selectedDestination = State(
+            initialValue: operation == .move
+                ? Self.parentDirectory(of: currentDirectory)
+                : currentDirectory
+        )
         self.onConfirm = onConfirm
     }
 
@@ -260,6 +267,16 @@ public struct FileDestinationPickerSheet: View {
         operation == .copy ? "files.action.copy" : "files.action.move"
     }
 
+    private var isSameDirectoryMove: Bool {
+        operation == .move && selectedDestination == currentDirectory
+    }
+
+    private static func parentDirectory(of relativePath: String) -> String {
+        let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let components = trimmed.split(separator: "/").map(String.init)
+        return components.dropLast().joined(separator: "/")
+    }
+
     public var body: some View {
         NavigationStack {
             List {
@@ -268,6 +285,18 @@ public struct FileDestinationPickerSheet: View {
                         Text(errorMessage)
                             .font(.subheadline)
                             .foregroundStyle(.red)
+                    }
+                }
+
+                if let loadErrorMessage {
+                    Section("common.error") {
+                        Text(loadErrorMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.red)
+                        Button("common.retry") {
+                            Task { await loadDirectories() }
+                        }
+                        .accessibilityIdentifier("files.transfer.retryLoad")
                     }
                 }
 
@@ -304,12 +333,22 @@ public struct FileDestinationPickerSheet: View {
                         Task { await submit() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(isProcessing)
+                    .disabled(isProcessing || isSameDirectoryMove)
                 }
             }
             .task {
-                directories = (try? await service.listAllDirectories()) ?? []
+                await loadDirectories()
             }
+        }
+    }
+
+    private func loadDirectories() async {
+        do {
+            directories = try await service.listAllDirectories()
+            loadErrorMessage = nil
+        } catch {
+            directories = []
+            loadErrorMessage = error.localizedDescription
         }
     }
 

@@ -66,19 +66,36 @@ public struct WallpapersCarPlayModuleView: View {
             message: feedbackMessage,
             onApply: {
                 Task {
-                    if videoModel.dirty { await videoModel.generateAndApply() }
-                    if carPlayModel.dirty { await carPlayModel.apply() }
+                    if videoModel.dirty {
+                        await videoModel.generateAndApply()
+                        // Stop on the first failure instead of applying
+                        // CarPlay on top of a failed video half.
+                        guard videoModel.failure == nil else { return }
+                        importFailure = nil
+                        // The generated/applied pack must appear in the list.
+                        await packageModel.load()
+                    }
+                    if carPlayModel.dirty {
+                        await carPlayModel.apply()
+                        if carPlayModel.failure == nil { importFailure = nil }
+                    }
                 }
             },
             onDiscard: {
                 videoModel.discard()
                 carPlayModel.discard()
+                importFailure = nil
             },
             onReload: {
                 Task {
                     await packageModel.load()
                     await videoModel.load()
                     await carPlayModel.load()
+                    if packageModel.failure == nil,
+                       videoModel.failure == nil,
+                       carPlayModel.failure == nil {
+                        importFailure = nil
+                    }
                 }
             }
         )
@@ -140,7 +157,10 @@ public struct WallpapersCarPlayModuleView: View {
         ) {
             Button(appearanceString("wallpapers.action.apply"), role: .destructive) {
                 if let pack = pendingPackApply {
-                    Task { await packageModel.apply(pack) }
+                    Task {
+                        await packageModel.apply(pack)
+                        if packageModel.failure == nil { importFailure = nil }
+                    }
                 }
                 pendingPackApply = nil
             }
@@ -153,7 +173,10 @@ public struct WallpapersCarPlayModuleView: View {
         ) {
             Button(appearanceString("wallpapers.action.delete_local"), role: .destructive) {
                 if let pack = pendingDelete {
-                    Task { await packageModel.deleteLocal(pack) }
+                    Task {
+                        await packageModel.deleteLocal(pack)
+                        if packageModel.failure == nil { importFailure = nil }
+                    }
                 }
                 pendingDelete = nil
             }
@@ -166,7 +189,10 @@ public struct WallpapersCarPlayModuleView: View {
         ) {
             Button(appearanceString("wallpapers.action.uninstall"), role: .destructive) {
                 if let pack = pendingUninstall {
-                    Task { await packageModel.uninstall(pack) }
+                    Task {
+                        await packageModel.uninstall(pack)
+                        if packageModel.failure == nil { importFailure = nil }
+                    }
                 }
                 pendingUninstall = nil
             }
@@ -178,7 +204,10 @@ public struct WallpapersCarPlayModuleView: View {
             titleVisibility: .visible
         ) {
             Button(appearanceString("wallpapers.action.restore_original"), role: .destructive) {
-                Task { await packageModel.restoreOriginal() }
+                Task {
+                    await packageModel.restoreOriginal()
+                    if packageModel.failure == nil { importFailure = nil }
+                }
             }
             Button(appearanceString("common.cancel"), role: .cancel) {}
         }
@@ -188,7 +217,10 @@ public struct WallpapersCarPlayModuleView: View {
             titleVisibility: .visible
         ) {
             Button(appearanceString("wallpapers.carplay.action.restore_all"), role: .destructive) {
-                Task { await carPlayModel.restoreAll() }
+                Task {
+                    await carPlayModel.restoreAll()
+                    if carPlayModel.failure == nil { importFailure = nil }
+                }
             }
             Button(appearanceString("common.cancel"), role: .cancel) {}
         }
@@ -199,7 +231,10 @@ public struct WallpapersCarPlayModuleView: View {
         ) {
             Button(appearanceString("wallpapers.carplay.action.restore_slot"), role: .destructive) {
                 if let name = pendingSlotRestore {
-                    Task { await carPlayModel.restoreSlot(name) }
+                    Task {
+                        await carPlayModel.restoreSlot(name)
+                        if carPlayModel.failure == nil { importFailure = nil }
+                    }
                 }
                 pendingSlotRestore = nil
             }
@@ -352,7 +387,13 @@ public struct WallpapersCarPlayModuleView: View {
             }
 
             Button {
-                Task { await videoModel.generate() }
+                Task {
+                    await videoModel.generate()
+                    if videoModel.failure == nil {
+                        importFailure = nil
+                        await packageModel.load()
+                    }
+                }
             } label: {
                 Label("wallpapers.video.action.generate", systemImage: "gearshape.2")
             }
@@ -368,7 +409,10 @@ public struct WallpapersCarPlayModuleView: View {
             LabeledContent("wallpapers.carplay.slots", value: "\(carPlayModel.slots.count)")
 
             Button {
-                Task { await carPlayModel.rescan() }
+                Task {
+                    await carPlayModel.rescan()
+                    if carPlayModel.failure == nil { importFailure = nil }
+                }
             } label: {
                 Label("wallpapers.action.scan_slots", systemImage: "car.fill")
             }
@@ -427,7 +471,10 @@ public struct WallpapersCarPlayModuleView: View {
             }
 
             Button {
-                Task { await carPlayModel.previewAllTargets() }
+                Task {
+                    await carPlayModel.previewAllTargets()
+                    if carPlayModel.failure == nil { importFailure = nil }
+                }
             } label: {
                 Label("wallpapers.carplay.action.preview", systemImage: "eye")
             }
@@ -453,7 +500,10 @@ public struct WallpapersCarPlayModuleView: View {
                     }
                     HStack {
                         Button {
-                            Task { await carPlayModel.preview(slotFileName: slot.fileName) }
+                            Task {
+                                await carPlayModel.preview(slotFileName: slot.fileName)
+                                if carPlayModel.failure == nil { importFailure = nil }
+                            }
                         } label: {
                             Label("wallpapers.carplay.action.preview_slot", systemImage: "eye")
                         }

@@ -66,7 +66,13 @@ public struct HomeIconsModuleView: View {
             message: feedbackMessage,
             onApply: {
                 Task {
-                    if layoutModel.dirty { await layoutModel.apply() }
+                    if layoutModel.dirty {
+                        await layoutModel.apply()
+                        // Stop on the first failure: applying icons on top of
+                        // a failed layout would compound a partial result,
+                        // and only one failure can be shown at a time.
+                        guard layoutModel.failure == nil else { return }
+                    }
                     if iconModel.dirty { await iconModel.apply() }
                 }
             },
@@ -262,8 +268,15 @@ public struct HomeIconsModuleView: View {
             } label: {
                 Label("home_icons.action.restore_original", systemImage: "arrow.counterclockwise")
             }
-            .disabled(busy)
+            .disabled(busy || !layoutModel.hasOriginalBaseline)
             .accessibilityIdentifier("homeIcons.restoreOriginal")
+
+            if !layoutModel.hasOriginalBaseline {
+                Text("appearance.error.original_backup_missing")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("homeIcons.restoreOriginal.noBaseline")
+            }
 
             if let digest = layoutModel.lastVerifiedDigest {
                 LabeledContent("home_icons.verified_digest", value: HashFormatter.short(digest))
@@ -279,7 +292,7 @@ public struct HomeIconsModuleView: View {
             Section("home_icons.section.group") {
                 Picker("home_icons.group.strategy", selection: Binding(
                     get: { layoutModel.draft.groupStrategy },
-                    set: { layoutModel.draft.groupStrategy = $0 }
+                    set: { layoutModel.setGroupStrategy($0) }
                 )) {
                     ForEach(HomeLayoutGroupStrategy.allCases) { strategy in
                         Text(LocalizedStringKey(strategy.titleKey)).tag(strategy)
@@ -329,13 +342,17 @@ public struct HomeIconsModuleView: View {
                         HStack {
                             Text(app.displayName).font(.caption)
                             Spacer()
-                            if let first = layoutModel.draft.folders.first {
-                                Button {
-                                    layoutModel.moveLooseApp(app, toFolder: first.id)
+                            if !layoutModel.draft.folders.isEmpty {
+                                Menu {
+                                    ForEach(layoutModel.draft.folders) { folder in
+                                        Button(folder.name) {
+                                            layoutModel.moveLooseApp(app, toFolder: folder.id)
+                                        }
+                                    }
                                 } label: {
                                     Image(systemName: "arrow.up.left.circle")
                                 }
-                                .buttonStyle(.borderless)
+                                .accessibilityIdentifier("homeIcons.loose.move.\(app.bundleID)")
                             }
                         }
                     }
@@ -362,7 +379,7 @@ public struct HomeIconsModuleView: View {
             Button {
                 Task {
                     await layoutModel.saveSnapshot(name: snapshotName)
-                    snapshotName = ""
+                    if layoutModel.failure == nil { snapshotName = "" }
                 }
             } label: {
                 Label("home_icons.action.save_snapshot", systemImage: "tray.and.arrow.down")
@@ -587,8 +604,18 @@ private struct IconThemeSection: View {
                 } label: {
                     Label("home_icons.action.restore_all_icons", systemImage: "arrow.counterclockwise")
                 }
-                .disabled(model.busy || model.records.isEmpty)
+                .disabled(
+                    model.busy || model.records.isEmpty
+                        || (restoreMode == .originalLayout && !model.hasOriginalBackup)
+                )
                 .accessibilityIdentifier("homeIcons.icon.restoreAll")
+
+                if restoreMode == .originalLayout && !model.hasOriginalBackup {
+                    Text("appearance.error.original_backup_missing")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("homeIcons.icon.restoreAll.noBackup")
+                }
 
                 if let partial = model.partialFailure {
                     Label(partial, systemImage: "exclamationmark.triangle.fill")

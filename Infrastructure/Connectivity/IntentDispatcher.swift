@@ -555,3 +555,233 @@ public actor IntentDispatcher {
         }
     }
 }
+
+// MARK: - Backend Adapters Over Existing Engines
+
+/// Which optional intent backends are actually wired, so Settings can
+/// disable policy toggles that would otherwise authorize dead actions.
+public struct IntentBackendAvailability: Sendable, Equatable {
+    public let appMaintenance: Bool
+    public let badges: Bool
+    public let springBoardRefresh: Bool
+
+    public init(appMaintenance: Bool, badges: Bool, springBoardRefresh: Bool) {
+        self.appMaintenance = appMaintenance
+        self.badges = badges
+        self.springBoardRefresh = springBoardRefresh
+    }
+}
+
+extension IntentDispatcher {
+    public func backendAvailability() -> IntentBackendAvailability {
+        IntentBackendAvailability(
+            appMaintenance: appBackend != nil,
+            badges: badgeBackend != nil,
+            springBoardRefresh: springBoardBackend != nil
+        )
+    }
+}
+
+/// App-maintenance intents over the real `AppToolboxService` engines.
+/// Every operation acquires a fresh authorized session; without a root
+/// access provider the service's authorization error is surfaced as-is.
+public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
+    private let service: AppToolboxService
+
+    public init(service: AppToolboxService) {
+        self.service = service
+    }
+
+    public func cleanAppCaches(bundleID: String) async throws -> UInt64 {
+        let service = self.service
+        return try await service.withAuthorizedSession { session in
+            let request = AppCacheScanRequest()
+            let scan = try await service.scanCaches(session: session, request: request)
+            guard scan.instances.contains(where: { $0.bundleID == bundleID && !$0.isGroupContainer }) else {
+                throw IntentDispatchError.notFound(bundleID)
+            }
+            let entries = scan.report.entries.filter {
+                $0.bundleID == bundleID && !$0.excluded && !$0.limited
+            }
+            guard !entries.isEmpty else { return 0 }
+            let outcome = try await service.cleanCaches(
+                session: session,
+                request: AppCacheCleanRequest(entries: entries),
+                rescan: request
+            )
+            try Self.requireFullyCleaned(outcome)
+            return outcome.result.deletedAllocatedBytes
+        }
+    }
+
+    public func cleanAllAppCaches() async throws -> UInt64 {
+        let service = self.service
+        return try await service.withAuthorizedSession { session in
+            let request = AppCacheScanRequest()
+            let scan = try await service.scanCaches(session: session, request: request)
+            let entries = scan.report.entries.filter { !$0.excluded && !$0.limited }
+            guard !entries.isEmpty else { return 0 }
+            let outcome = try await service.cleanCaches(
+                session: session,
+                request: AppCacheCleanRequest(entries: entries),
+                rescan: request
+            )
+            try Self.requireFullyCleaned(outcome)
+            return outcome.result.deletedAllocatedBytes
+        }
+    }
+
+    public func backupApp(bundleID: String) async throws -> String {
+        let service = self.service
+        return try await service.withAuthorizedSession { session in
+            let instance = try await Self.uniqueInstance(
+                service: service, session: session, identifier: bundleID, group: false
+            )
+            let receipt = try await service.createBackup(
+                session: session,
+                instance: instance,
+                reason: "Shortcuts",
+                note: nil,
+                tolerateChangingSource: false
+            )
+            return receipt.backupURL.path
+        }
+    }
+
+    public func backupAppGroup(groupID: String) async throws -> String {
+        let service = self.service
+        return try await service.withAuthorizedSession { session in
+            let instance = try await Self.uniqueInstance(
+                service: service, session: session, identifier: groupID, group: true
+            )
+            let receipt = try await service.createBackup(
+                session: session,
+                instance: instance,
+                reason: "Shortcuts",
+                note: nil,
+                tolerateChangingSource: false
+            )
+            return receipt.backupURL.path
+        }
+    }
+
+    public func listBackups(identifier: String) async throws -> [String] {
+        let service = self.service
+        return try await service.withAuthorizedSession { session in
+            let instance = try await Self.uniqueInstance(
+                service: service,
+                session: session,
+                identifier: identifier,
+                group: AppPathSafety.isGroupID(identifier)
+            )
+            return try service.backupHistory(session: session, instance: instance)
+                .records.map { $0.url.path }
+        }
+    }
+
+    public func restoreBackup(backupPath: String) async throws -> String {
+        let service = self.service
+        let descriptors = try service.inspectBackup(at: URL(fileURLWithPath: backupPath))
+        guard let descriptor = descriptors.first else {
+            throw IntentDispatchError.notFound(backupPath)
+        }
+        return try await service.withAuthorizedSession { session in
+            let target = try await Self.uniqueInstance(
+                service: service,
+                session: session,
+                identifier: descriptor.bundleID,
+                group: AppPathSafety.isGroupID(descriptor.bundleID)
+            )
+            let plan = try await service.planRestore(
+                session: session,
+                request: AppRestorePlanRequest(
+                    backupURL: URL(fileURLWithPath: backupPath),
+                    descriptorIndex: 0,
+                    target: target,
+                    mergeSemantics: descriptor.defaultMergeSemantics
+                )
+            )
+            let receipt = try await service.executeRestore(session: session, plan: plan)
+            guard receipt.isFullyVerified else {
+                throw IntentDispatchError.executionFailed(
+                    "Restore finished without full verification (verified: "
+                        + receipt.verifiedParts.joined(separator: ", ")
+                        + "; mismatched: "
+                        + receipt.mismatchedParts.joined(separator: ", ")
+                        + ")."
+                )
+            }
+            return target.dataContainerPath
+        }
+    }
+
+    private static func requireFullyCleaned(_ outcome: AppCacheCleanOutcome) throws {
+        guard outcome.isFullyCleaned else {
+            let reasons = outcome.result.failures.map(\.reason)
+            throw IntentDispatchError.executionFailed(
+                "Cache clean was partial: freed \(outcome.result.deletedAllocatedBytes) bytes, "
+                    + "\(outcome.result.failures.count) failure(s), "
+                    + "\(outcome.result.skippedInvalidIDs.count) skipped. "
+                    + reasons.joined(separator: "; ")
+            )
+        }
+    }
+
+    private static func uniqueInstance(
+        service: AppToolboxService,
+        session: AppAuthorizedSession,
+        identifier: String,
+        group: Bool
+    ) async throws -> AppInstance {
+        let snapshot = try await service.loadCatalog(
+            session: session,
+            discover: true,
+            measureSizes: false,
+            includeExtensions: false,
+            includeGroups: true,
+            force: true
+        )
+        let matches = snapshot.entries.map(\.instance).filter {
+            $0.bundleID == identifier && $0.isGroupContainer == group
+        }
+        guard let first = matches.first else {
+            throw IntentDispatchError.notFound(identifier)
+        }
+        guard matches.count == 1 else {
+            throw IntentDispatchError.executionFailed(
+                "\(matches.count) containers match \(identifier); refusing to pick one from Shortcuts."
+            )
+        }
+        return first
+    }
+}
+
+/// Badge intents over the real FrontBoard `BadgeRepository`. Writes are
+/// verified by the repository itself before it returns.
+public struct BadgeRepositoryIntentBackend: IntentBadgeBackend {
+    private let repository: any BadgeRepositoryProtocol
+
+    public init(repository: any BadgeRepositoryProtocol) {
+        self.repository = repository
+    }
+
+    public func listBadgeApps() async throws -> [BadgeAppDescriptor] {
+        try await repository.loadBadges(displayNameMap: [:]).map {
+            BadgeAppDescriptor(id: $0.bundleID, displayName: $0.displayName)
+        }
+    }
+
+    public func clearBadge(for bundleID: String) async throws {
+        // Refuse unknown identifiers instead of reporting a no-op delete
+        // of a badge row that never existed as success.
+        let known = try await repository.loadBadges(displayNameMap: [:])
+        guard known.contains(where: { $0.bundleID == bundleID }) else {
+            throw IntentDispatchError.notFound(bundleID)
+        }
+        _ = try await repository.setBadge("", for: bundleID)
+    }
+
+    public func clearAllBadges() async throws {
+        _ = try await repository.clearAllBadges()
+    }
+}

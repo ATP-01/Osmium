@@ -222,5 +222,27 @@ final class ShortcutsShareViewModelTests: XCTestCase {
         XCTAssertFalse(refreshed)
         XCTAssertEqual(model.inboxError, ImportInboxError.noAccessibleContainer.localizedDescription)
         XCTAssertTrue(model.entries.isEmpty)
+        XCTAssertFalse(model.isInboxAvailable)
+    }
+
+    @MainActor
+    func testDeadBackendPolicyTogglesAreClearedOnLoad() async {
+        var policy = IntentAuthorizationPolicy.defaultRestricted
+        policy.allowBadgeControl = true
+        policy.allowSpringBoardRefresh = true
+        let store = TestIntentPolicyStore(policy: policy)
+        let model = ShortcutsShareViewModel(
+            policyStore: store,
+            dispatcher: IntentDispatcher(policyStore: store, appHomeDirectory: tempRoot.path),
+            inboxes: [],
+            documentsRootURL: documentsRoot
+        )
+
+        await model.load()
+
+        XCTAssertFalse(model.backendAvailability.badges)
+        XCTAssertFalse(model.backendAvailability.springBoardRefresh)
+        XCTAssertFalse(model.draftPolicy.allowBadgeControl)
+        XCTAssertFalse(model.draftPolicy.allowSpringBoardRefresh)
     }
 }

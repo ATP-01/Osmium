@@ -69,6 +69,7 @@
 "files.action.copy_to" = "Copy to…";
 "files.action.move_to" = "Move to…";
 "files.action.share" = "Share";
+"files.share.unresolved" = "%d selected item(s) could not be resolved for sharing, so nothing was shared.";
 "files.sort.by" = "Sort By";
 "files.sort.name" = "Name";
 "files.sort.date" = "Date Modified";
@@ -221,6 +222,7 @@
 "version.restore.confirm_title" = "Restore Selected Version";
 "version.restore.confirm_message" = "The current file state will be backed up first, then replaced and verified with SHA-256.";
 "version.restore.confirm_absent_message" = "The current file will be backed up first, then removed to restore its absent baseline.";
+"version.restore.editor_file_unavailable" = "Restore is not available for files outside Documents yet. This version is kept for reference and cannot be written back from here.";
 "version.direction.pre_write_backup" = "Backup";
 "version.direction.post_write_commit" = "Committed";
 "version.direction.pre_restore_backup" = "Pre-Restore";
@@ -798,7 +800,7 @@
 "diagnostics.probe.section" = "Advanced Probe Matrix";
 "diagnostics.probe.run_all" = "Run Full Matrix";
 "diagnostics.probe.run" = "Run";
-"diagnostics.probe.footer" = "Unavailable means no attempt was possible. No Result means the required transport is not linked. Neither state is a success.";
+"diagnostics.probe.footer" = "Unavailable rows cannot be attempted and are excluded from Run Full Matrix. Unavailable is not a success.";
 "diagnostics.probe.category.control" = "Control Group";
 "diagnostics.probe.category.tcp" = "TCP / UDP";
 "diagnostics.probe.category.unix" = "Unix Domain Sockets";
@@ -826,7 +828,7 @@
 "diagnostics.probe.note.local_proxy" = "Sends a real greeting or request to the configured local proxy port.";
 "diagnostics.probe.note.gateway" = "Sends the protocol request only to the applied gateway. NAT-PMP waits 10 seconds and UPnP waits 12 seconds.";
 "diagnostics.probe.note.unix" = "Checks the actual socket type before attempting a bounded connection.";
-"diagnostics.probe.note.mach" = "No Mach transport is linked in this build, so these rows return No Result.";
+"diagnostics.probe.note.mach" = "Unavailable: no Mach transport is linked in this build.";
 "diagnostics.card_probe.section" = "Card Storage Probe";
 "diagnostics.card_probe.state" = "Result";
 "diagnostics.card_probe.run" = "Run Isolated Card Probe";
@@ -883,7 +885,7 @@
 "shortcuts.inbox.verified" = "%@ passed inbox integrity and format checks.";
 "shortcuts.inbox.removed" = "Removed %@ from the inbox.";
 "shortcuts.inbox.confirm_remove" = "Remove this sealed attachment?";
-"shortcuts.inbox.footer" = "Verification checks byte count, SHA-256 and payload format. Entries remain staged until an authorized module imports them.";
+"shortcuts.inbox.footer" = "In-app only: Osmium has no share extension, so attachments are added here, not from other apps. Verification checks byte count, SHA-256 and payload format. Entries remain staged until an authorized module imports them.";
 "shortcuts.section.share_limits" = "Share Import Limits";
 "shortcuts.limit.wallpaper_pack" = "Wallpaper Pack";
 "shortcuts.limit.inspector_pack" = "Inspector Archive";
@@ -955,7 +957,7 @@
 
 /* Local Themes */
 "themes.section.library" = "Installed Themes";
-"themes.footer.library" = "Selecting a theme only changes this page. Tap Apply to make it the active theme.";
+"themes.footer.library" = "Selecting a theme only changes this page. Tap Apply to make it active: its accent color tints the whole app.";
 "themes.loading" = "Reading themes…";
 "themes.empty.title" = "No Themes Installed";
 "themes.empty.message" = "Import a .wqtheme file to install a theme. No themes are bundled in this build.";
@@ -1410,6 +1412,7 @@
 "editor.action.copy_path" = "Copy Path";
 "editor.action.copied" = "Copied";
 "editor.action.copy_content_failed" = "This file is not copyable text (binary or too large). Copy the path instead.";
+"editor.action.copy_content_dirty" = "Copy Content (apply unsaved changes first)";
 "editor.close.title" = "Unsaved Edits";
 "editor.close.message" = "This page has edits that have not been applied to the file.";
 "editor.close.discard" = "Discard & Close";
@@ -1486,6 +1489,7 @@
 "editor.plist.readonly.unsupported" = "Read-only: this document cannot be edited safely.";
 "editor.plist.protected" = "Protected node";
 "editor.plist.error.empty_key" = "A dictionary key cannot be empty.";
+"editor.plist.error.not_editable" = "This property list cannot be edited right now.";
 "editor.plist.rename.duplicate" = "A key named \"%@\" already exists.";
 "editor.plist.rename.not_a_key" = "Only dictionary keys can be renamed.";
 "editor.plist.add.key" = "Key";
@@ -1574,6 +1578,7 @@
 "editor.sqlite.not_loaded" = "The database session is not open.";
 "editor.sqlite.cell.readonly" = "This value cannot be edited as text (BLOB or truncated text).";
 "editor.sqlite.cell.edit" = "Edit";
+"editor.sqlite.cell.edit_column" = "Edit %@";
 "editor.sqlite.cell.column" = "Column";
 "editor.sqlite.cell.table" = "Table";
 "editor.sqlite.cell.rowid" = "Row key";
@@ -1963,3 +1968,15 @@
 "system_access.action.discard_route" = "Discard Route Change";
 "system_access.route_saved" = "Route saved. The next access request will use it.";
 "system_access.error.tasks_running" = "Wait for active writes to finish before changing the access route.";
+"cleaner.crash_logs.authorization_required" = "Crash logs need authorized system access, which is not configured.";
+"cleaner.crash_logs.unavailable" = "Crash-log access was not granted, so crash logs cannot be included.";
+"cleaner.crash_logs.unavailable_format" = "Crash logs unavailable: %@";
+"backup.action.share_archive" = "Share Exported Archive";
+"diagnostics.probe.mach.unavailable_detail" = "No Mach/XPC transport is linked in this build, so %@ cannot be probed.";
+"diagnostics.probe.unavailable_detail" = "Not configured, so this probe cannot run.";
+"diagnostics.probe.note.mach_unavailable" = "Unavailable: no Mach transport is linked in this build. Excluded from Run Full Matrix.";
+"shortcuts.allow_badge.unavailable" = "Badge control is unavailable because no badge backend is wired in this configuration.";
+"shortcuts.allow_refresh.unavailable" = "SpringBoard refresh is unavailable in this build: Osmium has no SpringBoard refresh backend, so this cannot be enabled.";
+"shortcuts.inbox.unavailable" = "The share inbox is unavailable: no shared app-group container could be opened. Attachments can only be added inside Osmium; there is no share extension.";
+"config.resume.none" = "No interrupted migration is waiting to resume.";
+"config.store.tools.stored_only" = "Imported tool configurations are stored for migration and export only; they are not applied to Osmium's own settings.";

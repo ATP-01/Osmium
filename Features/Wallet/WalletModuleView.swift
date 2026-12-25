@@ -61,13 +61,15 @@ struct WalletModuleView: View {
                                     }
                                 }
                                 Spacer()
-                                if !selecting && card.primaryArtworkFileName != nil {
+                                if !selecting {
                                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
                         .buttonStyle(.plain)
-                        .disabled(card.primaryArtworkFileName == nil || (selecting && !editable(card)))
+                        // No-artwork cards still open (detail/backup state);
+                        // only multi-select editing requires editable artwork.
+                        .disabled(selecting && !editable(card))
                         .accessibilityIdentifier("wallet.card.\(card.id)")
                         .accessibilityAddTraits(selected.contains(card.id) ? .isSelected : [])
                     }

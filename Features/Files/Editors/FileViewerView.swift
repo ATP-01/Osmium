@@ -219,8 +219,16 @@ public struct FileViewerView: View {
                 Button {
                     copyContent()
                 } label: {
-                    Label("editor.action.copy_content", systemImage: "doc.on.doc")
+                    Label(
+                        LocalizedStringKey(
+                            model.handle.isDirty
+                                ? "editor.action.copy_content_dirty"
+                                : "editor.action.copy_content"
+                        ),
+                        systemImage: "doc.on.doc"
+                    )
                 }
+                .disabled(model.handle.isDirty)
                 .accessibilityIdentifier("files.editor.copyContent")
 
                 Button {
@@ -289,6 +297,12 @@ public struct FileViewerView: View {
     /// garbage on the pasteboard. Copy Path is always available.
     private func copyContent() {
         guard let target = model.target else { return }
+        // The draft is not on disk yet; copying would silently put the stale
+        // saved content on the pasteboard.
+        guard !model.handle.isDirty else {
+            copyError = NSLocalizedString("editor.action.copy_content_dirty", comment: "")
+            return
+        }
         do {
             let data = try Data(contentsOf: target.url)
             guard data.count <= 2_000_000,
@@ -305,7 +319,8 @@ public struct FileViewerView: View {
     }
 
     private func copyPath() {
-        UIPasteboard.general.string = model.displayPath
+        guard let target = model.target else { return }
+        UIPasteboard.general.string = target.url.path
         markCopied()
     }
 

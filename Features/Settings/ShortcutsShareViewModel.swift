@@ -68,6 +68,10 @@ public final class ShortcutsShareViewModel {
     public var actionName = ""
     public var replaceExisting = false
 
+    public private(set) var backendAvailability = IntentBackendAvailability(
+        appMaintenance: false, badges: false, springBoardRefresh: false
+    )
+
     public private(set) var entries: [ImportInboxEntry] = []
     public private(set) var isRefreshingInbox = false
     public private(set) var inboxMessage: String?
@@ -88,15 +92,24 @@ public final class ShortcutsShareViewModel {
         self.actionSecondaryPath = documentsRootURL.path
     }
 
+    /// False when no shared container exists: the inbox UI is gated with
+    /// an explanation instead of offering actions that always fail.
+    public var isInboxAvailable: Bool { !inboxes.isEmpty }
+
     public var hasModifiedDraft: Bool { draftPolicy != storedPolicy }
     public var canApply: Bool { hasModifiedDraft && !isApplying }
     public var isImportingAttachment: Bool { attachmentImportTask != nil }
 
     public func load() async {
+        backendAvailability = await dispatcher.backendAvailability()
         let current = await policyStore.currentPolicy()
         let shouldRestoreDraft = draftPolicy == storedPolicy
         storedPolicy = current
         if shouldRestoreDraft { draftPolicy = current }
+        // Never let the draft authorize a backend that does not exist;
+        // the toggles are disabled with an explanation in the view.
+        if !backendAvailability.badges { draftPolicy.allowBadgeControl = false }
+        if !backendAvailability.springBoardRefresh { draftPolicy.allowSpringBoardRefresh = false }
         applyError = nil
         didVerifyLastApply = false
         await refreshInbox()

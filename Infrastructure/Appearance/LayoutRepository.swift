@@ -496,6 +496,10 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
         )
     }
 
+    public func hasOriginalBaseline() async -> Bool {
+        (try? loadOriginalBaseline()) != nil
+    }
+
     public func restoreOriginal() async throws -> LayoutApplyReceipt {
         try await recorder.withLock(assetID: AppearanceAssetIDs.springBoardLayout) {
             try await self.restoreOriginalLocked()

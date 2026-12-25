@@ -60,6 +60,10 @@ public final class HexEditorModel {
     public var searchIsHex = true
     public private(set) var lastSearchOffset: UInt64?
     public private(set) var searchMessage: String?
+    /// Jump feedback lives beside the jump field, not in the search section.
+    public private(set) var jumpMessage: String?
+    /// A failed page refresh is surfaced instead of silently leaving stale rows.
+    public private(set) var refreshFailure: String?
     public private(set) var patchMessage: String?
 
     public let controller = EditorDraftController()
@@ -95,6 +99,8 @@ public final class HexEditorModel {
             isEditingEnabled = false
             lastSearchOffset = nil
             searchMessage = nil
+            jumpMessage = nil
+            refreshFailure = nil
             patchMessage = nil
             controller.reset()
             controller.markBaseline()
@@ -111,34 +117,44 @@ public final class HexEditorModel {
         guard clamped != bytesPerRow else { return }
         bytesPerRow = clamped
         pageIndex = 0
-        Task { [weak self] in try? await self?.refreshPage() }
+        Task { [weak self] in await self?.refreshPageSurfacingError() }
     }
 
     public func goToPage(_ index: UInt64) {
         let clamped = min(max(0, index), max(0, pageCount - 1))
         guard clamped != pageIndex else { return }
         pageIndex = clamped
-        Task { [weak self] in try? await self?.refreshPage() }
+        Task { [weak self] in await self?.refreshPageSurfacingError() }
     }
 
     public func jump(toOffset text: String) {
         guard let offset = BytePatch.parseOffset(text) else {
-            searchMessage = String(
+            jumpMessage = String(
                 format: NSLocalizedString("editor.hex.jump.invalid", comment: ""),
                 text
             )
             return
         }
         guard fileSize > 0, offset < fileSize else {
-            searchMessage = String(
+            jumpMessage = String(
                 format: NSLocalizedString("editor.hex.jump.out_of_range", comment: ""),
                 offset
             )
             return
         }
         pageIndex = offset / bytesPerPage
-        searchMessage = String(format: NSLocalizedString("editor.hex.jump.done", comment: ""), offset)
-        Task { [weak self] in try? await self?.refreshPage() }
+        jumpMessage = String(format: NSLocalizedString("editor.hex.jump.done", comment: ""), offset)
+        Task { [weak self] in await self?.refreshPageSurfacingError() }
+    }
+
+    /// Refresh for fire-and-forget callers: failures land in `refreshFailure`
+    /// instead of being swallowed by `try?`.
+    func refreshPageSurfacingError() async {
+        do {
+            try await refreshPage()
+        } catch {
+            refreshFailure = editorErrorText(error)
+        }
     }
 
     public func refreshPage() async throws {
@@ -168,6 +184,7 @@ public final class HexEditorModel {
         }
 
         rows = built
+        refreshFailure = nil
         pendingEditCount = await session.pendingEditCount()
         controller.updateExternalDirty(pendingEditCount > 0)
     }
@@ -206,7 +223,7 @@ public final class HexEditorModel {
         controller.failureMessage = nil
         controller.successMessage = nil
         controller.markBaseline()
-        try? await refreshPage()
+        await refreshPageSurfacingError()
     }
 
     public func discard() async {
@@ -215,7 +232,7 @@ public final class HexEditorModel {
         controller.failureMessage = nil
         controller.successMessage = nil
         controller.markBaseline()
-        try? await refreshPage()
+        await refreshPageSurfacingError()
     }
 
     public func apply() async {
@@ -242,9 +259,11 @@ public final class HexEditorModel {
         })
     }
 
+    /// Without an explicit offset a search run starts from the beginning;
+    /// "next" passes `lastSearchOffset + 1` explicitly.
     public func search(from offset: UInt64? = nil) async {
         guard let session else { return }
-        let start = offset ?? (lastSearchOffset.map { $0 + 1 } ?? 0)
+        let start = offset ?? 0
         let needle: Data
         if searchIsHex {
             guard let parsed = BytePatch.parseHex(searchText), !parsed.isEmpty else {

@@ -5,22 +5,49 @@ import Foundation
 /// This is the single injection boundary between Osmium's UI and the private app-container filesystem.
 /// A grant is only ever produced by an ``AppRootAccessProvider``; nothing in the app may synthesize one
 /// from a plain existence check (``DirectPosixContainerAccess`` is a filesystem helper, not an authorization).
+/// Crash-report location cleaned by the Cleaner when the user opts in. No
+/// other crash-log path constant existed in the codebase; this is the
+/// standard iOS CrashReporter directory under the mobile Library.
+public enum AppCrashLogLocation {
+    public static let directoryPath = "/private/var/mobile/Library/Logs/CrashReporter"
+    /// Ancestor granted when iOS refuses the leaf directory (same upstream
+    /// pattern as the SpringBoard/WebClips Library grant).
+    public static let libraryRootPath = "/private/var/mobile/Library"
+    /// System areas a cache clean must never touch. Deliberately excludes
+    /// `Library/Logs` and its ancestors: protected prefixes feed the
+    /// scanner's exclusion policy, so listing an ancestor of the crash-log
+    /// directory would exclude the crash logs themselves.
+    public static let protectedSystemPrefixes: Set<String> = [
+        "/System",
+        "/private/var/db",
+        "/private/var/mobile/Library/Preferences",
+        "/private/var/mobile/Library/FrontBoard",
+        "/private/var/mobile/Library/SpringBoard"
+    ]
+}
+
 public struct AppAuthorizedRootGrant: Sendable {
     public let roots: AppContainerRoots
     public let access: any AppContainerAccessProtocol
     public let crashLogPaths: [String]
     public let protectedSystemPrefixes: Set<String>
+    /// Why crash-log access could not be granted, when `crashLogPaths` is
+    /// empty because acquisition failed. Surfaced in the Cleaner instead of
+    /// letting the toggle silently do nothing.
+    public let crashLogUnavailableReason: String?
 
     public init(
         roots: AppContainerRoots,
         access: any AppContainerAccessProtocol,
         crashLogPaths: [String] = [],
-        protectedSystemPrefixes: Set<String> = []
+        protectedSystemPrefixes: Set<String> = [],
+        crashLogUnavailableReason: String? = nil
     ) {
         self.roots = roots
         self.access = access
         self.crashLogPaths = crashLogPaths
         self.protectedSystemPrefixes = protectedSystemPrefixes
+        self.crashLogUnavailableReason = crashLogUnavailableReason
     }
 }
 

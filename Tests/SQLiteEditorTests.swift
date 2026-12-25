@@ -377,6 +377,47 @@ final class SQLiteEditorTests: XCTestCase {
     }
 
     @MainActor
+    func testSecondExportCleansUpFirstExportTempDirectory() async throws {
+        let (model, _) = try makeModel()
+        await model.load()
+        await model.selectTable("items")
+
+        await model.exportCSV(forTable: "items")
+        let firstURL = try XCTUnwrap(model.exportURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstURL.path))
+
+        await model.exportCSV(forTable: "items")
+        let secondURL = try XCTUnwrap(model.exportURL)
+        XCTAssertNotEqual(firstURL, secondURL)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: firstURL.path),
+            "The previous export temp directory must not leak"
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondURL.path))
+
+        await model.close()
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: secondURL.path),
+            "Closing the model cleans up the remaining export"
+        )
+    }
+
+    @MainActor
+    func testLoadFailureClearsAfterSuccessfulTableSelection() async throws {
+        let (model, _) = try makeModel()
+        await model.load()
+
+        await model.selectTable("missing_table")
+        XCTAssertNotNil(model.loadFailure)
+
+        await model.selectTable("items")
+        XCTAssertNil(model.loadFailure, "A successful load must clear the previous failure")
+        XCTAssertEqual(model.rows?.rows.count, 2)
+
+        await model.close()
+    }
+
+    @MainActor
     func testExportRefusesAWriteStatement() async throws {
         let (model, _) = try makeModel()
         await model.load()

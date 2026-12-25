@@ -3,6 +3,7 @@ import UIKit
 
 public struct SettingsTabView: View {
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
     private let container: AppContainer
     private let router: AppRouter
 
@@ -229,6 +230,7 @@ public struct SettingsTabView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .tint(container.activeTheme?.accentColor(dark: colorScheme == .dark))
         .accessibilityIdentifier("settings.list")
         .navigationTitle("tab.settings")
         .toolbar {

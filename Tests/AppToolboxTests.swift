@@ -68,7 +68,8 @@ struct AppToolboxHarness {
     init(
         name: String,
         withProvider: Bool = true,
-        bundleID: String = "com.example.fixture"
+        bundleID: String = "com.example.fixture",
+        crashLogPaths: [String] = []
     ) throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory
@@ -110,7 +111,7 @@ struct AppToolboxHarness {
         let coordinator = TaskCoordinator(taskStore: taskStore)
 
         let provider: FixtureAppRootAccessProvider? = withProvider
-            ? FixtureAppRootAccessProvider(roots: roots)
+            ? FixtureAppRootAccessProvider(roots: roots, crashLogPaths: crashLogPaths)
             : nil
 
         self.root = root
@@ -425,6 +426,64 @@ final class AppToolboxDraftAndApplyTests: XCTestCase {
 
         await model.apply()
         XCTAssertNil(model.lastCleanResult, "Apply must refuse to run against a stale scan")
+    }
+
+    func testIntentAppBackendCleansBacksUpAndLists() async throws {
+        let backend = AppToolboxIntentBackend(service: harness.service)
+
+        let freed = try await backend.cleanAppCaches(bundleID: harness.bundleID)
+        XCTAssertGreaterThan(freed, 0)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: harness.containerURL.appendingPathComponent("Library/Caches/blob.bin").path
+        ))
+
+        let backupPath = try await backend.backupApp(bundleID: harness.bundleID)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupPath))
+        let listed = try await backend.listBackups(identifier: harness.bundleID)
+        XCTAssertEqual(listed, [backupPath])
+
+        do {
+            _ = try await backend.cleanAppCaches(bundleID: "com.example.missing")
+            XCTFail("Unknown bundle must not report success")
+        } catch let error as IntentDispatchError {
+            XCTAssertEqual(error, .notFound("com.example.missing"))
+        }
+    }
+
+    @MainActor
+    func testCrashLogAvailabilityReflectsGrant() async throws {
+        // Fixture grant has no crash-log paths: toggle must report
+        // unavailable and refuse to stay on.
+        let model = CleanerViewModel(service: harness.service)
+        model.draft.includeCrashLogs = true
+        await model.refreshCrashLogAvailability()
+        guard case .unavailable = model.crashLogAvailability else {
+            XCTFail("Expected unavailable, got \(model.crashLogAvailability)")
+            return
+        }
+        XCTAssertFalse(model.draft.includeCrashLogs)
+
+        // A grant that does cover a crash-log directory reports available
+        // and a scan including it finds the crash-log entry.
+        let crashDir = harness.root.appendingPathComponent("CrashReporter", isDirectory: true)
+        try FileManager.default.createDirectory(at: crashDir, withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: 4096).write(
+            to: crashDir.appendingPathComponent("fixture.crash")
+        )
+        let crashHarness = try AppToolboxHarness(
+            name: "CrashLogs", crashLogPaths: [crashDir.path]
+        )
+        defer { crashHarness.cleanup() }
+        let crashModel = CleanerViewModel(service: crashHarness.service)
+        await crashModel.refreshCrashLogAvailability()
+        XCTAssertEqual(crashModel.crashLogAvailability, .available)
+        crashModel.draft.includeCrashLogs = true
+        await crashModel.scan()
+        XCTAssertNil(crashModel.errorMessage, crashModel.errorMessage ?? "")
+        XCTAssertTrue(
+            crashModel.entries.contains { $0.kind == .crashLogs },
+            "Scan with crash logs included must surface the crash-log entry"
+        )
     }
 
     @MainActor

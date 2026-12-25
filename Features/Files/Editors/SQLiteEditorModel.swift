@@ -50,8 +50,14 @@ public final class SQLiteEditorModel {
     }
 
     public var pageCount: Int {
-        guard let object = selectedObject, let count = object.rowCount, count > 0 else { return 1 }
-        return Int((count + Int64(Self.rowsPerPage) - 1) / Int64(Self.rowsPerPage))
+        if let object = selectedObject, let count = object.rowCount {
+            guard count > 0 else { return 1 }
+            return Int((count + Int64(Self.rowsPerPage) - 1) / Int64(Self.rowsPerPage))
+        }
+        // Row count unknown (e.g. a view): a full page implies there may be
+        // a next one, so Next stays enabled until a short page proves the end.
+        let currentPageIsFull = (rows?.rows.count ?? 0) >= Self.rowsPerPage
+        return pageIndex + (currentPageIsFull ? 2 : 1)
     }
 
     public var isReadOnly: Bool { !isEditingEnabled }
@@ -88,6 +94,7 @@ public final class SQLiteEditorModel {
                 controller.reset()
                 controller.markBaseline()
             }
+            loadFailure = nil
             return true
         } catch {
             session = nil
@@ -99,6 +106,7 @@ public final class SQLiteEditorModel {
     }
 
     public func close() async {
+        cleanExport()
         await session?.close()
         session = nil
     }
@@ -116,6 +124,7 @@ public final class SQLiteEditorModel {
                 limit: Self.rowsPerPage,
                 offset: pageIndex * Self.rowsPerPage
             )
+            loadFailure = nil
         } catch {
             rows = nil
             loadFailure = editorErrorText(error)
@@ -139,6 +148,7 @@ public final class SQLiteEditorModel {
             )
             schemaColumns = result.columns
             schemaRows = result.rows
+            loadFailure = nil
         } catch {
             schemaColumns = []
             schemaRows = []
@@ -252,6 +262,7 @@ public final class SQLiteEditorModel {
                     offset: pageIndex * Self.rowsPerPage
                 )
             }
+            loadFailure = nil
         } catch {
             loadFailure = editorErrorText(error)
         }
@@ -265,6 +276,7 @@ public final class SQLiteEditorModel {
         do {
             try await session.setEditingEnabled(enabled)
             isEditingEnabled = await session.isEditingEnabled()
+            loadFailure = nil
             if !enabled {
                 // Leaving edit mode discards the private copy's changes.
                 await session.close()
@@ -279,6 +291,8 @@ public final class SQLiteEditorModel {
 
     public func exportCSV(forTable name: String?) async {
         guard let session else { return }
+        // Remove the previous export's temp directory instead of leaking it.
+        cleanExport()
         exportMessage = nil
         exportURL = nil
         let sql: String

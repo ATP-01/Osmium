@@ -1,6 +1,27 @@
 import SwiftUI
 import UIKit
 
+/// Action feedback shared by the console and quick-check sections, so a
+/// failed Start (or check run) is never silent on the page where it ran.
+struct ConnectivityActionFeedback: View {
+    let model: ConnectivityDiagnosticsViewModel
+
+    var body: some View {
+        if let error = model.actionError {
+            Text(error)
+                .font(.footnote)
+                .foregroundStyle(.red)
+                .accessibilityIdentifier("diagnostics.actionError")
+        }
+        if let message = model.actionMessage {
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.green)
+                .accessibilityIdentifier("diagnostics.actionMessage")
+        }
+    }
+}
+
 struct ConnectivityConsoleSection: View {
     let model: ConnectivityDiagnosticsViewModel
 
@@ -29,6 +50,7 @@ struct ConnectivityConsoleSection: View {
                     .font(.footnote)
                     .foregroundStyle(.red)
             }
+            ConnectivityActionFeedback(model: model)
             if model.consoleSnapshot.state.isRunning {
                 Button("diagnostics.console.stop", role: .destructive) {
                     Task { await model.stopConsole() }
@@ -65,6 +87,7 @@ struct ConnectivityQuickChecksSection: View {
                 .disabled(!model.runningCheckIDs.isEmpty)
                 .accessibilityIdentifier("diagnostics.runAllChecks")
             }
+            ConnectivityActionFeedback(model: model)
             ForEach(ConnectivityCheckID.allCases) { id in
                 let item = model.check(for: id)
                 VStack(alignment: .leading, spacing: 6) {
@@ -264,7 +287,12 @@ struct AdvancedConnectivityDiagnosticsView: View {
                     Button("diagnostics.probe.run") {
                         model.startProbe(descriptor)
                     }
-                    .disabled(model.isRunningAllProbes || model.hasModifiedConfiguration)
+                    .disabled(
+                        model.isRunningAllProbes
+                            || model.hasModifiedConfiguration
+                            || !model.isRunnable(descriptor)
+                    )
+                    .accessibilityIdentifier("diagnostics.probe.run.\(descriptor.id)")
                 }
             }
             if let detail = outcome.detail {

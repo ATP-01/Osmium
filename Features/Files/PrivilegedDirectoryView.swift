@@ -66,6 +66,7 @@ public struct PrivilegedDirectoryView: View {
                 } label: {
                     Label("common.create", systemImage: "plus")
                 }
+                .disabled(model.writable != true || model.errorMessage != nil || model.isLoading)
                 .accessibilityIdentifier("files.privileged.createMenu")
             }
         }

@@ -329,9 +329,32 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
                 leases.append(lease)
             }
         }
+        // Crash logs: try the leaf directory first, then the Library
+        // ancestor grant iOS accepts for refused Library leaves. Failure is
+        // reported on the grant so the Cleaner can disable its toggle with
+        // a reason instead of scanning nothing.
+        var crashLogPaths: [String] = []
+        var crashLogUnavailableReason: String?
+        do {
+            leases.append(try await acquireRoot(AppCrashLogLocation.directoryPath, route: route))
+            crashLogPaths = [AppCrashLogLocation.directoryPath]
+        } catch {
+            do {
+                leases.append(try await acquireRoot(AppCrashLogLocation.libraryRootPath, route: route))
+                crashLogPaths = [AppCrashLogLocation.directoryPath]
+            } catch {
+                crashLogUnavailableReason = error.localizedDescription
+            }
+        }
         let containerAccess = LeasedContainerAccess()
         heldLeases[ObjectIdentifier(containerAccess)] = leases
-        return AppAuthorizedRootGrant(roots: roots, access: containerAccess)
+        return AppAuthorizedRootGrant(
+            roots: roots,
+            access: containerAccess,
+            crashLogPaths: crashLogPaths,
+            protectedSystemPrefixes: AppCrashLogLocation.protectedSystemPrefixes,
+            crashLogUnavailableReason: crashLogUnavailableReason
+        )
     }
 
     func releaseAppRoots(_ grant: AppAuthorizedRootGrant) async {

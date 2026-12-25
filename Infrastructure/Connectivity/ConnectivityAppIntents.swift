@@ -384,8 +384,11 @@ public struct OsmiumClearAppBadgeIntent: AppIntent {
 
 public struct OsmiumClearBadgesAndRespringIntent: AppIntent {
     public static let title: LocalizedStringResource = "Clear Badges & Respring"
-    public static let description = IntentDescription("Clears badges and triggers a SpringBoard refresh.", categoryName: "Badges")
+    public static let description = IntentDescription("Unavailable in this build: Osmium has no SpringBoard refresh backend.", categoryName: "Badges")
     public static let openAppWhenRun = true
+    // No SpringBoard backend is wired; keep this out of Shortcuts discovery
+    // rather than letting it fail (or worse, fake success) when run.
+    public static let isDiscoverable = false
 
     @Parameter(title: "App")
     public var app: OsmiumBadgeAppEntity?
@@ -404,8 +407,9 @@ public struct OsmiumClearBadgesAndRespringIntent: AppIntent {
 
 public struct OsmiumRefreshSpringBoardIntent: AppIntent {
     public static let title: LocalizedStringResource = "Refresh SpringBoard"
-    public static let description = IntentDescription("Requests a Home Screen refresh.", categoryName: "System")
+    public static let description = IntentDescription("Unavailable in this build: Osmium has no SpringBoard refresh backend.", categoryName: "System")
     public static let openAppWhenRun = true
+    public static let isDiscoverable = false
 
     public init() {}
 
@@ -417,23 +421,14 @@ public struct OsmiumRefreshSpringBoardIntent: AppIntent {
 
 public struct OsmiumConnectivityShortcuts: AppShortcutsProvider {
     public static var appShortcuts: [AppShortcut] {
-        AppShortcut(
-            intent: OsmiumClearBadgesAndRespringIntent(),
-            phrases: ["Clear badges and respring in \(.applicationName)"],
-            shortTitle: "Clear Badges & Respring",
-            systemImageName: "bell.slash.circle"
-        )
+        // Only intents with a real backend are advertised. The respring /
+        // SpringBoard-refresh intents stay undiscoverable until a backend
+        // exists; badge clearing runs through BadgeRepository.
         AppShortcut(
             intent: OsmiumClearAllBadgesIntent(),
             phrases: ["Clear all app badges in \(.applicationName)"],
             shortTitle: "Clear All App Badges",
             systemImageName: "bell.slash"
-        )
-        AppShortcut(
-            intent: OsmiumRefreshSpringBoardIntent(),
-            phrases: ["Refresh SpringBoard in \(.applicationName)"],
-            shortTitle: "Refresh SpringBoard",
-            systemImageName: "arrow.triangle.2.circlepath"
         )
     }
 }

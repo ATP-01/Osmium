@@ -77,6 +77,22 @@ final class ConnectivityDiagnosticsTests: XCTestCase {
         XCTAssertFalse(names.contains { $0.hasSuffix(".sock") })
     }
 
+    func testMachProbesAreUnavailableAndExcludedFromRunnable() async throws {
+        let matrix = ConnectivityProbeCatalog.matrix(configuration: .empty)
+        let runnable = matrix.runnableIDs(configuration: .empty)
+        let mach = matrix.descriptors(in: .mach)
+        XCTAssertEqual(mach.count, 4)
+        for descriptor in mach {
+            XCTAssertFalse(runnable.contains(descriptor.id), descriptor.id)
+            let result = await ConnectivityProbeCatalog.run(
+                descriptor: descriptor,
+                configuration: .empty,
+                scratchDirectory: tempRoot
+            )
+            XCTAssertEqual(result.state, .unavailable, descriptor.id)
+        }
+    }
+
     func testSignatureCheckUsesInjectedEvidence() async {
         let report = ConnectivitySignatureReport(
             bundleIdentifier: "atp01.osmium",

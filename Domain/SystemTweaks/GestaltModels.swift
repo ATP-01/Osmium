@@ -224,9 +224,18 @@ public struct DeviceEnvironment: Sendable, Equatable, Hashable {
         self.isUnsandboxed = isUnsandboxed
     }
 
+    /// Whether `com.apple.springboard` may be attempted as a write target.
+    ///
+    /// There is deliberately no OS-version gate here: SpringBoard reads its
+    /// `SB*` keys from this domain on every supported iOS version, so
+    /// skipping it on iOS 27+ silently wrote only `.GlobalPreferences` and
+    /// reported success for a change SpringBoard never sees. Writability is
+    /// probed by the real preference write through the authorized Library
+    /// lease; if the domain cannot be written, that write (and its readback
+    /// verification) throws and the error is surfaced instead of a verified
+    /// result.
     public var springboardDomainWritable: Bool {
-        if isUnsandboxed { return true }
-        return osMajor < 27
+        true
     }
 
     public var usesStatusBarArchive: Bool {

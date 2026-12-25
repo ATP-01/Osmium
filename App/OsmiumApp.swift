@@ -19,8 +19,21 @@ public struct OsmiumApp: App {
 
     public var body: some Scene {
         WindowGroup {
-            RootView(container: container, router: router)
+            ThemedRootView(container: container, router: router)
                 .preferredColorScheme(appearance.colorScheme)
         }
+    }
+}
+
+/// Applies the active theme's accent color app-wide. Reads the container's
+/// observable `activeTheme`, refreshed on bootstrap and on theme Apply.
+private struct ThemedRootView: View {
+    let container: AppContainer
+    let router: AppRouter
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        RootView(container: container, router: router)
+            .tint(container.activeTheme?.accentColor(dark: colorScheme == .dark))
     }
 }

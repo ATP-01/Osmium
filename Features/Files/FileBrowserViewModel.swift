@@ -24,6 +24,10 @@ public final class FileBrowserViewModel {
     public var isSelecting: Bool = false
     public var selectedPaths: Set<String> = []
 
+    /// Monotonic reload generation: only the latest reload may publish
+    /// results, so a slow earlier search cannot overwrite a newer one.
+    private var reloadGeneration = 0
+
     public init(
         directoryRelativePath: String,
         service: any FileManagerServiceProtocol,
@@ -74,12 +78,19 @@ public final class FileBrowserViewModel {
     }
 
     public func reload() async {
+        reloadGeneration += 1
+        let generation = reloadGeneration
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if generation == reloadGeneration {
+                isLoading = false
+            }
+        }
 
         do {
+            let loaded: [FileItem]
             if isSearching {
-                items = try await service.search(
+                loaded = try await service.search(
                     query: searchText,
                     inDirectory: directoryRelativePath,
                     scope: searchScope,
@@ -88,17 +99,20 @@ public final class FileBrowserViewModel {
                     foldersFirst: foldersFirst
                 )
             } else {
-                items = try await service.listDirectory(
+                loaded = try await service.listDirectory(
                     relativePath: directoryRelativePath,
                     sort: sortOption,
                     ascending: sortAscending,
                     foldersFirst: foldersFirst
                 )
             }
+            guard generation == reloadGeneration else { return }
+            items = loaded
             let validPaths = Set(items.map(\.relativePath))
             selectedPaths = selectedPaths.intersection(validPaths)
             errorMessage = nil
         } catch {
+            guard generation == reloadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }

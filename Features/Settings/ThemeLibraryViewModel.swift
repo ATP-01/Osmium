@@ -1,6 +1,12 @@
 import Foundation
 import Observation
 
+extension Notification.Name {
+    /// Posted after the stored active theme changes so accent consumers
+    /// (AppContainer / Settings tab) can reload it.
+    public static let osmiumActiveThemeDidChange = Notification.Name("Osmium.activeThemeDidChange")
+}
+
 /// Page-local draft state for the local theme library.
 ///
 /// Every mutating repository call is staged as a page-local write intent and only reaches the
@@ -345,6 +351,9 @@ public final class ThemeLibraryViewModel {
             isBusy = false
         }
         do {
+            if let local = repository as? LocalThemeRepository {
+                try? await local.seedBuiltInThemes()
+            }
             themes = try await repository.listThemes()
             activeThemeID = try await repository.activeThemeID()
             activeTheme = try await repository.activeTheme()
@@ -443,6 +452,7 @@ public final class ThemeLibraryViewModel {
             applyError = failureReason
         } else {
             didApplySuccessfully = true
+            NotificationCenter.default.post(name: .osmiumActiveThemeDidChange, object: nil)
         }
     }
 

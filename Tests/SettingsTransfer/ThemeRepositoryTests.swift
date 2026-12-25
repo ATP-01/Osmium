@@ -273,6 +273,27 @@ final class ThemeRepositoryTests: XCTestCase {
         """.utf8)
     }
 
+    func testSeedBuiltInThemesRegistersAccentThemesIdempotently() async throws {
+        let repo = LocalThemeRepository(
+            rootDirectory: tempRoot.appendingPathComponent("repo-seed", isDirectory: true)
+        )
+        try await repo.seedBuiltInThemes()
+        try await repo.seedBuiltInThemes()
+
+        let themes = try await repo.listThemes()
+        XCTAssertEqual(
+            Set(themes.map(\.identifier)),
+            ["osmium-graphite", "osmium-amber"]
+        )
+        XCTAssertTrue(themes.allSatisfy(\.builtIn))
+        XCTAssertTrue(themes.allSatisfy { $0.dark.accent != nil && $0.light.accent != nil })
+
+        try await repo.setActiveTheme(id: "osmium-graphite")
+        let active = try await repo.activeTheme()
+        XCTAssertEqual(active?.identifier, "osmium-graphite")
+        XCTAssertEqual(active?.dark.accent?.hexString, "#2DD4BF")
+    }
+
     private static func makeSimpleThemeData(name: String, accent: String) -> Data {
         Data("""
         {

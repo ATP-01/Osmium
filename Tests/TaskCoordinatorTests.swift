@@ -232,6 +232,45 @@ final class TaskCoordinatorTests: XCTestCase {
         let events = await recorder.events()
         XCTAssertEqual(events, ["start-1", "end-1", "start-2", "end-2"])
     }
+
+    func testCancellingStaleTaskWithoutLiveHandlePersistsCancelledState() async throws {
+        // A queued record left behind by a previous launch has no live
+        // handle in this coordinator; cancelling must still terminate it.
+        let stale = TaskRecord(
+            idempotencyKey: "stale-queued",
+            kind: .safeWrite,
+            assetID: "documents:stale.txt",
+            title: "Stale",
+            state: .queued,
+            planHash: "plan"
+        )
+        try await harness.taskStore.save(stale)
+
+        await harness.coordinator.cancel(taskID: stale.id)
+
+        let stored = try await harness.taskStore.task(id: stale.id)
+        XCTAssertEqual(stored?.state, .cancelled)
+        XCTAssertEqual(stored?.isCancellable, false)
+        XCTAssertNotNil(stored?.completedAt)
+    }
+
+    func testCancellingCompletedTaskDoesNotOverwriteTerminalState() async throws {
+        let completed = TaskRecord(
+            idempotencyKey: "already-completed",
+            kind: .safeWrite,
+            assetID: "documents:done.txt",
+            title: "Done",
+            state: .completed,
+            planHash: "plan",
+            isCancellable: false
+        )
+        try await harness.taskStore.save(completed)
+
+        await harness.coordinator.cancel(taskID: completed.id)
+
+        let stored = try await harness.taskStore.task(id: completed.id)
+        XCTAssertEqual(stored?.state, .completed)
+    }
 }
 
 private actor ExecutionOrderRecorder {

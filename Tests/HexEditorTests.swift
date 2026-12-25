@@ -227,6 +227,30 @@ final class HexEditorTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchRunRestartsFromBeginningAndJumpMessageIsSeparate() async throws {
+        let bytes = Data("needle".utf8) + Data([0x00]) + Data("needle".utf8)
+        let (model, _) = try makeModel(bytes: bytes)
+        await model.load()
+
+        model.searchIsHex = false
+        model.searchText = "needle"
+        await model.search(from: 0)
+        XCTAssertEqual(model.lastSearchOffset, 0)
+
+        await model.search(from: (model.lastSearchOffset ?? 0) + 1)
+        XCTAssertEqual(model.lastSearchOffset, 7)
+
+        // A fresh run starts over instead of continuing past the last match.
+        await model.search()
+        XCTAssertEqual(model.lastSearchOffset, 0)
+
+        let searchMessageBeforeJump = model.searchMessage
+        model.jump(toOffset: "not-an-offset")
+        XCTAssertNotNil(model.jumpMessage, "Jump errors belong beside the jump field")
+        XCTAssertEqual(model.searchMessage, searchMessageBeforeJump)
+    }
+
+    @MainActor
     func testRowWidthIsClampedToTheSupportedRange() async throws {
         let (model, _) = try makeModel(bytes: Data(repeating: 0, count: 128))
         await model.load()
