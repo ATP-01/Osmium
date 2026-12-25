@@ -598,6 +598,34 @@ public actor HexDocumentSession {
         )
     }
 
+    /// Byte offsets with a staged (uncommitted) overwrite, in ascending order.
+    public func pendingEditOffsets() -> [UInt64] {
+        stagedEdits.keys.sorted()
+    }
+
+    /// Reads `[offset, offset+length)` once and returns both the effective (staged) bytes
+    /// and the on-disk originals, so a viewer page never has to issue per-byte calls.
+    /// The read is generation-verified and may span page boundaries.
+    public func readWindow(offset: UInt64, length: Int) throws -> (effective: [UInt8], original: [UInt8]) {
+        guard length >= 0 else {
+            throw EditorError.invalidInput("Window length must be non-negative.")
+        }
+        guard offset <= generation.size, UInt64(length) <= generation.size - offset else {
+            throw EditorError.outOfRange(offset: offset, length: length, fileSize: generation.size)
+        }
+        guard length > 0 else { return ([], []) }
+        let page = try patcher.readRange(at: url, offset: offset, length: length, expectedGeneration: generation)
+        let original = [UInt8](page.bytes)
+        var effective = original
+        for delta in 0..<original.count {
+            let absolute = offset + UInt64(delta)
+            if let staged = stagedEdits[absolute] {
+                effective[delta] = staged
+            }
+        }
+        return (effective, original)
+    }
+
     public func search(
         needle: Data,
         from offset: UInt64,
@@ -618,17 +646,24 @@ public actor HexDocumentSession {
     ) async throws -> BytePatchReceipt {
         let savedRevision = revision
         let plan = buildPatchPlan()
-        let receipt = try await patcher.applyPatch(
-            to: url,
-            plan: plan,
-            context: context,
-            journalBridge: journalBridge
-        )
-        generation = receipt.newGeneration
-        pages.removeAll()
-        if revision == savedRevision {
-            stagedEdits.removeAll()
+        do {
+            let receipt = try await patcher.applyPatch(
+                to: url,
+                plan: plan,
+                context: context,
+                journalBridge: journalBridge
+            )
+            generation = receipt.newGeneration
+            pages.removeAll()
+            if revision == savedRevision {
+                stagedEdits.removeAll()
+            }
+            return receipt
+        } catch {
+            // A failed patch leaves the file rolled back and the plan stale, so the cached
+            // pages are dropped and the still-staged edits stay available for retry.
+            pages.removeAll()
+            throw error
         }
-        return receipt
     }
 }

@@ -99,6 +99,15 @@ final class OsmiumUITests: XCTestCase {
         XCTAssertTrue(editorTextView.waitForExistence(timeout: 5), "Text editor should open for created file")
         attachScreenshot(named: "04-Files-TextEditor")
 
+        editorTextView.tap()
+        editorTextView.typeText("\nApplied through UI")
+        let applyEditor = app.buttons["files.editor.saveButton"].firstMatch
+        XCTAssertTrue(applyEditor.waitForExistence(timeout: 5), "Editing must reveal Apply")
+        applyEditor.tap()
+        let appliedEditor = app.descendants(matching: .any)["files.editor.applySuccess"].firstMatch
+        XCTAssertTrue(appliedEditor.waitForExistence(timeout: 10), "Apply must verify the reread text")
+        attachScreenshot(named: "04b-Files-TextApplied")
+
         navigateBack(in: app)
 
         // 3. Switch to Personalization tab and verify all modules open structured non-empty detail pages.
