@@ -260,8 +260,14 @@ public final class OsmiumEditorJournalBridge: EditorJournalBridge, EditorDocumen
 
     /// Whole-document transactional save (for Plist / Text):
     /// checks generation, backs up original into Osmium blob/version/journal stores,
-    /// stages on the same volume, atomically replaces, rereads & verifies SHA-256,
-    /// and rolls back automatically on verification failure.
+    /// writes, rereads & verifies SHA-256, and rolls back automatically on
+    /// verification failure.
+    ///
+    /// Inside Osmium's own sandbox the write is staged + atomically renamed.
+    /// Outside it (privileged locations) an existing target is written in
+    /// place — truncate/write/fsync on the same inode — so mode, owner and
+    /// inode survive and no staging file is created in a system directory.
+    /// A missing privileged parent is an error, never silently created.
     public func saveDocumentData(
         _ data: Data,
         to targetURL: URL,
@@ -270,8 +276,11 @@ public final class OsmiumEditorJournalBridge: EditorJournalBridge, EditorDocumen
     ) async throws -> (generation: FileGenerationStamp, receipt: EditorCommitReceipt) {
         let canonical = POSIXFileIO.canonicalVarURL(targetURL)
         let fm = FileManager()
+        let parentDir = canonical.deletingLastPathComponent()
+        let ownSandbox = Self.isInsideOwnSandbox(canonical)
 
         let existingData: Data?
+        let existingGeneration: FileGenerationStamp?
         if fm.fileExists(atPath: canonical.path) {
             let loaded = try POSIXFileIO.readRegularFileWithGeneration(at: canonical, hooks: ioHooks)
             if let expectedGeneration, loaded.generation != expectedGeneration {
@@ -280,11 +289,20 @@ public final class OsmiumEditorJournalBridge: EditorJournalBridge, EditorDocumen
                 )
             }
             existingData = loaded.data
+            existingGeneration = loaded.generation
         } else {
             if expectedGeneration != nil {
                 throw EditorError.generationChanged("The file no longer exists at \(canonical.lastPathComponent).")
             }
             existingData = nil
+            existingGeneration = nil
+        }
+
+        if !fm.fileExists(atPath: parentDir.path) {
+            guard ownSandbox else {
+                throw EditorError.fileNotFound(parentDir.path)
+            }
+            try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
         }
 
         let prepared = try await prepareBackupAndJournal(
@@ -295,33 +313,44 @@ public final class OsmiumEditorJournalBridge: EditorJournalBridge, EditorDocumen
             backupDirection: .preWriteBackup
         )
 
-        let parentDir = canonical.deletingLastPathComponent()
-        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
         let stagedURL = parentDir.appendingPathComponent(".osmium-stage-\(prepared.transactionID.uuidString).tmp")
-        var enteredMutation = false
+        // Only a write that actually changed the target may roll back. A
+        // failed staging write or rename never mutated anything, and
+        // "rolling back" then would replace a good file for no reason.
+        var mutated = false
 
         do {
-            try writeAndSyncFile(data, to: stagedURL)
-            let stagedRead = try Data(contentsOf: stagedURL, options: .uncached)
             let expectedDigest = sha256Hex(data)
-            guard sha256Hex(stagedRead) == expectedDigest, stagedRead.count == data.count else {
-                throw EditorError.verificationFailed("Staged file failed SHA-256 verification.")
-            }
-
-            if let expectedGeneration {
-                let currentGen = try POSIXFileIO.captureGeneration(at: canonical)
-                guard currentGen == expectedGeneration else {
-                    throw EditorError.generationChanged(
-                        "The file changed before atomic replacement. Your edits were not written."
-                    )
-                }
-            }
-
             try await markWriting(transactionID: prepared.transactionID)
-            enteredMutation = true
 
-            try atomicRename(from: stagedURL, to: canonical)
-            POSIXFileIO.syncDirectory(at: parentDir)
+            if ownSandbox {
+                try writeAndSyncFile(data, to: stagedURL)
+                let stagedRead = try Data(contentsOf: stagedURL, options: .uncached)
+                guard sha256Hex(stagedRead) == expectedDigest, stagedRead.count == data.count else {
+                    throw EditorError.verificationFailed("Staged file failed SHA-256 verification.")
+                }
+                if let expectedGeneration {
+                    let currentGen = try POSIXFileIO.captureGeneration(at: canonical)
+                    guard currentGen == expectedGeneration else {
+                        throw EditorError.generationChanged(
+                            "The file changed before atomic replacement. Your edits were not written."
+                        )
+                    }
+                }
+                try atomicRename(from: stagedURL, to: canonical)
+                mutated = true
+                POSIXFileIO.syncDirectory(at: parentDir)
+            } else if existingData != nil {
+                try writeInPlace(
+                    data,
+                    to: canonical,
+                    expectedGeneration: existingGeneration,
+                    mutated: &mutated
+                )
+            } else {
+                try createExclusively(data, at: canonical, mutated: &mutated)
+                POSIXFileIO.syncDirectory(at: parentDir)
+            }
 
             try await markVerifying(transactionID: prepared.transactionID)
             let verified = try POSIXFileIO.readRegularFileWithGeneration(at: canonical, hooks: ioHooks)
@@ -339,13 +368,13 @@ public final class OsmiumEditorJournalBridge: EditorJournalBridge, EditorDocumen
             return (verified.generation, receipt)
         } catch {
             try? fm.removeItem(at: stagedURL)
-            if !enteredMutation {
+            if !mutated {
                 await failTransaction(prepared, errorMessage: error.localizedDescription, needsManualResolution: false)
                 throw error
             }
 
             do {
-                try rollbackDocument(targetURL: canonical, originalData: existingData)
+                try rollbackDocument(targetURL: canonical, originalData: existingData, ownSandbox: ownSandbox)
                 await failTransaction(
                     prepared,
                     errorMessage: "Rolled back after write error: \(error.localizedDescription)",
@@ -366,15 +395,119 @@ public final class OsmiumEditorJournalBridge: EditorJournalBridge, EditorDocumen
         }
     }
 
-    private func rollbackDocument(targetURL: URL, originalData: Data?) throws {
+    /// True when the target lives in Osmium's own container, where staged
+    /// rename is safe. Everything else is treated as privileged.
+    static func isInsideOwnSandbox(_ url: URL) -> Bool {
+        let home = POSIXFileIO.canonicalVarPath(
+            URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path
+        )
+        let path = POSIXFileIO.canonicalVarPath(url.standardizedFileURL.path)
+        return path == home || path.hasPrefix(home + "/")
+    }
+
+    /// Truncate/write/fsync on the existing inode. `mutated` flips only
+    /// once truncation is about to happen, after the generation recheck.
+    func writeInPlace(
+        _ data: Data,
+        to targetURL: URL,
+        expectedGeneration: FileGenerationStamp?,
+        mutated: inout Bool
+    ) throws {
+        let fd: Int32 = targetURL.withUnsafeFileSystemRepresentation { ptr in
+            guard let ptr else {
+                errno = EINVAL
+                return -1
+            }
+            return Darwin.open(ptr, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard fd >= 0 else {
+            let err = errno
+            throw EditorError.posixFailure(
+                operation: "open(O_WRONLY)",
+                code: err,
+                message: POSIXFileIO.errnoMessage(err)
+            )
+        }
+        defer { Darwin.close(fd) }
+        let current = try POSIXFileIO.captureGeneration(fd: fd, pathForError: targetURL.path)
+        if let expectedGeneration, current != expectedGeneration {
+            throw EditorError.generationChanged(
+                "The file changed before it could be written. Your edits were not written."
+            )
+        }
+        mutated = true
+        guard Darwin.ftruncate(fd, 0) == 0 else {
+            let err = errno
+            throw EditorError.posixFailure(
+                operation: "ftruncate",
+                code: err,
+                message: POSIXFileIO.errnoMessage(err)
+            )
+        }
+        try POSIXFileIO.pwriteAll(fd: fd, offset: 0, data: data, hooks: ioHooks)
+        try POSIXFileIO.syncDescriptor(fd)
+    }
+
+    /// Creates a new privileged file without following a symlink and
+    /// without clobbering one that appeared meanwhile.
+    private func createExclusively(
+        _ data: Data,
+        at targetURL: URL,
+        mutated: inout Bool
+    ) throws {
+        let fd: Int32 = targetURL.withUnsafeFileSystemRepresentation { ptr in
+            guard let ptr else {
+                errno = EINVAL
+                return -1
+            }
+            return Darwin.open(
+                ptr,
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                0o644
+            )
+        }
+        guard fd >= 0 else {
+            let err = errno
+            if err == EEXIST {
+                throw EditorError.generationChanged(
+                    "A file appeared at \(targetURL.lastPathComponent) before it could be created. Your edits were not written."
+                )
+            }
+            throw EditorError.posixFailure(
+                operation: "open(O_CREAT|O_EXCL)",
+                code: err,
+                message: POSIXFileIO.errnoMessage(err)
+            )
+        }
+        defer { Darwin.close(fd) }
+        mutated = true
+        try POSIXFileIO.pwriteAll(fd: fd, offset: 0, data: data, hooks: ioHooks)
+        try POSIXFileIO.syncDescriptor(fd)
+    }
+
+    private func rollbackDocument(
+        targetURL: URL,
+        originalData: Data?,
+        ownSandbox: Bool
+    ) throws {
         let fm = FileManager()
         if let originalData {
-            let parent = targetURL.deletingLastPathComponent()
-            let rollbackStage = parent.appendingPathComponent(".osmium-rollback-\(UUID().uuidString).tmp")
-            defer { try? fm.removeItem(at: rollbackStage) }
-            try writeAndSyncFile(originalData, to: rollbackStage)
-            try atomicRename(from: rollbackStage, to: targetURL)
-            POSIXFileIO.syncDirectory(at: parent)
+            if ownSandbox {
+                let parent = targetURL.deletingLastPathComponent()
+                let rollbackStage = parent.appendingPathComponent(".osmium-rollback-\(UUID().uuidString).tmp")
+                defer { try? fm.removeItem(at: rollbackStage) }
+                try writeAndSyncFile(originalData, to: rollbackStage)
+                try atomicRename(from: rollbackStage, to: targetURL)
+                POSIXFileIO.syncDirectory(at: parent)
+            } else {
+                var rollbackMutated = false
+                try writeInPlace(
+                    originalData,
+                    to: targetURL,
+                    expectedGeneration: nil,
+                    mutated: &rollbackMutated
+                )
+            }
             let reread = try Data(contentsOf: targetURL, options: .uncached)
             guard sha256Hex(reread) == sha256Hex(originalData) else {
                 throw EditorError.verificationFailed("Rollback verification hash mismatch.")

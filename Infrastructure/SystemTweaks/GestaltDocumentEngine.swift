@@ -73,6 +73,50 @@ public struct GestaltDocument: @unchecked Sendable {
         return try PlistTypedValue(rawValue: raw)
     }
 
+    /// The value the system will actually use for `key`: a `CacheExtra`
+    /// override when present, otherwise the `CacheData` slot the key's
+    /// query descriptor points at. `CacheExtra` is only the override layer,
+    /// so on an untouched device capability keys are absent there while
+    /// their effective answers live in `CacheData`; reading `extra` alone
+    /// reports every capability as unset. Returns nil when neither layer
+    /// can answer (no override and no known/valid slot) rather than guessing.
+    public func effectiveValue(
+        for key: String,
+        using layout: MobileGestaltCacheLayout?
+    ) -> (value: PlistTypedValue, isOverride: Bool)? {
+        if let override = try? typedValue(for: key) {
+            return (override, true)
+        }
+        guard let layout,
+              let descriptor = layout.descriptors[key],
+              (0..<layout.slotCount).contains(descriptor.index),
+              let data = cacheData,
+              data.count == layout.byteCount,
+              data[layout.validityOffset(for: descriptor.index)] == 1 else {
+            return nil
+        }
+        let offset = descriptor.index * 8
+        let slot = data[offset..<(offset + 8)]
+        switch descriptor.type {
+        case 11:
+            // Boolean slot: one 0/1 byte, rest zero.
+            guard slot.first.map({ $0 <= 1 }) == true,
+                  slot.dropFirst().allSatisfy({ $0 == 0 }) else {
+                return nil
+            }
+            return (.boolean((slot.first ?? 0) != 0), false)
+        case 2:
+            // Integer slot.
+            let raw = slot.withUnsafeBytes { $0.loadUnaligned(as: Int64.self) }
+            return (.integer(Int64(littleEndian: raw)), false)
+        default:
+            // Unknown slot type (string/data/pointer-like): the 8 bytes
+            // are not an integer answer. Report no effective value
+            // instead of garbage.
+            return nil
+        }
+    }
+
     public func originalEntry(for key: String) throws -> OriginalPlistEntry {
         try OriginalPlistEntry(rawValue: extra[key])
     }
@@ -427,6 +471,7 @@ public enum MobileGestaltLayoutResolver {
 
         enum Key: Hashable { case other, greenTea, notGreenTea, wapi }
         var hashes: [UInt64: Key] = [:]
+        var keyNames: [UInt64: String] = [:]
         var uuids = Set<String>()
 
         strings.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
@@ -451,6 +496,9 @@ public enum MobileGestaltLayoutResolver {
                         key = .other
                     }
                     hashes[stringAddress + UInt64(start)] = key
+                    if let name = String(bytes: token, encoding: .utf8) {
+                        keyNames[stringAddress + UInt64(start)] = name
+                    }
                 } else if token.count == 36,
                           let text = String(bytes: token, encoding: .utf8),
                           let uuid = UUID(uuidString: text) {
@@ -468,6 +516,7 @@ public enum MobileGestaltLayoutResolver {
         var wapiLocations = Set<String>()
         var invalidWAPI = false
         var targetLocations: [Key: Set<String>] = [:]
+        var descriptorCandidates: [String: Set<GestaltQueryDescriptor>] = [:]
 
         for (sectionID, section) in constants.enumerated() where section.count >= 64 {
             try section.withUnsafeBytes { raw in
@@ -490,7 +539,13 @@ public enum MobileGestaltLayoutResolver {
                         targetLocations[key, default: []].insert("\(sectionID):\(offset % 64)")
                     }
                     guard (-1..<16384).contains(index), (1...11).contains(type) else { continue }
-                    if index >= 0 { indices.insert(index) }
+                    if index >= 0 {
+                        indices.insert(index)
+                        if let name = keyNames[pointer] {
+                            descriptorCandidates[name, default: []]
+                                .insert(GestaltQueryDescriptor(index: index, type: type))
+                        }
+                    }
                 }
             }
         }

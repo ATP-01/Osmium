@@ -69,6 +69,7 @@
 "files.action.copy_to" = "复制到…";
 "files.action.move_to" = "移动到…";
 "files.action.share" = "分享";
+"files.share.unresolved" = "有 %d 个所选项目无法解析为可分享文件，因此未分享任何内容。";
 "files.sort.by" = "排序方式";
 "files.sort.name" = "名称";
 "files.sort.date" = "修改时间";
@@ -103,6 +104,40 @@
 "files.inspector.actions" = "操作";
 "files.kind.folder" = "文件夹";
 "files.kind.file" = "文件";
+
+"files.locations.title" = "位置";
+"files.locations.subtitle" = "Osmium 能打开的全部目录，包括特权系统目录。访问状态为真实探测结果；只有成功列出目录后才会显示可读。";
+"files.locations.section.sandbox" = "应用沙盒";
+"files.locations.section.privileged" = "特权目录";
+"files.locations.footer" = "特权访问取决于签名证书。若所有特权目录都不可用，请用与证书 application-identifier 一致的 Bundle ID 重新安装 Osmium。";
+"files.locations.documents" = "Osmium 文档";
+"files.locations.mobile_library" = "Mobile Library";
+"files.locations.springboard" = "SpringBoard";
+"files.locations.preferences" = "Preferences（偏好设置）";
+"files.locations.app_data_containers" = "应用数据容器";
+"files.locations.app_group_containers" = "App Group 容器";
+"files.locations.system_group_containers" = "System Group 容器";
+"files.locations.bundle_containers" = "应用包容器";
+"files.locations.passes_cards" = "钱包卡片";
+"files.locations.own_app_group" = "Osmium App Group";
+"files.locations.reprobe" = "重新探测";
+"files.locations.probe.not_probed" = "未探测";
+"files.locations.probe.probing" = "探测中…";
+"files.locations.probe.readable" = "可读";
+"files.locations.probe.readable_writable" = "可读 · 可写";
+"files.locations.probe.unavailable" = "不可用";
+"files.locations.unavailable.title" = "特权访问未授予";
+"files.locations.unavailable.message" = "全部特权目录探测均失败，Osmium 目前没有系统访问权限。证书安装时这通常意味着 Bundle ID 与证书的 application-identifier 不一致。请用证书的 Bundle ID 重新安装后重新探测。";
+"files.privileged.header" = "特权目录";
+"files.privileged.unavailable" = "无法打开此目录";
+"files.privileged.read_only_note" = "访问检查显示此目录不可写；创建时会返回系统的真实错误。";
+"files.privileged.create_in" = "创建位置";
+
+"home.access.checking" = "正在检测特权访问权限…";
+"home.access.granted" = "已获得特权访问权限（%@）";
+"home.access.not_granted.title" = "未获得特权访问权限";
+"home.access.not_granted.message" = "Osmium 未能取得系统访问权限。请用证书的 Bundle ID 作为应用 Bundle ID 重新签名安装，然后重新检测。";
+"home.access.current_bundle_id" = "当前 Bundle ID";
 
 /* Draft Mode & Backend Notices */
 "draft.notice.local_only" = "仅保存本地配置草稿，尚未写入设备。";
@@ -187,6 +222,8 @@
 "version.restore.confirm_title" = "确认恢复选定版本";
 "version.restore.confirm_message" = "将先备份当前文件状态，再原子恢复并校验 SHA-256。";
 "version.restore.confirm_absent_message" = "将先备份当前文件，再移除目标文件以恢复其初始缺失状态。";
+"version.restore.editor_file_unavailable" = "暂不支持恢复 Documents 之外文件的版本。此版本仅保留供查看，无法在此写回。";
+"version.restore.unavailable_here" = "此版本无法从版本库恢复，请在创建它的模块中恢复。";
 "version.direction.pre_write_backup" = "写前备份";
 "version.direction.post_write_commit" = "已提交";
 "version.direction.pre_restore_backup" = "恢复前备份";
@@ -208,6 +245,7 @@
 "recovery.sheet.after_sha" = "预期写入后";
 "recovery.sheet.observed_sha" = "磁盘当前值";
 "recovery.sheet.warning" = "磁盘当前内容既不匹配写入前基线，也不匹配预期写入结果。已阻止自动覆盖以避免数据丢失。";
+"recovery.sheet.non_local_warning" = "此事务的目标位置无法通过通用恢复访问。请在对应模块中恢复，或在此保留当前状态以解除阻塞（不会校验文件）。";
 "recovery.sheet.actions" = "处理方式";
 "recovery.choice.keep_external" = "保留外部文件";
 "recovery.choice.force_restore" = "备份外部状态并恢复写前备份";
@@ -384,6 +422,8 @@
 "apps.status.authorized" = "已授权";
 "apps.status.not_configured" = "需要授权";
 "apps.status.denied" = "访问被拒绝";
+"apps.status.unverified" = "尚未验证";
+"apps.authorization_unverified" = "尚未验证容器访问。运行一次扫描：每个容器根目录会单独授予或拒绝，被拒绝的根目录会如实报告，不会隐藏。";
 "apps.summary.instances" = "实例数";
 "apps.summary.native" = "本机";
 "apps.summary.livecontainer" = "LiveContainer";
@@ -467,6 +507,7 @@
 "backup.action.apply" = "应用";
 "backup.action.retry_apply" = "重试应用";
 "backup.action.cancel" = "取消";
+"backup.authorization_unverified" = "尚未验证容器访问。加载应用列表或运行一次操作：每个容器根目录会单独授予或拒绝，被拒绝的根目录会如实报告，不会隐藏。";
 "backup.authorization_required" = "尚未获得容器访问授权。接入已授权的应用根目录提供方之前，创建备份与恢复私有应用数据保持禁用；离线检查、暂存与导出仍然可用。";
 "backup.source.none" = "尚未选择备份来源。";
 "backup.source.selected" = "已选来源";
@@ -549,8 +590,12 @@
 "cleaner.action.select_all" = "全选可选项";
 "cleaner.action.clear_selection" = "清空选择";
 "cleaner.action.apply" = "应用";
+"cleaner.confirm.message_format" = "将永久删除所选 %lld 个缓存条目的内容（约 %@）。扫描后修改的项目会被保留。";
+"cleaner.confirm.delete" = "删除";
+"cleaner.confirm.title" = "删除所选缓存？";
 "cleaner.action.retry_apply" = "重试应用";
 "cleaner.action.discard" = "放弃更改";
+"cleaner.authorization_unverified" = "尚未验证容器访问。运行一次扫描：每个容器根目录会单独授予或拒绝，被拒绝的根目录会如实报告，不会隐藏。";
 "cleaner.authorization_required" = "尚未获得容器访问授权。接入已授权的应用根目录提供方之前，扫描与清理其他应用缓存保持禁用。";
 "cleaner.include_crash_logs" = "包含崩溃日志目录";
 "cleaner.minimum_bytes" = "最小显示体积";
@@ -675,6 +720,7 @@
 "diagnostics.section.device_pairing" = "设备配对与控制台";
 "diagnostics.pairing_status" = "配对状态";
 "diagnostics.console_status" = "控制台服务";
+"diagnostics.console.backend_unavailable" = "此构建未链接原生设备控制台后端，配对与控制台捕获不可用；本地诊断仍可使用。";
 "diagnostics.status.unpaired" = "未配对";
 "diagnostics.status.stopped" = "未启动";
 "diagnostics.status.advertising" = "正在广播";
@@ -763,7 +809,7 @@
 "diagnostics.probe.section" = "高级探测矩阵";
 "diagnostics.probe.run_all" = "执行完整矩阵";
 "diagnostics.probe.run" = "执行";
-"diagnostics.probe.footer" = "不可用表示无法尝试；无结果表示当前构建未链接所需传输。两种状态都不是成功。";
+"diagnostics.probe.footer" = "不可用项目无法尝试，并已从完整矩阵中排除。不可用不代表成功。";
 "diagnostics.probe.category.control" = "控制组";
 "diagnostics.probe.category.tcp" = "TCP / UDP";
 "diagnostics.probe.category.unix" = "Unix 域套接字";
@@ -791,7 +837,7 @@
 "diagnostics.probe.note.local_proxy" = "向已配置的本地代理端口发送真实握手或请求。";
 "diagnostics.probe.note.gateway" = "只向已应用网关发送协议请求。NAT-PMP 等待 10 秒，UPnP 等待 12 秒。";
 "diagnostics.probe.note.unix" = "先核对实际套接字类型，再进行有超时限制的连接。";
-"diagnostics.probe.note.mach" = "当前构建未链接 Mach 传输，因此这些项目返回无结果。";
+"diagnostics.probe.note.mach" = "不可用：当前构建未链接 Mach 传输。";
 "diagnostics.card_probe.section" = "卡面存储探针";
 "diagnostics.card_probe.state" = "结果";
 "diagnostics.card_probe.run" = "执行隔离卡面探针";
@@ -848,7 +894,7 @@
 "shortcuts.inbox.verified" = "%@ 已通过收件箱完整性与格式校验。";
 "shortcuts.inbox.removed" = "已从收件箱移除 %@。";
 "shortcuts.inbox.confirm_remove" = "移除此密封附件？";
-"shortcuts.inbox.footer" = "校验会检查字节数、SHA-256 和载荷格式。条目仍保留在暂存区，直到已授权模块执行导入。";
+"shortcuts.inbox.footer" = "仅限应用内：Osmium 没有分享扩展，附件只能在此添加，不能从其他应用分享。校验会检查字节数、SHA-256 和载荷格式。条目仍保留在暂存区，直到已授权模块执行导入。";
 "shortcuts.section.share_limits" = "分享导入限额";
 "shortcuts.limit.wallpaper_pack" = "壁纸包";
 "shortcuts.limit.inspector_pack" = "检查器归档";
@@ -920,7 +966,7 @@
 
 /* Local Themes */
 "themes.section.library" = "已安装主题";
-"themes.footer.library" = "选择主题只修改本页草稿。点击“应用”才会设为当前主题。";
+"themes.footer.library" = "选择主题只修改本页草稿。点击“应用”后设为当前主题，其强调色会应用于整个应用。";
 "themes.loading" = "正在读取主题…";
 "themes.empty.title" = "尚未安装主题";
 "themes.empty.message" = "导入 .wqtheme 文件即可安装主题。当前构建不内置任何主题。";
@@ -1163,6 +1209,8 @@
 "tweaks.gestalt.confirm_internal" = "确认更改全系统内部构建标记";
 "tweaks.remove_added_keys" = "移除新增键";
 "tweaks.not_set" = "未设置";
+"tweaks.not_overridden" = "未覆盖（系统默认）";
+"tweaks.override_value" = "%@（已覆盖）";
 "tweaks.gestalt.confirm_required" = "请先确认更改全系统内部构建标记。";
 "tweaks.gestalt.backup_verified" = "已核对手动备份内容，设备配置未变。";
 "tweaks.cache" = "缓存";
@@ -1368,6 +1416,12 @@
 "editor.action.apply" = "应用";
 "editor.action.open_as" = "打开方式";
 "editor.action.open_viewer" = "在查看器中打开";
+
+"editor.action.copy_content" = "复制内容";
+"editor.action.copy_path" = "复制路径";
+"editor.action.copied" = "已复制";
+"editor.action.copy_content_failed" = "此文件不是可复制的文本（二进制或过大），请改用复制路径。";
+"editor.action.copy_content_dirty" = "复制内容（请先应用未保存的修改）";
 "editor.close.title" = "有未应用的修改";
 "editor.close.message" = "本页有尚未写入文件的修改。";
 "editor.close.discard" = "放弃并关闭";
@@ -1376,6 +1430,9 @@
 "editor.commit.verified" = "已写入并校验 · %@ · %@";
 "editor.commit.verified_no_receipt" = "已写入并校验。";
 "editor.commit.in_progress" = "正在应用并校验，请等待完成后再编辑。";
+"editor.commit.saved_reopen_failed" = "已保存，但重新打开失败：%@。请重新打开文件再继续编辑。";
+"editor.sqlite.saved_restat_changed" = "数据库已保存并校验，但重新检查时文件状态已变化。请重新打开后再编辑。";
+"editor.sqlite.saved_journal_failed" = "数据库已保存并校验，但版本日志未能完成：%@";
 "editor.header.locked" = "已锁定";
 "editor.header.truncated" = "截断预览";
 "editor.mode.auto" = "自动识别";
@@ -1444,6 +1501,7 @@
 "editor.plist.readonly.unsupported" = "只读：该文档无法安全编辑。";
 "editor.plist.protected" = "受保护节点";
 "editor.plist.error.empty_key" = "字典键不能为空。";
+"editor.plist.error.not_editable" = "当前无法编辑此属性列表。";
 "editor.plist.rename.duplicate" = "已存在名为“%@”的键。";
 "editor.plist.rename.not_a_key" = "只有字典键可以重命名。";
 "editor.plist.add.key" = "键";
@@ -1532,6 +1590,7 @@
 "editor.sqlite.not_loaded" = "数据库会话未打开。";
 "editor.sqlite.cell.readonly" = "该值无法以文本安全编辑（BLOB 或截断文本）。";
 "editor.sqlite.cell.edit" = "编辑";
+"editor.sqlite.cell.edit_column" = "编辑 %@";
 "editor.sqlite.cell.column" = "列";
 "editor.sqlite.cell.table" = "表";
 "editor.sqlite.cell.rowid" = "行键";
@@ -1921,3 +1980,22 @@
 "system_access.action.discard_route" = "放弃路由修改";
 "system_access.route_saved" = "路由已保存，将在下次访问时使用。";
 "system_access.error.tasks_running" = "请等待正在进行的写入完成后再更改访问路由。";
+"cleaner.crash_logs.authorization_required" = "崩溃日志需要已授权的系统访问，当前未配置。";
+"cleaner.crash_logs.unavailable" = "未获得崩溃日志访问授权，无法包含崩溃日志。";
+"cleaner.crash_logs.unavailable_format" = "崩溃日志不可用：%@";
+"backup.action.share_archive" = "分享已导出的归档";
+"diagnostics.probe.mach.unavailable_detail" = "当前构建未链接 Mach/XPC 传输，无法探测 %@。";
+"diagnostics.probe.unavailable_detail" = "尚未配置，无法执行此探测。";
+"diagnostics.probe.note.mach_unavailable" = "不可用：当前构建未链接 Mach 传输，已从完整矩阵中排除。";
+"shortcuts.allow_badge.unavailable" = "当前配置未接入角标后端，角标控制不可用。";
+"shortcuts.allow_refresh.unavailable" = "当前构建不支持刷新 SpringBoard：Osmium 没有 SpringBoard 刷新后端，因此无法启用。";
+"shortcuts.inbox.unavailable" = "分享收件箱不可用：无法打开共享 App Group 容器。附件只能在 Osmium 内添加，没有分享扩展。";
+"config.resume.none" = "没有等待恢复的中断迁移。";
+"config.store.tools.stored_only" = "导入的工具配置仅用于迁移与导出存储，不会应用到 Osmium 自身设置。";
+
+"home.access.partial.title" = "特权访问不完整";
+"home.access.partial.message" = "部分系统区域可达、部分不可达，说明签名证书确实授予了访问权限。换 bundle ID 重装解决不了问题；缺失的是下面列出的被拒区域。";
+"home.access.partial.granted_format" = "可达：%@";
+"home.access.partial.denied_format" = "被拒：%@";
+
+"settings.recovery.blocked_format" = "%lld 个中断事务需要手动处理。";

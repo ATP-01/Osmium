@@ -227,6 +227,30 @@ final class HexEditorTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchRunRestartsFromBeginningAndJumpMessageIsSeparate() async throws {
+        let bytes = Data("needle".utf8) + Data([0x00]) + Data("needle".utf8)
+        let (model, _) = try makeModel(bytes: bytes)
+        await model.load()
+
+        model.searchIsHex = false
+        model.searchText = "needle"
+        await model.search(from: 0)
+        XCTAssertEqual(model.lastSearchOffset, 0)
+
+        await model.search(from: (model.lastSearchOffset ?? 0) + 1)
+        XCTAssertEqual(model.lastSearchOffset, 7)
+
+        // A fresh run starts over instead of continuing past the last match.
+        await model.search()
+        XCTAssertEqual(model.lastSearchOffset, 0)
+
+        let searchMessageBeforeJump = model.searchMessage
+        model.jump(toOffset: "not-an-offset")
+        XCTAssertNotNil(model.jumpMessage, "Jump errors belong beside the jump field")
+        XCTAssertEqual(model.searchMessage, searchMessageBeforeJump)
+    }
+
+    @MainActor
     func testRowWidthIsClampedToTheSupportedRange() async throws {
         let (model, _) = try makeModel(bytes: Data(repeating: 0, count: 128))
         await model.load()
@@ -268,5 +292,33 @@ final class HexEditorTests: XCTestCase {
                 return XCTFail("Expected .outOfRange, got \(error)")
             }
         }
+    }
+
+    func testPatchAboveBackupCapIsRefusedInsteadOfFakingHistory() async throws {
+        let url = documents.appendingPathComponent("huge.bin")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        // Sparse file just above the 64 MiB whole-file backup cap.
+        try handle.truncate(atOffset: UInt64(DocumentCodec.maxSerializedBytes) + 1)
+        try handle.close()
+
+        let generation = try POSIXFileIO.captureGeneration(at: url)
+        let plan = BytePatchPlan(
+            expectedGeneration: generation,
+            runs: [BytePatchRun(offset: 0, data: Data([0xFF]))],
+            totalChangedBytes: 1
+        )
+        do {
+            _ = try await services.bytePatch.applyPatch(
+                to: url,
+                plan: plan,
+                journalBridge: services.journalBridge
+            )
+            XCTFail("patch above the backup cap must be refused")
+        } catch EditorError.sizeLimitExceeded {
+            // Expected: no existed=false version record is written.
+        }
+        let reread = try FileHandle(forReadingFrom: url).read(upToCount: 1) ?? Data()
+        XCTAssertEqual(reread, Data([0x00]), "refused patch must not mutate the file")
     }
 }

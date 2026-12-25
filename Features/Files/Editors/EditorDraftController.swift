@@ -49,7 +49,8 @@ public final class EditorDraftController {
 
     /// Runs one real commit. `commit` performs the engine write and returns the verified
     /// receipt; `reopen` re-reads the committed target and throws if it does not match.
-    /// On any failure the draft is kept so the user can retry or discard.
+    /// A commit failure keeps the draft for retry; a reopen failure after a
+    /// successful commit moves the baseline and reports saved-but-not-reopened.
     public func commit(
         _ commit: @MainActor () async throws -> EditorCommitReceipt?,
         reopen: @MainActor () async throws -> Void = {}
@@ -61,15 +62,31 @@ public final class EditorDraftController {
         successMessage = nil
         defer { isApplying = false }
 
+        let receipt: EditorCommitReceipt?
         do {
-            let receipt = try await commit()
-            try await reopen()
-            lastReceipt = receipt
-            isDirty = revision != submittedRevision
-            appliedCount += 1
-            successMessage = editorVerifiedText(receipt)
+            receipt = try await commit()
         } catch {
             failureMessage = editorErrorText(error)
+            return
+        }
+        // The write landed and was verified by the engine. A reopen
+        // failure after this point must not trap the draft as dirty:
+        // retrying would re-apply against a moved generation and fail
+        // with generationChanged forever.
+        lastReceipt = receipt
+        isDirty = revision != submittedRevision
+        appliedCount += 1
+        do {
+            try await reopen()
+            successMessage = editorVerifiedText(receipt)
+        } catch {
+            failureMessage = String(
+                format: NSLocalizedString(
+                    "editor.commit.saved_reopen_failed",
+                    comment: ""
+                ),
+                editorErrorText(error)
+            )
         }
     }
 }

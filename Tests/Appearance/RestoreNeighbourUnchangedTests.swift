@@ -171,11 +171,21 @@ final class RestoreNeighbourUnchangedTests: XCTestCase {
         let restorableBeforeRestore = try await engine.hasRestorableWallpapers()
         XCTAssertTrue(restorableBeforeRestore)
 
-        // Restore original wallpapers -> removes installed descriptor, restores original prefs, leaves neighbour untouched!
+        // Restore original wallpapers -> removes installed descriptor, restores
+        // original prefs, leaves neighbour untouched. The one deliberate
+        // exception to byte-exact prefs: restore refreshes PosterBoard after
+        // removing the descriptor (so it drops the stale descriptor instead
+        // of serving it), which re-merges PBF_RESET_FILE_PROTECTIONS into
+        // the restored defaults. Every pre-existing key must survive with
+        // its original value, and no other key may appear.
         _ = try await engine.restoreOriginalWallpapers()
         XCTAssertFalse(FileManager.default.fileExists(atPath: installedDir.path))
         XCTAssertEqual(try Data(contentsOf: neighbourFile, options: .uncached), neighbourBytes)
-        XCTAssertEqual(try Data(contentsOf: prefsURL, options: .uncached), origPrefsBytes)
+        let restoredPrefs = try env.readPlistDictionary(at: prefsURL)
+        XCTAssertEqual(restoredPrefs.count, 3)
+        XCTAssertEqual(restoredPrefs["unrelatedKey"] as? String, "keep-me")
+        XCTAssertEqual(restoredPrefs["PBF_LOCALE_DID_CHANGE"] as? Bool, true)
+        XCTAssertEqual(restoredPrefs["PBF_RESET_FILE_PROTECTIONS"] as? Bool, true)
         let restorableAfterRestore = try await engine.hasRestorableWallpapers()
         XCTAssertFalse(restorableAfterRestore)
     }

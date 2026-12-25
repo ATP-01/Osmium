@@ -11,6 +11,7 @@ public actor ConnectivitySessionLog {
 
     private let fileURL: URL
     private let anomalyURL: URL
+    private let anomalySeenURL: URL
 
     private var entries: [ConnectivityLogEntry] = []
     private var nextSequence = 1
@@ -23,6 +24,7 @@ public actor ConnectivitySessionLog {
         let base = directory.standardizedFileURL
         self.fileURL = base.appendingPathComponent("session-log.json", isDirectory: false)
         self.anomalyURL = base.appendingPathComponent("anomaly-report.json", isDirectory: false)
+        self.anomalySeenURL = base.appendingPathComponent("anomaly-seen.json", isDirectory: false)
     }
 
     // MARK: - Log
@@ -68,10 +70,19 @@ public actor ConnectivitySessionLog {
             .joined(separator: "\n")
     }
 
-    public func clear() {
+    /// Clears the log and verifies by reread that the cleared state is
+    /// what persisted; a silent write failure must not report success.
+    public func clear() throws {
         loadIfNeeded()
         entries.removeAll()
-        persist()
+        try persistThrowing()
+        let data = try Data(contentsOf: fileURL)
+        let decoded = try AtomicFileIO.makeDecoder().decode(
+            [ConnectivityLogEntry].self, from: data
+        )
+        guard decoded.isEmpty else {
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 
     private func level(_ value: ConnectivityLogLevel) -> String {
@@ -99,8 +110,14 @@ public actor ConnectivitySessionLog {
     }
 
     private func persist() {
-        guard let data = try? AtomicFileIO.makeEncoder().encode(entries) else { return }
-        try? AtomicFileIO.writeAtomically(data, to: fileURL)
+        // Appending is best-effort logging; explicit clear/mark-seen
+        // actions use the throwing paths below.
+        try? persistThrowing()
+    }
+
+    private func persistThrowing() throws {
+        let data = try AtomicFileIO.makeEncoder().encode(entries)
+        try AtomicFileIO.writeAtomically(data, to: fileURL)
     }
 
     private func loadIfNeeded() {
@@ -127,6 +144,7 @@ public actor ConnectivitySessionLog {
             )
         )
         anomalyReportSeen = false
+        try? FileManager.default.removeItem(at: anomalySeenURL)
         persistAnomalies()
     }
 
@@ -141,16 +159,30 @@ public actor ConnectivitySessionLog {
         return !anomalyReportSeen && !anomalies.isEmpty
     }
 
-    public func markAnomalyReportSeen() {
+    /// Marks the anomaly report seen and persists that flag (it was
+    /// previously memory-only, so every relaunch resurfaced the report).
+    /// Persistence failure throws and restores the unseen state.
+    public func markAnomalyReportSeen() throws {
         loadAnomaliesIfNeeded()
         anomalyReportSeen = true
-        persistAnomalies()
+        do {
+            let data = try AtomicFileIO.makeEncoder().encode(true)
+            try AtomicFileIO.writeAtomically(data, to: anomalySeenURL)
+            let reread = try Data(contentsOf: anomalySeenURL)
+            guard try AtomicFileIO.makeDecoder().decode(Bool.self, from: reread) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        } catch {
+            anomalyReportSeen = false
+            throw error
+        }
     }
 
     public func clearAnomalyReport() {
         loadAnomaliesIfNeeded()
         anomalies.removeAll()
         anomalyReportSeen = true
+        try? FileManager.default.removeItem(at: anomalySeenURL)
         persistAnomalies()
     }
 
@@ -187,6 +219,11 @@ public actor ConnectivitySessionLog {
             return
         }
         anomalies = decoded.records
-        anomalyReportSeen = false
+        if let seenData = try? Data(contentsOf: anomalySeenURL),
+           let seen = try? AtomicFileIO.makeDecoder().decode(Bool.self, from: seenData) {
+            anomalyReportSeen = seen
+        } else {
+            anomalyReportSeen = false
+        }
     }
 }

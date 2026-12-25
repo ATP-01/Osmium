@@ -75,16 +75,24 @@ public struct NumberedCodeEditor: UIViewRepresentable {
     public let isEditable: Bool
     public let minHeight: CGFloat
     public let onTextChange: @MainActor (String) -> Void
+    /// One-shot selection request (e.g. Find Next): applied once per
+    /// `highlightToken` change so later cursor moves are never overridden.
+    public let highlightRange: NSRange?
+    public let highlightToken: Int
 
     public init(
         text: Binding<String>,
         isEditable: Bool,
         minHeight: CGFloat = 260,
+        highlightRange: NSRange? = nil,
+        highlightToken: Int = 0,
         onTextChange: @escaping @MainActor (String) -> Void
     ) {
         self._text = text
         self.isEditable = isEditable
         self.minHeight = minHeight
+        self.highlightRange = highlightRange
+        self.highlightToken = highlightToken
         self.onTextChange = onTextChange
     }
 
@@ -150,6 +158,18 @@ public struct NumberedCodeEditor: UIViewRepresentable {
                 length: min(selection.length, max(0, length - selection.location))
             )
         }
+        if highlightToken != context.coordinator.appliedHighlightToken {
+            context.coordinator.appliedHighlightToken = highlightToken
+            if let highlightRange {
+                let length = (text as NSString).length
+                if highlightRange.location >= 0,
+                   highlightRange.location + highlightRange.length <= length {
+                    textView.selectedRange = highlightRange
+                    textView.scrollRangeToVisible(highlightRange)
+                    textView.becomeFirstResponder()
+                }
+            }
+        }
         context.coordinator.refreshGutter(text: text)
     }
 
@@ -157,6 +177,7 @@ public struct NumberedCodeEditor: UIViewRepresentable {
         private let parent: NumberedCodeEditor
         weak var gutter: UILabel?
         weak var textView: UITextView?
+        var appliedHighlightToken = 0
 
         init(_ parent: NumberedCodeEditor) {
             self.parent = parent

@@ -83,6 +83,7 @@ public final class CacheScanner: Sendable {
         minimumDisplayBytes: UInt64 = 0,
         cancellation: AppCancellationToken? = nil
     ) -> CacheScanReport {
+        let scannedAt = Date()
         var effectiveExclusions = exclusions
         effectiveExclusions.protectedPathPrefixes.formUnion(protectedSystemPrefixes)
 
@@ -103,7 +104,10 @@ public final class CacheScanner: Sendable {
             checkedContainers += 1
 
             let containerPath = AppPathSafety.canonicalPath(instance.dataContainerPath)
-            let isExcluded = effectiveExclusions.isExcluded(
+            // Osmium's own container is never a clean target: deleting
+            // its Caches/tmp by default would eat the running app's state.
+            let isOwnContainer = instance.bundleID == Bundle.main.bundleIdentifier
+            let isExcluded = isOwnContainer || effectiveExclusions.isExcluded(
                 bundleID: instance.bundleID,
                 instanceID: instance.id,
                 path: containerPath
@@ -376,7 +380,8 @@ public final class CacheScanner: Sendable {
             totalHardLinkDuplicatesSkipped: totalDuplicatesSkipped,
             completed: !cancelled && limitedContainers == 0,
             cancelled: cancelled,
-            notes: notes
+            notes: notes,
+            scannedAt: scannedAt
         )
     }
 
@@ -397,7 +402,8 @@ public final class CacheScanner: Sendable {
         entries: [CacheScanEntry],
         exclusions: CacheExclusionPolicy = CacheExclusionPolicy(),
         activeCustomTargets: [CacheCustomTarget]? = nil,
-        cancellation: AppCancellationToken? = nil
+        cancellation: AppCancellationToken? = nil,
+        scannedAt: Date? = nil
     ) -> CacheCleanResult {
         var effectiveExclusions = exclusions
         effectiveExclusions.protectedPathPrefixes.formUnion(protectedSystemPrefixes)
@@ -420,7 +426,9 @@ public final class CacheScanner: Sendable {
             }
 
             // 1. Ironclad exclusion check (checked AGAIN right before deleting, catching late exclusions!).
-            if entry.excluded || isEntryExcluded(entry, policy: effectiveExclusions) {
+            if entry.excluded
+                || entry.bundleID == Bundle.main.bundleIdentifier
+                || isEntryExcluded(entry, policy: effectiveExclusions) {
                 skippedExcludedIDs.append(entry.id)
                 continue
             }
@@ -479,7 +487,8 @@ public final class CacheScanner: Sendable {
                             expectedDevice: snapshot.device,
                             expectedInode: snapshot.inode,
                             protectedTopLevel: [AppPathSafety.containerMetadataFileName],
-                            cancellation: cancellation
+                            cancellation: cancellation,
+                            skipModifiedAfter: scannedAt
                         )
                         deletedLogical &+= outcome.deletedLogicalBytes
                         deletedAllocated &+= outcome.deletedAllocatedBytes

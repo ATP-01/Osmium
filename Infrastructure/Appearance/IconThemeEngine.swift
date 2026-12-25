@@ -257,8 +257,7 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
             backupVersionID: backupVersion.id
         )
 
-        var clipTouched = false
-        var allLayoutsWritten = false
+        let touched = AppearanceTouchedFlags()
         let hook = beforeLayoutWriteHook
 
         do {
@@ -267,11 +266,11 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
             // Step 1: Write WebClip icon.png + Info.plist with reread verification.
             try await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot in
                 let clipDir = webClipsRoot.appendingPathComponent("\(webclipID).webclip", isDirectory: true)
+                touched.mark("clip")
                 try FileManager().createDirectory(at: clipDir, withIntermediateDirectories: true)
                 try AppearanceFileIO.writeAtomicVerified(iconPNG, to: clipDir.appendingPathComponent("icon.png"))
                 try AppearanceFileIO.writeAtomicVerified(infoData, to: clipDir.appendingPathComponent("Info.plist"))
             }
-            clipTouched = true
 
             // Step 2: Update SpringBoard layouts + save records.json atomically.
             var newRecord = ThemedIconRecord(
@@ -285,30 +284,21 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
             )
 
             try await authorizer.withAuthorizedRoot(for: .springBoard) { springBoardRoot in
-                var writtenCount = 0
-                do {
-                    for write in plannedWrites.writes {
-                        try hook?(write.fileName)
-                        let url = springBoardRoot.appendingPathComponent(write.fileName)
-                        try AppearanceFileIO.writeAtomicVerified(write.edited, to: url)
-                        writtenCount += 1
-                    }
-                } catch {
-                    for write in plannedWrites.writes.prefix(writtenCount).reversed() {
-                        let url = springBoardRoot.appendingPathComponent(write.fileName)
-                        try? AppearanceFileIO.writeAtomicVerified(write.original, to: url)
-                    }
-                    throw error
+                for write in plannedWrites.writes {
+                    try hook?(write.fileName)
+                    touched.mark(write.fileName)
+                    let url = springBoardRoot.appendingPathComponent(write.fileName)
+                    try AppearanceFileIO.writeAtomicVerified(write.edited, to: url)
                 }
             }
-            allLayoutsWritten = true
 
             if let idx = existingIndex {
                 records[idx] = newRecord
             } else {
                 records.insert(newRecord, at: 0)
             }
-            try saveRecords(records)
+            // records.json is saved after verification below, so a failed
+            // write never leaves it describing a rolled-back state.
 
             // Step 3: Independent reread verification of WebClip + IconState.plist.
             try await recorder.transition(&journal, to: .verifying)
@@ -337,6 +327,8 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
                 }
                 return actual
             }
+
+            try saveRecords(records)
 
             // Step 4: Save thumbnail and commit Osmium version + journal.
             try? saveThumbnail(iconPNG, webclipID: webclipID)
@@ -383,21 +375,23 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
             try? await recorder.transition(&journal, to: .rollingBack, errorMessage: error.localizedDescription)
             var rollbackFailed = false
 
-            if allLayoutsWritten {
-                do {
-                    let toRestore = Array(plannedWrites.writes.reversed())
+            do {
+                let toRestore = Array(
+                    plannedWrites.writes.reversed().filter { touched.contains($0.fileName) }
+                )
+                if !toRestore.isEmpty {
                     try await authorizer.withAuthorizedRoot(for: .springBoard) { springBoardRoot in
                         for write in toRestore {
                             let url = springBoardRoot.appendingPathComponent(write.fileName)
                             try AppearanceFileIO.writeAtomicVerified(write.original, to: url)
                         }
                     }
-                } catch {
-                    rollbackFailed = true
                 }
+            } catch {
+                rollbackFailed = true
             }
 
-            if clipTouched {
+            if touched.contains("clip") {
                 do {
                     try await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot in
                         let clipDir = webClipsRoot.appendingPathComponent("\(webclipID).webclip", isDirectory: true)
@@ -496,42 +490,49 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
             backupVersionID: backupVersion.id
         )
 
-        var allLayoutsRestored = false
+        // Snapshot the clip before removal so rollback can restore it.
+        let clipSnapshot = try await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot -> (icon: Data?, info: Data?) in
+            let clipDir = webClipsRoot.appendingPathComponent("\(current.webclipID).webclip", isDirectory: true)
+            return (
+                try AppearanceFileIO.readOptional(at: clipDir.appendingPathComponent("icon.png")),
+                try AppearanceFileIO.readOptional(at: clipDir.appendingPathComponent("Info.plist"))
+            )
+        }
+        let originalRecords = records
+        let touched = AppearanceTouchedFlags()
         do {
             try await recorder.transition(&journal, to: .writing)
             try await authorizer.withAuthorizedRoot(for: .springBoard) { springBoardRoot in
-                var writtenCount = 0
-                do {
-                    for write in planned.writes {
-                        try AppearanceFileIO.writeAtomicVerified(
-                            write.edited,
-                            to: springBoardRoot.appendingPathComponent(write.fileName)
-                        )
-                        writtenCount += 1
-                    }
-                } catch {
-                    for write in planned.writes.prefix(writtenCount).reversed() {
-                        try? AppearanceFileIO.writeAtomicVerified(
-                            write.original,
-                            to: springBoardRoot.appendingPathComponent(write.fileName)
-                        )
-                    }
-                    throw error
+                for write in planned.writes {
+                    touched.mark(write.fileName)
+                    try AppearanceFileIO.writeAtomicVerified(
+                        write.edited,
+                        to: springBoardRoot.appendingPathComponent(write.fileName)
+                    )
                 }
             }
-            allLayoutsRestored = true
 
             // Remove ONLY this managed WebClip directory, leaving all neighboring WebClips untouched.
+            touched.mark("clip")
             try await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot in
                 let clipDir = webClipsRoot.appendingPathComponent("\(current.webclipID).webclip", isDirectory: true)
                 try AppearanceFileIO.removeIfPresent(at: clipDir)
             }
 
+            try await recorder.transition(&journal, to: .verifying)
+            // Independent reread before records.json moves.
+            try await authorizer.withAuthorizedRoot(for: .springBoard) { springBoardRoot in
+                let url = springBoardRoot.appendingPathComponent(Self.iconStateFileName)
+                guard let reread = try AppearanceFileIO.readOptional(at: url),
+                      AppearanceFileIO.sha256Hex(reread) == afterBlob.digest
+                else {
+                    throw AppearanceError.ioFailed("IconState.plist verification mismatch after restore.")
+                }
+            }
             records.removeAll { $0.id == current.id }
+            touched.mark("records")
             try saveRecords(records)
             removeThumbnail(webclipID: current.webclipID)
-
-            try await recorder.transition(&journal, to: .verifying)
             _ = try await recorder.recordVersion(
                 assetID: assetID,
                 primaryRelativePath: Self.iconStateFileName,
@@ -551,18 +552,45 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
             try await recorder.transition(&journal, to: .completed)
         } catch {
             try? await recorder.transition(&journal, to: .rollingBack, errorMessage: error.localizedDescription)
-            if allLayoutsRestored {
-                let toRestore = Array(planned.writes.reversed())
-                try? await authorizer.withAuthorizedRoot(for: .springBoard) { springBoardRoot in
-                    for write in toRestore {
-                        try AppearanceFileIO.writeAtomicVerified(
-                            write.original,
-                            to: springBoardRoot.appendingPathComponent(write.fileName)
-                        )
+            var rollbackFailed = false
+            do {
+                let toRestore = Array(
+                    planned.writes.reversed().filter { touched.contains($0.fileName) }
+                )
+                if !toRestore.isEmpty {
+                    try await authorizer.withAuthorizedRoot(for: .springBoard) { springBoardRoot in
+                        for write in toRestore {
+                            try AppearanceFileIO.writeAtomicVerified(
+                                write.original,
+                                to: springBoardRoot.appendingPathComponent(write.fileName)
+                            )
+                        }
                     }
                 }
+                if touched.contains("clip"), clipSnapshot.icon != nil || clipSnapshot.info != nil {
+                    try await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot in
+                        let clipDir = webClipsRoot.appendingPathComponent("\(current.webclipID).webclip", isDirectory: true)
+                        try FileManager().createDirectory(at: clipDir, withIntermediateDirectories: true)
+                        if let icon = clipSnapshot.icon {
+                            try AppearanceFileIO.writeAtomicVerified(icon, to: clipDir.appendingPathComponent("icon.png"))
+                        }
+                        if let info = clipSnapshot.info {
+                            try AppearanceFileIO.writeAtomicVerified(info, to: clipDir.appendingPathComponent("Info.plist"))
+                        }
+                    }
+                }
+                if touched.contains("records") {
+                    try saveRecords(originalRecords)
+                }
+            } catch {
+                rollbackFailed = true
             }
-            try? await recorder.transition(&journal, to: .failed, errorMessage: error.localizedDescription)
+            try? await recorder.transition(
+                &journal,
+                to: .failed,
+                needsManualResolution: rollbackFailed,
+                errorMessage: rollbackFailed ? "Rollback incomplete after: \(error.localizedDescription)" : error.localizedDescription
+            )
             throw error
         }
     }
@@ -607,7 +635,22 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
 
         let taskID = UUID()
         let beforeBlob = try await recorder.storeOptionalBlob(currentPrimary)
+        let beforeDesiredBlob = try await recorder.storeOptionalBlob(currentDesired)
         let targetBlob = try await recorder.persistence.blobStore.store(data: primaryData)
+        let targetDesiredBlob = try await recorder.storeOptionalBlob(desiredData)
+
+        // Snapshot managed clips so rollback can restore them.
+        let clipSnapshots = try await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot -> [String: (icon: Data?, info: Data?)] in
+            var result: [String: (icon: Data?, info: Data?)] = [:]
+            for rec in records {
+                let clipDir = webClipsRoot.appendingPathComponent("\(rec.webclipID).webclip", isDirectory: true)
+                result[rec.webclipID] = (
+                    try AppearanceFileIO.readOptional(at: clipDir.appendingPathComponent("icon.png")),
+                    try AppearanceFileIO.readOptional(at: clipDir.appendingPathComponent("Info.plist"))
+                )
+            }
+            return result
+        }
 
         let backupVersion = try await recorder.recordVersion(
             assetID: AppearanceAssetIDs.iconThemeCatalog,
@@ -620,6 +663,12 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
                     existed: currentPrimary != nil,
                     blobDigest: beforeBlob.digest,
                     bytes: beforeBlob.bytes
+                ),
+                VersionEntry(
+                    relativePath: Self.desiredIconStateFileName,
+                    existed: currentDesired != nil,
+                    blobDigest: beforeDesiredBlob.digest,
+                    bytes: beforeDesiredBlob.bytes
                 )
             ],
             note: "Pre-restoreAll backup"
@@ -638,40 +687,65 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
             backupVersionID: backupVersion.id
         )
 
+        let touched = AppearanceTouchedFlags()
         do {
             try await recorder.transition(&journal, to: .writing)
 
             try await authorizer.withAuthorizedRoot(for: .springBoard) { springBoardRoot in
                 let primaryURL = springBoardRoot.appendingPathComponent(Self.iconStateFileName)
                 let desiredURL = springBoardRoot.appendingPathComponent(Self.desiredIconStateFileName)
+                touched.mark(Self.iconStateFileName)
                 try AppearanceFileIO.writeAtomicVerified(primaryData, to: primaryURL)
                 if let desiredData {
-                    do {
-                        try AppearanceFileIO.writeAtomicVerified(desiredData, to: desiredURL)
-                    } catch {
-                        if let currentPrimary {
-                            try? AppearanceFileIO.writeAtomicVerified(currentPrimary, to: primaryURL)
-                        }
-                        throw error
-                    }
+                    touched.mark(Self.desiredIconStateFileName)
+                    try AppearanceFileIO.writeAtomicVerified(desiredData, to: desiredURL)
+                } else if currentDesired != nil {
+                    // Baseline had no DesiredIconState; one created since
+                    // must not survive a restore-original.
+                    touched.mark(Self.desiredIconStateFileName)
+                    try AppearanceFileIO.removeIfPresent(at: desiredURL)
                 }
             }
 
             // Remove ONLY WebClips managed by IconThemeEngine; never touch pre-existing neighbor WebClips.
             try await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot in
                 for rec in records {
+                    touched.mark("clip:\(rec.webclipID)")
                     let clipDir = webClipsRoot.appendingPathComponent("\(rec.webclipID).webclip", isDirectory: true)
                     try AppearanceFileIO.removeIfPresent(at: clipDir)
                 }
             }
+
+            try await recorder.transition(&journal, to: .verifying)
+            // Independent reread before records/metadata move.
+            try await authorizer.withAuthorizedRoot(for: .springBoard) { springBoardRoot in
+                let primaryURL = springBoardRoot.appendingPathComponent(Self.iconStateFileName)
+                guard let reread = try AppearanceFileIO.readOptional(at: primaryURL),
+                      AppearanceFileIO.sha256Hex(reread) == targetBlob.digest
+                else {
+                    throw AppearanceError.ioFailed("IconState.plist verification mismatch after restore-all.")
+                }
+                let desiredURL = springBoardRoot.appendingPathComponent(Self.desiredIconStateFileName)
+                let rereadDesired = try AppearanceFileIO.readOptional(at: desiredURL)
+                if desiredData == nil {
+                    guard rereadDesired == nil || currentDesired == nil else {
+                        throw AppearanceError.ioFailed("DesiredIconState.plist still present after restore-all.")
+                    }
+                } else {
+                    guard let rereadDesired,
+                          AppearanceFileIO.sha256Hex(rereadDesired) == targetDesiredBlob.digest
+                    else {
+                        throw AppearanceError.ioFailed("DesiredIconState.plist verification mismatch after restore-all.")
+                    }
+                }
+            }
+
             for rec in records {
                 removeThumbnail(webclipID: rec.webclipID)
             }
-
+            touched.mark("records")
             try saveRecords([])
             try AppearanceFileIO.removeIfPresent(at: layoutBackupMetaURL)
-
-            try await recorder.transition(&journal, to: .verifying)
             _ = try await recorder.recordVersion(
                 assetID: AppearanceAssetIDs.iconThemeCatalog,
                 primaryRelativePath: Self.iconStateFileName,
@@ -684,6 +758,12 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
                         existed: true,
                         blobDigest: targetBlob.digest,
                         bytes: targetBlob.bytes
+                    ),
+                    VersionEntry(
+                        relativePath: Self.desiredIconStateFileName,
+                        existed: desiredData != nil,
+                        blobDigest: targetDesiredBlob.digest,
+                        bytes: targetDesiredBlob.bytes
                     )
                 ],
                 note: "Restored original layout and removed \(records.count) managed WebClip(s)"
@@ -691,21 +771,56 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
             try await recorder.transition(&journal, to: .completed)
         } catch {
             try? await recorder.transition(&journal, to: .rollingBack, errorMessage: error.localizedDescription)
-            if let currentPrimary {
-                try? await authorizer.withAuthorizedRoot(for: .springBoard) { springBoardRoot in
-                    try AppearanceFileIO.writeAtomicVerified(
-                        currentPrimary,
-                        to: springBoardRoot.appendingPathComponent(Self.iconStateFileName)
-                    )
-                    if let currentDesired {
-                        try AppearanceFileIO.writeAtomicVerified(
-                            currentDesired,
-                            to: springBoardRoot.appendingPathComponent(Self.desiredIconStateFileName)
-                        )
+            var rollbackFailed = false
+            do {
+                if touched.contains(Self.iconStateFileName) || touched.contains(Self.desiredIconStateFileName) {
+                    try await authorizer.withAuthorizedRoot(for: .springBoard) { springBoardRoot in
+                        if touched.contains(Self.iconStateFileName), let currentPrimary {
+                            try AppearanceFileIO.writeAtomicVerified(
+                                currentPrimary,
+                                to: springBoardRoot.appendingPathComponent(Self.iconStateFileName)
+                            )
+                        }
+                        if touched.contains(Self.desiredIconStateFileName) {
+                            let desiredURL = springBoardRoot.appendingPathComponent(Self.desiredIconStateFileName)
+                            if let currentDesired {
+                                try AppearanceFileIO.writeAtomicVerified(currentDesired, to: desiredURL)
+                            } else {
+                                try AppearanceFileIO.removeIfPresent(at: desiredURL)
+                            }
+                        }
                     }
                 }
+                let touchedClips = records.filter { touched.contains("clip:\($0.webclipID)") }
+                if !touchedClips.isEmpty {
+                    try await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot in
+                        for rec in touchedClips {
+                            guard let snapshot = clipSnapshots[rec.webclipID],
+                                  snapshot.icon != nil || snapshot.info != nil
+                            else { continue }
+                            let clipDir = webClipsRoot.appendingPathComponent("\(rec.webclipID).webclip", isDirectory: true)
+                            try FileManager().createDirectory(at: clipDir, withIntermediateDirectories: true)
+                            if let icon = snapshot.icon {
+                                try AppearanceFileIO.writeAtomicVerified(icon, to: clipDir.appendingPathComponent("icon.png"))
+                            }
+                            if let info = snapshot.info {
+                                try AppearanceFileIO.writeAtomicVerified(info, to: clipDir.appendingPathComponent("Info.plist"))
+                            }
+                        }
+                    }
+                }
+                if touched.contains("records") {
+                    try saveRecords(records)
+                }
+            } catch {
+                rollbackFailed = true
             }
-            try? await recorder.transition(&journal, to: .failed, errorMessage: error.localizedDescription)
+            try? await recorder.transition(
+                &journal,
+                to: .failed,
+                needsManualResolution: rollbackFailed,
+                errorMessage: rollbackFailed ? "Rollback incomplete after: \(error.localizedDescription)" : error.localizedDescription
+            )
             throw error
         }
     }

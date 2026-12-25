@@ -111,16 +111,22 @@ public struct AppDirectoryModuleView: View {
                 Section {
                     AppAuthorizationRequiredRow(messageKey: "apps.authorization_required", identifier: "apps.authorizationRequired")
                 }
+            } else if model.authorizationUnverified {
+                Section {
+                    AppAuthorizationRequiredRow(messageKey: "apps.authorization_unverified", identifier: "apps.authorizationUnverified")
+                }
             }
 
             Section("apps.section.discovery") {
                 LabeledContent("apps.backend_status") {
                     StatusBadge(
                         LocalizedStringKey(
-                            model.isAuthorized ? "apps.status.authorized" : "apps.status.not_configured"
+                            model.requiresAuthorization
+                                ? "apps.status.not_configured"
+                                : (model.authorizationUnverified ? "apps.status.unverified" : "apps.status.authorized")
                         ),
-                        systemImage: model.isAuthorized ? "checkmark.seal.fill" : "lock.fill",
-                        tone: model.isAuthorized ? .positive : .warning
+                        systemImage: model.authorizationUnverified || model.requiresAuthorization ? "lock.fill" : "checkmark.seal.fill",
+                        tone: model.authorizationUnverified || model.requiresAuthorization ? .warning : .positive
                     )
                 }
 
@@ -320,6 +326,12 @@ private struct AppInstanceDetailSheet: View {
                         Label("apps.detail.identity_failed", systemImage: "exclamationmark.triangle.fill")
                             .font(.subheadline)
                             .foregroundStyle(StatusTone.warning.foregroundColor)
+                        if let identityError = detail.identityError {
+                            Text(identityError)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .accessibilityIdentifier("apps.detail.identityError")
+                        }
                     }
 
                     LabeledContent("apps.origin.instance", value: detail.entry.instance.instanceID)
@@ -373,6 +385,15 @@ private struct AppInstanceDetailSheet: View {
                         ForEach(detail.entry.instance.extensionPaths, id: \.self) { path in
                             Text(path).font(.caption.monospaced())
                         }
+                    }
+                }
+
+                if detail.usage == nil, let usageError = detail.usageError {
+                    Section("apps.detail.usage") {
+                        Text(usageError)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("apps.detail.usageError")
                     }
                 }
 
@@ -460,7 +481,6 @@ public struct DataBackupModuleView: View {
     private let container: AppContainer
     @State private var model: DataBackupViewModel
     @State private var isImporting = false
-    @State private var isExporting = false
 
     public init(container: AppContainer) {
         self.container = container
@@ -472,6 +492,10 @@ public struct DataBackupModuleView: View {
             if model.requiresAuthorization {
                 Section {
                     AppAuthorizationRequiredRow(messageKey: "backup.authorization_required", identifier: "backup.authorizationRequired")
+                }
+            } else if model.authorizationUnverified {
+                Section {
+                    AppAuthorizationRequiredRow(messageKey: "backup.authorization_unverified", identifier: "backup.authorizationUnverified")
                 }
             }
 
@@ -552,7 +576,7 @@ public struct DataBackupModuleView: View {
                     } label: {
                         Label("backup.action.stage", systemImage: "tray.and.arrow.down")
                     }
-                    .disabled(model.isWorking || model.isApplying)
+                    .disabled(model.isWorking || model.isApplying || model.selectedDescriptor == nil || model.draft.sourceURL == nil)
                     .accessibilityIdentifier("backup.stage")
                 }
 
@@ -598,6 +622,10 @@ public struct DataBackupModuleView: View {
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                     }
+                    ShareLink(item: export.archiveURL) {
+                        Label("backup.action.share_archive", systemImage: "square.and.arrow.up")
+                    }
+                    .accessibilityIdentifier("backup.shareArchive")
                 }
             }
 
@@ -910,10 +938,17 @@ public struct CleanerModuleView: View {
     @State private var isCleaningLocalTemp = false
     @State private var localTempSummary: String?
     @State private var localTempError: String?
+    @State private var showCleanConfirmation = false
 
     public init(container: AppContainer) {
         self.container = container
         _model = State(initialValue: CleanerViewModel(service: container.appToolboxService))
+    }
+
+    private var crashLogToggleDisabled: Bool {
+        if model.requiresAuthorization { return true }
+        if case .unavailable = model.crashLogAvailability { return true }
+        return false
     }
 
     public var body: some View {
@@ -951,6 +986,10 @@ public struct CleanerModuleView: View {
                 Section {
                     AppAuthorizationRequiredRow(messageKey: "cleaner.authorization_required", identifier: "cleaner.authorizationRequired")
                 }
+            } else if model.authorizationUnverified {
+                Section {
+                    AppAuthorizationRequiredRow(messageKey: "cleaner.authorization_unverified", identifier: "cleaner.authorizationUnverified")
+                }
             }
 
             if let errorMessage = model.errorMessage {
@@ -970,7 +1009,17 @@ public struct CleanerModuleView: View {
 
             Section("cleaner.section.device_scope") {
                 Toggle("cleaner.include_crash_logs", isOn: $model.draft.includeCrashLogs)
+                    .disabled(crashLogToggleDisabled)
                     .accessibilityIdentifier("cleaner.includeCrashLogs")
+                if case .unavailable(let reason) = model.crashLogAvailability {
+                    Text(String(
+                        format: NSLocalizedString("cleaner.crash_logs.unavailable_format", comment: ""),
+                        reason
+                    ))
+                    .font(.footnote)
+                    .foregroundStyle(StatusTone.warning.foregroundColor)
+                    .accessibilityIdentifier("cleaner.crashLogsUnavailable")
+                }
 
                 Picker("cleaner.minimum_bytes", selection: $model.draft.minimumDisplayBytes) {
                     Text("cleaner.minimum_bytes.none").tag(UInt64(0))
@@ -1147,6 +1196,7 @@ public struct CleanerModuleView: View {
         }
         .listStyle(.insetGrouped)
         .accessibilityIdentifier("module.detail.cleaner")
+        .task { await model.refreshCrashLogAvailability() }
         .navigationTitle("module.c3.cleaner")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1155,12 +1205,30 @@ public struct CleanerModuleView: View {
                     Button(LocalizedStringKey(
                         model.outcome?.isFailure == true ? "cleaner.action.retry_apply" : "cleaner.action.apply"
                     )) {
-                        Task { await model.apply() }
+                        showCleanConfirmation = true
                     }
                     .disabled(!model.canApply)
                     .accessibilityIdentifier("cleaner.apply")
                 }
             }
+        }
+        .confirmationDialog(
+            "cleaner.confirm.title",
+            isPresented: $showCleanConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("cleaner.confirm.delete", role: .destructive) {
+                Task { await model.apply() }
+            }
+            Button("common.cancel", role: .cancel) {}
+        } message: {
+            Text(
+                String(
+                    format: NSLocalizedString("cleaner.confirm.message_format", comment: ""),
+                    Int64(model.selectedEntries.count),
+                    AppSizeFormatter.text(model.dryRunAllocatedBytes)
+                )
+            )
         }
         .task {
             await refreshTempSize()

@@ -106,6 +106,14 @@ public struct ConfigTransferView: View {
 
             if let snapshot = model.snapshot {
                 LabeledContent("config.store.tools", value: "\(snapshot.toolConfigs.count)")
+                if !snapshot.toolConfigs.isEmpty {
+                    // Imported tool configs are stored for export/migration
+                    // only; nothing applies them to Osmium's own settings.
+                    Text("config.store.tools.stored_only")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("config.store.tools.storedOnly")
+                }
                 LabeledContent("config.store.presets", value: "\(snapshot.statusPresets.count)")
                 LabeledContent("config.store.migrations", value: "\(snapshot.appliedMigrationIDs.count)")
                 LabeledContent("config.store.updated") {
@@ -279,8 +287,14 @@ public struct ConfigTransferView: View {
             } label: {
                 Label("config.action.resume", systemImage: "arrow.clockwise.circle")
             }
-            .disabled(model.isApplying)
+            .disabled(model.isApplying || !model.hasInterruptedMigration || model.isResumeQueued)
             .accessibilityIdentifier("config.resume")
+            if !model.hasInterruptedMigration {
+                Text("config.resume.none")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("config.resume.none")
+            }
 
             if model.queuedIntents.isEmpty {
                 Text("config.draft.empty")

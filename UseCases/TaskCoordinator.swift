@@ -29,6 +29,9 @@ public actor TaskCoordinator {
     private var inFlightByKey: [String: Task<any Sendable, Error>] = [:]
     private var waiterIDsByKey: [String: Set<UUID>] = [:]
     private var runningHandles: [UUID: Task<any Sendable, Error>] = [:]
+    /// Tasks cancelled before/without a live handle, so a handle registered
+    /// after the cancel request is cancelled instead of running anyway.
+    private var cancelledTaskIDs: Set<UUID> = []
     private var observers: [UUID: @Sendable () async -> Void] = [:]
 
     public init(taskStore: any TaskStoreProtocol) {
@@ -53,8 +56,25 @@ public actor TaskCoordinator {
         try await taskStore.task(id: id)
     }
 
-    public func cancel(taskID: UUID) {
-        runningHandles[taskID]?.cancel()
+    public func cancel(taskID: UUID) async {
+        cancelledTaskIDs.insert(taskID)
+        if let handle = runningHandles[taskID] {
+            handle.cancel()
+            return
+        }
+        // No live handle: the record is stale (e.g. queued/running from a
+        // previous launch). Persist the terminal cancelled state instead of
+        // leaving it cancellable forever. Already-terminal records and
+        // blocked-for-manual-resolution records are left untouched.
+        guard let record = try? await taskStore.task(id: taskID),
+              record.state == .queued || record.state == .running
+        else { return }
+        await markTaskTerminal(
+            taskID: taskID,
+            state: .cancelled,
+            resultVersionID: nil,
+            errorSummary: OsmiumError.cancelled.localizedDescription
+        )
     }
 
     public func withAssetLock<R: Sendable>(
@@ -200,6 +220,9 @@ public actor TaskCoordinator {
 
         inFlightByKey[idempotencyKey] = handle
         runningHandles[taskID] = handle
+        if cancelledTaskIDs.contains(taskID) {
+            handle.cancel()
+        }
 
         return try await awaitSharedHandle(handle, idempotencyKey: idempotencyKey)
     }
@@ -247,6 +270,7 @@ public actor TaskCoordinator {
     private func finishTracking(idempotencyKey: String, taskID: UUID) {
         inFlightByKey.removeValue(forKey: idempotencyKey)
         runningHandles.removeValue(forKey: taskID)
+        cancelledTaskIDs.remove(taskID)
         notifyObservers()
     }
 

@@ -33,12 +33,11 @@ public struct ConnectivityProbeMatrix: Sendable, Equatable {
                  "tcp.direct.lockdown",
                  "unix.lockdown",
                  "unix.usbmuxd",
-                 "unix.coredevice",
-                 "mach.siriactionsd",
-                 "mach.springboard",
-                 "mach.lockdownd",
-                 "mach.assertiond":
+                 "unix.coredevice":
                 ids.insert(descriptor.id)
+            // Mach probes are deliberately absent: no Mach/XPC transport is
+            // linked, so they are unavailable and excluded from Run All
+            // instead of always reporting noResult.
             case "tcp.custom":
                 if configuration.hasCustomTCPTarget { ids.insert(descriptor.id) }
             case "tcp.gateway.natpmp", "tcp.gateway.upnp":
@@ -183,7 +182,7 @@ public enum ConnectivityProbeCatalog {
                     titleKey: entry.titleKey,
                     target: entry.service,
                     timeoutSeconds: localProbeTimeout,
-                    noteKey: "diagnostics.probe.note.mach"
+                    noteKey: "diagnostics.probe.note.mach_unavailable"
                 )
             )
         }
@@ -363,9 +362,13 @@ public enum ConnectivityProbeCatalog {
             guard let target = machServiceTargets.first(where: { $0.id == descriptor.id }) else {
                 return .unavailable("Unknown Mach probe.")
             }
-            // Reachability would need an XPC transport this build does not link; only the
-            // service name and the absence of a registered implementation are reported.
-            return .noResult("No Mach transport is linked for \(target.service); no result was recorded.")
+            // Reachability would need an XPC transport this build does not
+            // link. Report unavailable (not noResult) so the row is honest
+            // before and after any attempted run.
+            return .unavailable(String(
+                format: NSLocalizedString("diagnostics.probe.mach.unavailable_detail", comment: ""),
+                target.service
+            ))
 
         default:
             return .unavailable("No probe implementation for \(descriptor.id).")

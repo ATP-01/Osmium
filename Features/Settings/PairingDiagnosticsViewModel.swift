@@ -74,6 +74,7 @@ public final class PairingDiagnosticsViewModel {
     }
 
     public func forgetPairing() async {
+        guard !isPairingActive else { return }
         await performPairingAction(successKey: "diagnostics.pairing_forgotten") {
             await self.session.forgetPairing()
             guard await self.session.currentPairingPath() == nil else {
@@ -83,6 +84,7 @@ public final class PairingDiagnosticsViewModel {
     }
 
     public func importClassicPairing(from url: URL) async {
+        guard !isPairingActive else { return }
         await performPairingAction(successKey: "diagnostics.classic_imported") {
             try await self.session.importClassicPairing(from: url)
             guard let path = await self.session.currentPairingPath() else {
@@ -101,6 +103,7 @@ public final class PairingDiagnosticsViewModel {
     }
 
     public func removeClassicPairing() async {
+        guard !isPairingActive else { return }
         await performPairingAction(successKey: "diagnostics.classic_removed") {
             await self.session.removeClassicPairing()
             let classicRemains = await self.session.hasClassicPairing
@@ -155,7 +158,11 @@ public final class PairingDiagnosticsViewModel {
             }
         } catch {
             await refresh()
-            actionError = error.localizedDescription
+            // The session already surfaces this failure via state/sessionMessage;
+            // do not duplicate it as a second identical error line.
+            if error.localizedDescription != sessionMessage {
+                actionError = error.localizedDescription
+            }
         }
     }
 }

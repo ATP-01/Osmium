@@ -77,6 +77,22 @@ final class ConnectivityDiagnosticsTests: XCTestCase {
         XCTAssertFalse(names.contains { $0.hasSuffix(".sock") })
     }
 
+    func testMachProbesAreUnavailableAndExcludedFromRunnable() async throws {
+        let matrix = ConnectivityProbeCatalog.matrix(configuration: .empty)
+        let runnable = matrix.runnableIDs(configuration: .empty)
+        let mach = matrix.descriptors(in: .mach)
+        XCTAssertEqual(mach.count, 4)
+        for descriptor in mach {
+            XCTAssertFalse(runnable.contains(descriptor.id), descriptor.id)
+            let result = await ConnectivityProbeCatalog.run(
+                descriptor: descriptor,
+                configuration: .empty,
+                scratchDirectory: tempRoot
+            )
+            XCTAssertEqual(result.state, .unavailable, descriptor.id)
+        }
+    }
+
     func testSignatureCheckUsesInjectedEvidence() async {
         let report = ConnectivitySignatureReport(
             bundleIdentifier: "atp01.osmium",
@@ -94,7 +110,7 @@ final class ConnectivityDiagnosticsTests: XCTestCase {
         XCTAssertNotNil(result.finishedAt)
     }
 
-    func testSessionLogRedactsSecretsAndReloadsFromDisk() async {
+    func testSessionLogRedactsSecretsAndReloadsFromDisk() async throws {
         let directory = tempRoot.appendingPathComponent("Logs", isDirectory: true)
         let log = ConnectivitySessionLog(directory: directory)
         await log.append(
@@ -114,7 +130,7 @@ final class ConnectivityDiagnosticsTests: XCTestCase {
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries.first?.level, .warning)
 
-        await reloaded.clear()
+        try await reloaded.clear()
         let cleared = ConnectivitySessionLog(directory: directory)
         let clearedEntries = await cleared.allEntries()
         XCTAssertTrue(clearedEntries.isEmpty)

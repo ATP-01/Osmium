@@ -271,7 +271,20 @@ struct MobileGestaltModuleView: View {
     }
 
     private func field(_ key: String, _ doc: GestaltDocument) -> String {
-        (try? doc.typedValue(for: key))?.inspectionText ?? tweakString("tweaks.not_set")
+        // CacheExtra is only the override layer; the effective answer for a
+        // capability key normally lives in its CacheData slot. Show the
+        // effective value, marking overrides, instead of reporting every
+        // untouched capability as unset.
+        let layout = try? MobileGestaltLayoutResolver.resolve(in: doc)
+        if let effective = doc.effectiveValue(for: key, using: layout) {
+            return effective.isOverride
+                ? tweakString("tweaks.override_value", effective.value.inspectionText)
+                : effective.value.inspectionText
+        }
+        if doc.extra[key] != nil {
+            return tweakString("tweaks.unable_to_decode")
+        }
+        return tweakString("tweaks.not_overridden")
     }
 
     private func load() async throws -> GestaltDraft {

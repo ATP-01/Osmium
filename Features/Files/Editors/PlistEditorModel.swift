@@ -146,7 +146,12 @@ public final class PlistEditorModel {
     // MARK: - Edits
 
     public func apply(operation: PlistEditOperation) {
-        guard canEdit, !controller.isApplying, let current = draftRoot else { return }
+        guard canEdit, !controller.isApplying, let current = draftRoot else {
+            lastEditFailure = controller.isApplying
+                ? NSLocalizedString("editor.commit.in_progress", comment: "")
+                : (readOnlyReason ?? NSLocalizedString("editor.plist.error.not_editable", comment: ""))
+            return
+        }
         do {
             let updated = try services.documentCodec.applyPlistEdits([operation], to: current)
             draftRoot = updated
@@ -184,7 +189,34 @@ public final class PlistEditorModel {
             lastEditFailure = NSLocalizedString("editor.plist.error.empty_key", comment: "")
             return
         }
+        // Adding must never silently overwrite an existing key.
+        if let draftRoot,
+           case .dictionary(let dict)? = Self.value(at: parentPath, in: draftRoot),
+           dict[key] != nil {
+            lastEditFailure = String(
+                format: NSLocalizedString("editor.plist.rename.duplicate", comment: ""),
+                key
+            )
+            return
+        }
         apply(operation: .setValue(path: parentPath + [.key(key)], value: value))
+    }
+
+    private static func value(at path: [PlistPathSegment], in root: PlistValue) -> PlistValue? {
+        var node = root
+        for segment in path {
+            switch (node, segment) {
+            case (.dictionary(let dict), .key(let key)):
+                guard let next = dict[key] else { return nil }
+                node = next
+            case (.array(let items), .index(let index)):
+                guard items.indices.contains(index) else { return nil }
+                node = items[index]
+            default:
+                return nil
+            }
+        }
+        return node
     }
 
     public func toggleBoolean(at path: [PlistPathSegment], current: Bool) {
@@ -207,14 +239,19 @@ public final class PlistEditorModel {
         let expectedGeneration = snapshot.sourceGeneration
 
         await controller.commit({
-            let result = try await services.documentCodec.savePlist(
-                value,
-                format: snapshot.format,
-                to: target.url,
-                expectedGeneration: expectedGeneration,
-                context: target.writeContext(note: "Property list save"),
-                writer: services.journalBridge
-            )
+            let result = try await PrivilegedDirectoryAccess.withAncestorLease(
+                forFileAt: target.url,
+                isInsideDocuments: target.isInsideDocuments
+            ) {
+                try await services.documentCodec.savePlist(
+                    value,
+                    format: snapshot.format,
+                    to: target.url,
+                    expectedGeneration: expectedGeneration,
+                    context: target.writeContext(note: "Property list save"),
+                    writer: services.journalBridge
+                )
+            }
             return result.receipt
         }, reopen: { [weak self] in
             guard let self else { return }

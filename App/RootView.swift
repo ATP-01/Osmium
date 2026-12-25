@@ -194,6 +194,8 @@ private struct TabNavigationHost: View {
         switch route {
         case .fileDirectory(let relativePath):
             FileBrowserView(directoryRelativePath: relativePath, container: container, router: router)
+        case .privilegedDirectory(let access, let path):
+            PrivilegedDirectoryView(access: access, path: path, router: router)
         case .fileEditor(let relativePath):
             FileTextEditorView(relativePath: relativePath, container: container, router: router)
         case .fileViewer(let location, let mode):

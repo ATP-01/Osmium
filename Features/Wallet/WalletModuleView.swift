@@ -15,6 +15,8 @@ struct WalletModuleView: View {
     @State private var selecting = false
     @State private var selected: Set<String> = []
     @State private var editor: Selection?
+    @State private var blockedJournals: [WalletTransactionJournal] = []
+    @State private var resolvingJournalID: UUID?
 
     var body: some View {
         List {
@@ -61,15 +63,44 @@ struct WalletModuleView: View {
                                     }
                                 }
                                 Spacer()
-                                if !selecting && card.primaryArtworkFileName != nil {
+                                if !selecting {
                                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
                         .buttonStyle(.plain)
-                        .disabled(card.primaryArtworkFileName == nil || (selecting && !editable(card)))
+                        // No-artwork cards still open (detail/backup state);
+                        // only multi-select editing requires editable artwork.
+                        .disabled(selecting && !editable(card))
                         .accessibilityIdentifier("wallet.card.\(card.id)")
                         .accessibilityAddTraits(selected.contains(card.id) ? .isSelected : [])
+                    }
+                }
+            }
+            if !blockedJournals.isEmpty {
+                Section("待手动恢复的操作") {
+                    ForEach(blockedJournals) { journal in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("卡片 \(String(journal.cardIdentity.cardID.suffix(6)))")
+                                .font(.subheadline.weight(.medium))
+                            if let message = journal.errorMessage {
+                                Text(message)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            HStack {
+                                Button("保留当前状态") {
+                                    Task { await resolve(journal, choice: .keepExternal) }
+                                }
+                                .disabled(resolvingJournalID != nil)
+                                Button("恢复备份", role: .destructive) {
+                                    Task { await resolve(journal, choice: .forceRestoreBackup) }
+                                }
+                                .disabled(resolvingJournalID != nil)
+                            }
+                            .font(.footnote)
+                        }
+                        .accessibilityIdentifier("wallet.blocked.\(journal.id.uuidString)")
                     }
                 }
             }
@@ -131,6 +162,20 @@ struct WalletModuleView: View {
         }
     }
 
+    private func resolve(_ journal: WalletTransactionJournal, choice: ManualRecoveryChoice) async {
+        resolvingJournalID = journal.id
+        defer { resolvingJournalID = nil }
+        do {
+            _ = try await store.resolveBlockedTransaction(
+                transactionID: journal.id,
+                choice: choice
+            )
+            await scan()
+        } catch {
+            notice = walletMessage(error)
+        }
+    }
+
     private func scan() async {
         guard !scanning else { return }
         scanning = true
@@ -141,6 +186,10 @@ struct WalletModuleView: View {
         issues = []
         notice = nil
         do {
+            // Surface blocked transactions with a manual resolve entry
+            // instead of only marking the card uneditable.
+            blockedJournals = (try? await store.scanAndRecoverInterruptedTransactions())?
+                .blockedForManualResolution ?? []
             let scan = try await store.scanCards()
             issues = scan.issues
             switch scan.capability {

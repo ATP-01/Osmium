@@ -90,6 +90,9 @@ final class HomeLayoutModel {
     private(set) var failure: String?
     private(set) var message: String?
     private(set) var lastVerifiedDigest: String?
+    /// Whether a pinned original-layout baseline exists. Restore-original
+    /// stays disabled (and labelled) until the first layout write pins one.
+    private(set) var hasOriginalBaseline = false
     private(set) var baseline = HomeLayoutDraft()
     /// Bumped by every draft edit that changes which apps are in scope, so a background pool
     /// read can never overwrite a newer draft.
@@ -155,6 +158,7 @@ final class HomeLayoutModel {
             let snaps = try await services.layout.listSnapshots()
             pages = scanned
             snapshots = snaps
+            hasOriginalBaseline = await services.layout.hasOriginalBaseline()
             loaded = true
             baseline = HomeLayoutDraft()
             draft = baseline
@@ -238,6 +242,7 @@ final class HomeLayoutModel {
             if groups[key] == nil { order.append(key) }
             groups[key, default: []].append(app)
         }
+        previewPages = []
         draft.folders = order.sorted().map { key in
             LayoutFolderPlan(
                 name: String(key.prefix(IconLayoutEngine.folderNameLimit)),
@@ -308,8 +313,20 @@ final class HomeLayoutModel {
         invalidatePool()
     }
 
+    /// Changing the grouping strategy invalidates any folders generated
+    /// under the old strategy and any preview built from them.
+    func setGroupStrategy(_ strategy: HomeLayoutGroupStrategy) {
+        guard !busy else { return }
+        guard draft.groupStrategy != strategy else { return }
+        draft.groupStrategy = strategy
+        draft.folders = []
+        draft.remainingLoose = []
+        previewPages = []
+    }
+
     func addFolder(name: String) {
         guard !busy else { return }
+        previewPages = []
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(IconLayoutEngine.folderNameLimit))
         draft.folders.append(LayoutFolderPlan(name: trimmed.isEmpty ? "Folder" : trimmed, apps: []))
     }
@@ -319,6 +336,7 @@ final class HomeLayoutModel {
         guard let index = draft.folders.firstIndex(where: { $0.id == id }) else { return }
         draft.remainingLoose.append(contentsOf: draft.folders[index].apps)
         draft.folders.remove(at: index)
+        previewPages = []
     }
 
     func moveAppToLoose(folderID: UUID, appID: String) {
@@ -327,6 +345,7 @@ final class HomeLayoutModel {
               let appIndex = draft.folders[index].apps.firstIndex(where: { $0.bundleID == appID }) else { return }
         let app = draft.folders[index].apps.remove(at: appIndex)
         draft.remainingLoose.append(app)
+        previewPages = []
     }
 
     func moveLooseApp(_ app: HomeScreenApp, toFolder folderID: UUID) {
@@ -335,6 +354,7 @@ final class HomeLayoutModel {
               let folderIndex = draft.folders.firstIndex(where: { $0.id == folderID }) else { return }
         draft.remainingLoose.remove(at: looseIndex)
         draft.folders[folderIndex].apps.append(app)
+        previewPages = []
     }
 
     func discard() {
@@ -531,6 +551,7 @@ final class HomeLayoutModel {
         do {
             pages = try await services.layout.scanPages()
             snapshots = try await services.layout.listSnapshots()
+            hasOriginalBaseline = await services.layout.hasOriginalBaseline()
             loaded = true
         } catch {
             if failure == nil { failure = appearanceErrorText(error) }

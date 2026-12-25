@@ -25,6 +25,18 @@ public struct VersionDetailView: View {
         version.assetID.hasPrefix("documents:")
     }
 
+    /// Only Documents files and write-validation assets can be restored
+    /// from here. Every other asset (privileged editor files, Wallet
+    /// cards, preference domains, appearance files, ...) records
+    /// versions too, but neither restore route can write those back:
+    /// the document route is confined to Documents and the validation
+    /// route would target a same-named validation file and report a
+    /// fake verified restore. Restore stays honestly disabled for them.
+    private func isRestorableHere(_ version: VersionRecord) -> Bool {
+        version.assetID.hasPrefix("documents:")
+            || version.assetID.hasPrefix("write-validation:")
+    }
+
     public var body: some View {
         Group {
             if let version {
@@ -109,7 +121,11 @@ public struct VersionDetailView: View {
                                     .frame(maxWidth: .infinity, minHeight: 44)
                             }
                         }
-                        .disabled(isRestoring || isLoadingContent)
+                        .disabled(isRestoring || isLoadingContent || !isRestorableHere(version))
+                    } footer: {
+                        if !isRestorableHere(version) {
+                            Text("version.restore.unavailable_here")
+                        }
                     }
                 }
                 .listStyle(.insetGrouped)
@@ -161,7 +177,11 @@ public struct VersionDetailView: View {
         errorMessage = nil
         defer { isLoadingContent = false }
         do {
-            currentSnapshot = try await fetchCurrentSnapshot(for: version)
+            // No snapshot route exists for non-restorable assets; fetching
+            // one would read an unrelated validation file with the same name.
+            currentSnapshot = !isRestorableHere(version)
+                ? nil
+                : try await fetchCurrentSnapshot(for: version)
             if version.existed {
                 if let data = try await container.writeValidationUseCase.versionContent(versionID: version.id) {
                     previewText = String(data: data, encoding: .utf8) ?? "<binary \(data.count) bytes>"
@@ -176,6 +196,10 @@ public struct VersionDetailView: View {
 
     private func prepareRestoreConfirmation(for version: VersionRecord) async {
         errorMessage = nil
+        guard isRestorableHere(version) else {
+            errorMessage = NSLocalizedString("version.restore.unavailable_here", comment: "")
+            return
+        }
         if currentSnapshot == nil {
             do {
                 currentSnapshot = try await fetchCurrentSnapshot(for: version)
@@ -188,6 +212,10 @@ public struct VersionDetailView: View {
     }
 
     private func performRestore(version: VersionRecord) async {
+        guard isRestorableHere(version) else {
+            errorMessage = NSLocalizedString("version.restore.unavailable_here", comment: "")
+            return
+        }
         isRestoring = true
         errorMessage = nil
         restoreReceipt = nil

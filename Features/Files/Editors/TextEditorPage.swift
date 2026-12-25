@@ -13,6 +13,10 @@ public struct TextEditorPage: View {
     @State private var showFind = false
     @State private var matchCount = 0
     @State private var searchMessage: String?
+    /// UTF-16 offset the next Find Next starts from (end of the last match).
+    @State private var findStartOffset = 0
+    @State private var highlightRange: NSRange?
+    @State private var highlightToken = 0
 
     public init(model: TextEditorModel, handle: EditorPageHandle) {
         self.model = model
@@ -63,7 +67,12 @@ public struct TextEditorPage: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .accessibilityIdentifier("files.editor.findField")
-                        .onChange(of: findQuery) { _, _ in recountMatches() }
+                        .onChange(of: findQuery) { _, _ in
+                            findStartOffset = 0
+                            highlightRange = nil
+                            searchMessage = nil
+                            recountMatches()
+                        }
 
                     TextField("editor.text.replace.placeholder", text: $replaceQuery)
                         .autocorrectionDisabled()
@@ -103,6 +112,8 @@ public struct TextEditorPage: View {
                             set: { model.setDraft($0) }
                         ),
                         isEditable: !model.isReadOnly && !model.controller.isApplying,
+                        highlightRange: highlightRange,
+                        highlightToken: highlightToken,
                         onTextChange: { _ in }
                     )
                     .frame(minHeight: 320)
@@ -149,6 +160,12 @@ public struct TextEditorPage: View {
                 await model.load()
             }
         }
+        .onChange(of: model.draftText) { _, _ in
+            // Keep the match count honest as the draft changes, without
+            // erasing the last find/replace feedback message.
+            findStartOffset = 0
+            recountMatches()
+        }
         .onChange(of: model.controller.isDirty) { _, _ in syncHandle() }
         .onChange(of: model.controller.isApplying) { _, _ in syncHandle() }
         .onAppear { syncHandle() }
@@ -173,20 +190,33 @@ public struct TextEditorPage: View {
     private func recountMatches() {
         guard !findQuery.isEmpty else {
             matchCount = 0
-            searchMessage = nil
             return
         }
         matchCount = model.draftText.components(separatedBy: findQuery).count - 1
-        searchMessage = nil
     }
 
     private func findNext() {
         guard !findQuery.isEmpty else { return }
-        let found = (model.draftText as NSString).range(of: findQuery)
+        let nsText = model.draftText as NSString
+        let start = min(max(0, findStartOffset), nsText.length)
+        var found = nsText.range(
+            of: findQuery,
+            options: [],
+            range: NSRange(location: start, length: nsText.length - start)
+        )
+        if found.location == NSNotFound, start > 0 {
+            // Wrap around to the beginning.
+            found = nsText.range(of: findQuery)
+        }
         guard found.location != NSNotFound else {
+            findStartOffset = 0
+            highlightRange = nil
             searchMessage = NSLocalizedString("editor.text.find.none", comment: "")
             return
         }
+        findStartOffset = found.location + max(1, found.length)
+        highlightRange = found
+        highlightToken += 1
         let index = TextLineIndex(text: model.draftText)
         searchMessage = String(
             format: NSLocalizedString("editor.text.find.at", comment: ""),
@@ -196,17 +226,19 @@ public struct TextEditorPage: View {
 
     private func replaceAll() {
         guard !findQuery.isEmpty, !model.isReadOnly, !model.controller.isApplying else { return }
-        let replacedCount = matchCount
-        let replaced = model.draftText.replacingOccurrences(of: findQuery, with: replaceQuery)
-        guard replaced != model.draftText else {
+        let replacedCount = model.draftText.components(separatedBy: findQuery).count - 1
+        guard replacedCount > 0 else {
             searchMessage = NSLocalizedString("editor.text.find.none", comment: "")
             return
         }
+        let replaced = model.draftText.replacingOccurrences(of: findQuery, with: replaceQuery)
         model.setDraft(replaced)
+        // Recount first, then set the feedback, so the recount (and the
+        // draft-change observer) cannot erase the result message.
+        recountMatches()
         searchMessage = String(
             format: NSLocalizedString("editor.text.replace.done", comment: ""),
             replacedCount
         )
-        recountMatches()
     }
 }

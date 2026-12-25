@@ -283,10 +283,15 @@ public final class RestorePlanner: Sendable {
                 if cancellation?.isCancelled == true { throw AppEngineError.cancelled }
                 _ = try resolver.validateInstance(plan.target)
                 let dstPartPath = (verifiedIdentity.canonicalPath as NSString).appendingPathComponent(part)
-                _ = try SafeTreeOperations.purgeDirectoryContents(
+                let purgeOutcome = try SafeTreeOperations.purgeDirectoryContents(
                     at: dstPartPath,
                     protectedTopLevel: plan.protectedEntries
                 )
+                guard purgeOutcome.failedPaths.isEmpty else {
+                    throw AppEngineError.ioFailed(
+                        "Failed to purge \(part): \(purgeOutcome.failedPaths.joined(separator: ", "))"
+                    )
+                }
                 purgedParts.append(part)
             }
 
@@ -300,7 +305,11 @@ public final class RestorePlanner: Sendable {
             for groupID in plan.groupsToRestore {
                 guard let stagedGroupURL = staged.groupStagingRoots[groupID],
                       let targetGroupPath = plan.target.appGroupPaths[groupID] else {
-                    continue
+                    // A planned group with no staged copy or no target
+                    // path is a mismatched restore, not a silent skip.
+                    throw AppEngineError.restoreTargetNotFound(
+                        "App Group \(groupID) has no staged copy or target path."
+                    )
                 }
                 try fm.createDirectory(atPath: targetGroupPath, withIntermediateDirectories: true)
                 try applyPart(
@@ -617,10 +626,15 @@ public final class RestorePlanner: Sendable {
             )
 
         case .replaceParts, .exactRestore:
-            _ = try SafeTreeOperations.purgeDirectoryContents(
+            let purgeOutcome = try SafeTreeOperations.purgeDirectoryContents(
                 at: dstPartPath,
                 protectedTopLevel: protectedEntries
             )
+            guard purgeOutcome.failedPaths.isEmpty else {
+                throw AppEngineError.ioFailed(
+                    "Failed to purge \(dstPartPath): \(purgeOutcome.failedPaths.joined(separator: ", "))"
+                )
+            }
             try SafeTreeOperations.copyDirectoryContents(
                 from: srcPartPath,
                 to: dstPartPath,
@@ -664,16 +678,25 @@ public final class RestorePlanner: Sendable {
                     protectedEntries: protectedEntries
                 )
             } else {
-                _ = try SafeTreeOperations.purgeDirectoryContents(
+                let purgeOutcome = try SafeTreeOperations.purgeDirectoryContents(
                     at: dstPartPath,
                     protectedTopLevel: protectedEntries
                 )
+                guard purgeOutcome.failedPaths.isEmpty else {
+                    throw AppEngineError.ioFailed(
+                        "Failed to purge \(dstPartPath) during rollback: \(purgeOutcome.failedPaths.joined(separator: ", "))"
+                    )
+                }
             }
         }
 
         // Roll back any App Groups that had safety copies.
         for (groupID, safetyGroupPath) in journal.groupSafetyPaths {
-            guard let targetGroupPath = journal.groupTargetPaths[groupID] else { continue }
+            guard let targetGroupPath = journal.groupTargetPaths[groupID] else {
+                throw AppEngineError.restoreTargetNotFound(
+                    "App Group \(groupID) has no target path for rollback."
+                )
+            }
             let savedGroupContent = (safetyGroupPath as NSString).appendingPathComponent(AppPathSafety.groupBackupPartName)
             guard FileManager.default.fileExists(atPath: savedGroupContent) else { continue }
             try applyPart(

@@ -39,7 +39,11 @@ public struct RecoveryResolutionSheet: View {
                 }
 
                 Section {
-                    Text("recovery.sheet.warning")
+                    Text(
+                        journal.recoveryDiagnosis == .nonLocalScope
+                            ? "recovery.sheet.non_local_warning"
+                            : "recovery.sheet.warning"
+                    )
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -69,7 +73,7 @@ public struct RecoveryResolutionSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .frame(minHeight: 44)
                     }
-                    .disabled(isResolving)
+                    .disabled(isResolving || journal.recoveryDiagnosis == .nonLocalScope)
                 }
             }
             .listStyle(.insetGrouped)

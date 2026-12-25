@@ -1,0 +1,365 @@
+import Foundation
+import XCTest
+@testable import Osmium
+
+/// Serves every target from a real temporary directory through the real
+/// `DirectoryWorkspace` lease, or fails acquisition on demand so probe
+/// honesty can be pinned without a device capability.
+private actor FileLocationsAccessSpy: SystemAccess {
+    let root: URL
+    let failure: SystemAccessError?
+    let failingTargetNames: Set<String>
+    private(set) var acquisitions: [String] = []
+
+    init(
+        root: URL,
+        failure: SystemAccessError? = nil,
+        failingTargetNames: Set<String> = []
+    ) {
+        self.root = root
+        self.failure = failure
+        self.failingTargetNames = failingTargetNames
+    }
+
+    func acquire(
+        _ target: AccessTarget,
+        directory: [String],
+        actions: Set<AccessAction>,
+        route: AccessRoute,
+        timeout: Duration,
+        lifetime: Duration
+    ) async throws -> any AccessLease {
+        acquisitions.append(String(describing: target))
+        if let failure { throw failure }
+        if failingTargetNames.contains(where: { String(describing: target).contains($0) }) {
+            throw SystemAccessError.permissionDenied
+        }
+        // The directories exist on device; materialize the requested
+        // subdirectory inside the fixture root so the descriptor walk in
+        // `DirectoryGrant` does not fail with ENOENT for leaf probes
+        // (e.g. MobileGestalt under the SystemGroup ancestor grant) that
+        // a granted device would list successfully.
+        var servedDirectory = root
+        for component in directory {
+            try DirectoryGrant.validate(component)
+            servedDirectory.appendPathComponent(component, isDirectory: true)
+        }
+        if !directory.isEmpty {
+            try FileManager.default.createDirectory(
+                at: servedDirectory,
+                withIntermediateDirectories: true
+            )
+        }
+        let grant = try DirectoryGrant(source: route, url: root, directory: directory)
+        let lease = DirectoryWorkspace(grant: grant, actions: actions, lifetime: lifetime)
+        await lease.scheduleExpiry()
+        return lease
+    }
+
+    func release(_ lease: any AccessLease) async {
+        await lease.close()
+    }
+}
+
+final class FileLocationsTests: XCTestCase {
+    private func makeTemporaryDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FileLocationsTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: url)
+        }
+        return url
+    }
+
+    func testCatalogListsDocumentsAndPrivilegedLocationsWithAbsolutePaths() throws {
+        let documents = try makeTemporaryDirectory()
+        let locations = FileLocationCatalog.locations(
+            documentsRootURL: documents,
+            appGroupIdentifier: "group.atp01.osmium",
+            appGroupContainerURL: nil
+        )
+
+        XCTAssertEqual(locations.first?.id, "documents")
+        XCTAssertEqual(locations.first?.displayPath, documents.path)
+        XCTAssertEqual(locations.first?.access.isPrivileged, false)
+
+        let privilegedPaths = locations.filter { $0.access.isPrivileged }
+            .map(\.displayPath)
+        XCTAssertTrue(privilegedPaths.contains("/private/var/mobile/Library"))
+        XCTAssertTrue(privilegedPaths.contains("/private/var/mobile/Library/SpringBoard"))
+        XCTAssertTrue(privilegedPaths.contains("/private/var/mobile/Library/Preferences"))
+        XCTAssertTrue(
+            privilegedPaths.contains("/private/var/mobile/Containers/Data/Application")
+        )
+        XCTAssertTrue(privilegedPaths.contains("/private/var/containers/Shared/SystemGroup"))
+        XCTAssertTrue(privilegedPaths.contains("/private/var/mobile/Library/Passes/Cards"))
+        for path in privilegedPaths {
+            XCTAssertTrue(path.hasPrefix("/"), path)
+        }
+        // No App Group row is invented when the container does not resolve.
+        XCTAssertFalse(locations.contains { $0.id == "own-app-group" })
+    }
+
+    func testRequestMappingKeepsEachLocationOnItsOwnRoute() throws {
+        let library = FileLocationAccess.privateDirectory(
+            rootPath: "/private/var/mobile/Library"
+        )
+        let subdir = try PrivilegedDirectoryAccess.request(
+            access: library,
+            path: "/private/var/mobile/Library/SpringBoard",
+            route: .hotd0g
+        )
+        guard case .privateDirectory(let path) = subdir.target else {
+            return XCTFail("expected privateDirectory target")
+        }
+        // Leaf directories are granted at their ancestor root and reached
+        // by relative components, never by consuming a leaf extension.
+        XCTAssertEqual(path, "/private/var/mobile/Library")
+        XCTAssertEqual(subdir.directory, ["SpringBoard"])
+        XCTAssertEqual(subdir.route, .hotd0g)
+
+        for (root, leaf, expectedDirectory) in [
+            ("/private/var/mobile/Containers/Data/Application",
+             "/private/var/mobile/Containers/Data/Application/ABC/Documents",
+             ["ABC", "Documents"]),
+            ("/private/var/mobile/Containers/Shared/AppGroup",
+             "/private/var/mobile/Containers/Shared/AppGroup/ABC",
+             ["ABC"]),
+            ("/private/var/containers/Shared/SystemGroup",
+             "/private/var/containers/Shared/SystemGroup/systemgroup.example",
+             ["systemgroup.example"]),
+            ("/private/var/containers/Bundle/Application",
+             "/private/var/containers/Bundle/Application/ABC",
+             ["ABC"])
+        ] {
+            let mapped = try PrivilegedDirectoryAccess.request(
+                access: .privateDirectory(rootPath: root),
+                path: leaf,
+                route: .auto
+            )
+            guard case .privateDirectory(let granted) = mapped.target else {
+                return XCTFail("expected privateDirectory target for \(leaf)")
+            }
+            XCTAssertEqual(granted, root)
+            XCTAssertEqual(mapped.directory, expectedDirectory)
+        }
+
+        let passes = FileLocationAccess.passes(
+            rootPath: "/private/var/mobile/Library/Passes/Cards"
+        )
+        let cards = try PrivilegedDirectoryAccess.request(
+            access: passes,
+            path: "/private/var/mobile/Library/Passes/Cards",
+            route: .auto
+        )
+        guard case .passes = cards.target else {
+            return XCTFail("expected passes target at the cards root")
+        }
+        XCTAssertEqual(cards.directory, [])
+
+        let passSubdir = try PrivilegedDirectoryAccess.request(
+            access: passes,
+            path: "/private/var/mobile/Library/Passes/Cards/pass-1",
+            route: .auto
+        )
+        guard case .passes = passSubdir.target else {
+            return XCTFail("expected passes target for a pass subdirectory")
+        }
+        XCTAssertEqual(passSubdir.directory, ["pass-1"])
+
+        let group = FileLocationAccess.appGroup(
+            identifier: "group.atp01.osmium",
+            rootPath: "/private/var/mobile/Containers/Shared/AppGroup/ABC"
+        )
+        let grouped = try PrivilegedDirectoryAccess.request(
+            access: group,
+            path: "/private/var/mobile/Containers/Shared/AppGroup/ABC/Inbox",
+            route: .hotd0g
+        )
+        guard case .appGroup(let identifier) = grouped.target else {
+            return XCTFail("expected appGroup target")
+        }
+        XCTAssertEqual(identifier, "group.atp01.osmium")
+        XCTAssertEqual(grouped.directory, ["Inbox"])
+        // A sandbox-served container is never asked of a system route.
+        XCTAssertEqual(grouped.route, .auto)
+    }
+
+    func testContainmentRejectsEscapesAndMalformedPaths() {
+        let library = FileLocationAccess.privateDirectory(
+            rootPath: "/private/var/mobile/Library"
+        )
+        for path in [
+            "/private/var/mobile",
+            "/private/var/mobile/Library/../Preferences",
+            "/private/var/mobile/Library//SpringBoard",
+            "/private/var/mobile/Library/./SpringBoard",
+            "relative/path"
+        ] {
+            XCTAssertThrowsError(
+                try PrivilegedDirectoryAccess.request(
+                    access: library,
+                    path: path,
+                    route: .auto
+                ),
+                "accepted \(path)"
+            )
+        }
+    }
+
+    func testNewItemNameValidation() throws {
+        XCTAssertEqual(
+            try PrivilegedDirectoryAccess.validateNewItemName("  notes.txt "),
+            "notes.txt"
+        )
+        for name in ["", " ", ".", "..", "a/b", "a\\b", ".osmium-stage-x"] {
+            XCTAssertThrowsError(
+                try PrivilegedDirectoryAccess.validateNewItemName(name),
+                "accepted \(name.debugDescription)"
+            )
+        }
+    }
+
+    @MainActor
+    func testProbeReportsRealAvailabilityAndFailure() async throws {
+        let root = try makeTemporaryDirectory()
+        try Data("x".utf8).write(to: root.appendingPathComponent("seed.txt"))
+
+        let availableModel = FileLocationsModel(
+            documentsRootURL: root,
+            appGroupIdentifier: "group.atp01.osmium",
+            access: FileLocationsAccessSpy(root: root)
+        )
+        await availableModel.probeAll()
+        XCTAssertFalse(availableModel.allPrivilegedUnavailable)
+        let library = try XCTUnwrap(
+            availableModel.locations.first { $0.id == "mobile-library" }
+        )
+        guard case .available(_, let writable, let entryCount) =
+                availableModel.probes[library.id] ?? .notProbed
+        else {
+            return XCTFail("expected available probe")
+        }
+        XCTAssertTrue(writable)
+        XCTAssertEqual(entryCount, 1)
+
+        // The mismatched-certificate state: every privileged acquisition
+        // fails, and the model must say so instead of claiming access.
+        let deniedModel = FileLocationsModel(
+            documentsRootURL: root,
+            appGroupIdentifier: "group.atp01.osmium",
+            access: FileLocationsAccessSpy(root: root, failure: .permissionDenied)
+        )
+        XCTAssertFalse(deniedModel.allPrivilegedUnavailable)
+        await deniedModel.probeAll()
+        XCTAssertTrue(deniedModel.allPrivilegedUnavailable)
+        guard case .unavailable(let message) =
+                deniedModel.probes[library.id] ?? .notProbed
+        else {
+            return XCTFail("expected unavailable probe")
+        }
+        XCTAssertEqual(message, SystemAccessError.permissionDenied.localizedDescription)
+        // Documents stays available: the sandbox is not the privileged route.
+        guard case .available = deniedModel.probes["documents"] ?? .notProbed else {
+            return XCTFail("expected Documents to remain available")
+        }
+    }
+
+    @MainActor
+    func testPrivilegedDirectoryListsAndCreatesThroughLease() async throws {
+        let root = try makeTemporaryDirectory()
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("Existing", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try Data("hello".utf8).write(to: root.appendingPathComponent("a.txt"))
+
+        let model = PrivilegedDirectoryModel(
+            locationAccess: .privateDirectory(rootPath: "/private/var/mobile/Library"),
+            path: "/private/var/mobile/Library",
+            access: FileLocationsAccessSpy(root: root)
+        )
+        await model.load()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.entries.map(\.name), ["Existing", "a.txt"])
+        XCTAssertEqual(
+            model.entries.last?.absolutePath,
+            "/private/var/mobile/Library/a.txt"
+        )
+        XCTAssertEqual(model.writable, true)
+
+        let folderError = await model.createFolder(named: "Created")
+        XCTAssertNil(folderError)
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: root.appendingPathComponent("Created").path
+            )
+        )
+
+        let fileError = await model.createTextFile(named: "new.txt", content: "body")
+        XCTAssertNil(fileError)
+        XCTAssertEqual(
+            try String(
+                contentsOf: root.appendingPathComponent("new.txt"),
+                encoding: .utf8
+            ),
+            "body"
+        )
+
+        // Existing names are refused, never silently overwritten.
+        let duplicateError = await model.createTextFile(named: "a.txt", content: "clobber")
+        XCTAssertNotNil(duplicateError)
+        XCTAssertEqual(
+            try String(
+                contentsOf: root.appendingPathComponent("a.txt"),
+                encoding: .utf8
+            ),
+            "hello"
+        )
+        let duplicateFolderError = await model.createFolder(named: "Existing")
+        XCTAssertNotNil(duplicateFolderError)
+    }
+
+    @MainActor
+    func testPrivilegedAccessModelReportsGrantedAndNotGranted() async throws {
+        let root = try makeTemporaryDirectory()
+        try "[hotd0g] probe line\n".write(
+            to: root.appendingPathComponent("osmium-system-access.log"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let granted = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(root: root),
+            documentsRootURL: root
+        )
+        await granted.check()
+        guard case .granted = granted.state else {
+            return XCTFail("expected granted, got \(granted.state)")
+        }
+
+        let denied = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(root: root, failure: .permissionDenied),
+            documentsRootURL: root
+        )
+        await denied.check()
+        guard case .notGranted(let message) = denied.state else {
+            return XCTFail("expected notGranted, got \(denied.state)")
+        }
+        XCTAssertEqual(message, SystemAccessError.permissionDenied.localizedDescription)
+        XCTAssertEqual(denied.lastLogLine, "[hotd0g] probe line")
+
+        // Mixed results are partial, not a binary not-granted verdict.
+        let partial = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(root: root, failingTargetNames: ["passes"]),
+            documentsRootURL: root
+        )
+        await partial.check()
+        guard case .partial(let grantedAreas, let deniedAreas) = partial.state else {
+            return XCTFail("expected partial, got \(partial.state)")
+        }
+        XCTAssertTrue(grantedAreas.contains("Library"))
+        XCTAssertEqual(deniedAreas, ["Wallet Passes"])
+    }
+}

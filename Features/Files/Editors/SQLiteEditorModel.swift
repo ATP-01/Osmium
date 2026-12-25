@@ -36,6 +36,7 @@ public final class SQLiteEditorModel {
     public private(set) var exportURL: URL?
 
     public let controller = EditorDraftController()
+    private var pendingSaveWarning: String?
 
     private let services: EditorEngineServices
 
@@ -50,8 +51,14 @@ public final class SQLiteEditorModel {
     }
 
     public var pageCount: Int {
-        guard let object = selectedObject, let count = object.rowCount, count > 0 else { return 1 }
-        return Int((count + Int64(Self.rowsPerPage) - 1) / Int64(Self.rowsPerPage))
+        if let object = selectedObject, let count = object.rowCount {
+            guard count > 0 else { return 1 }
+            return Int((count + Int64(Self.rowsPerPage) - 1) / Int64(Self.rowsPerPage))
+        }
+        // Row count unknown (e.g. a view): a full page implies there may be
+        // a next one, so Next stays enabled until a short page proves the end.
+        let currentPageIsFull = (rows?.rows.count ?? 0) >= Self.rowsPerPage
+        return pageIndex + (currentPageIsFull ? 2 : 1)
     }
 
     public var isReadOnly: Bool { !isEditingEnabled }
@@ -88,6 +95,7 @@ public final class SQLiteEditorModel {
                 controller.reset()
                 controller.markBaseline()
             }
+            loadFailure = nil
             return true
         } catch {
             session = nil
@@ -99,6 +107,7 @@ public final class SQLiteEditorModel {
     }
 
     public func close() async {
+        cleanExport()
         await session?.close()
         session = nil
     }
@@ -116,6 +125,7 @@ public final class SQLiteEditorModel {
                 limit: Self.rowsPerPage,
                 offset: pageIndex * Self.rowsPerPage
             )
+            loadFailure = nil
         } catch {
             rows = nil
             loadFailure = editorErrorText(error)
@@ -139,6 +149,7 @@ public final class SQLiteEditorModel {
             )
             schemaColumns = result.columns
             schemaRows = result.rows
+            loadFailure = nil
         } catch {
             schemaColumns = []
             schemaRows = []
@@ -252,6 +263,7 @@ public final class SQLiteEditorModel {
                     offset: pageIndex * Self.rowsPerPage
                 )
             }
+            loadFailure = nil
         } catch {
             loadFailure = editorErrorText(error)
         }
@@ -265,6 +277,7 @@ public final class SQLiteEditorModel {
         do {
             try await session.setEditingEnabled(enabled)
             isEditingEnabled = await session.isEditingEnabled()
+            loadFailure = nil
             if !enabled {
                 // Leaving edit mode discards the private copy's changes.
                 await session.close()
@@ -279,6 +292,8 @@ public final class SQLiteEditorModel {
 
     public func exportCSV(forTable name: String?) async {
         guard let session else { return }
+        // Remove the previous export's temp directory instead of leaking it.
+        cleanExport()
         exportMessage = nil
         exportURL = nil
         let sql: String
@@ -333,17 +348,33 @@ public final class SQLiteEditorModel {
         guard controller.canApply, let session else { return }
 
         await controller.commit({
-            let receipt = try await session.save(
-                backupRootURL: nil,
-                context: target.writeContext(note: "SQLite transactional save"),
-                journalBridge: services.journalBridge
-            )
-            // Verify the installed file family before reporting success.
-            guard let installed = SQLiteFamilyManager.sourceState(at: target.url),
-                  installed == receipt.newSourceState
-            else {
-                throw EditorError.verificationFailed(
-                    "The saved database did not match the committed source state on restat."
+            let receipt = try await PrivilegedDirectoryAccess.withAncestorLease(
+                forFileAt: target.url,
+                isInsideDocuments: target.isInsideDocuments
+            ) {
+                try await session.save(
+                    backupRootURL: nil,
+                    context: target.writeContext(note: "SQLite transactional save"),
+                    journalBridge: services.journalBridge
+                )
+            }
+            // The save already verified the installed database read-only.
+            // A restat mismatch or journal failure after that point is a
+            // saved-with-warning, never a plain failure that traps the
+            // draft as dirty.
+            if let journalError = receipt.journalErrorMessage {
+                self.pendingSaveWarning = String(
+                    format: NSLocalizedString(
+                        "editor.sqlite.saved_journal_failed",
+                        comment: ""
+                    ),
+                    journalError
+                )
+            } else if SQLiteFamilyManager.sourceState(at: target.url)
+                        != receipt.newSourceState {
+                self.pendingSaveWarning = NSLocalizedString(
+                    "editor.sqlite.saved_restat_changed",
+                    comment: ""
                 )
             }
             return receipt.commitReceipt
@@ -354,5 +385,10 @@ public final class SQLiteEditorModel {
             await session.close()
             try await self.openFreshSession(rethrow: true, resetDraft: false)
         })
+        if !controller.isDirty, let pendingSaveWarning {
+            controller.failureMessage = pendingSaveWarning
+            controller.successMessage = nil
+        }
+        pendingSaveWarning = nil
     }
 }

@@ -182,5 +182,8 @@ public protocol LayoutRepositoryProtocol: Sendable {
     func listSnapshots() async throws -> [LayoutSnapshot]
     func deleteSnapshot(_ snapshotID: UUID) async throws
     func restoreSnapshot(_ snapshotID: UUID) async throws -> LayoutApplyReceipt
+    /// Whether a pinned original-layout baseline exists for `restoreOriginal()`.
+    /// UI must not offer restore-original without one.
+    func hasOriginalBaseline() async -> Bool
     func restoreOriginal() async throws -> LayoutApplyReceipt
 }

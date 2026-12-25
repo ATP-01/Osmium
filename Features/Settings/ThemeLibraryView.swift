@@ -1,6 +1,22 @@
 import SwiftUI
 
+extension ThemePackage {
+    /// Accent color for the current color scheme, falling back to the
+    /// first glow / base color when the theme declares no accent.
+    func accentColor(dark: Bool) -> Color? {
+        let appearance = appearance(dark: dark)
+        let color = appearance.accent ?? appearance.glows.first ?? appearance.baseTop
+        return Color(
+            red: Double(color.red) / 255,
+            green: Double(color.green) / 255,
+            blue: Double(color.blue) / 255,
+            opacity: Double(color.alpha) / 255
+        )
+    }
+}
+
 public struct ThemeLibraryView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @State private var model: ThemeLibraryViewModel
 
     @State private var isImporting = false
@@ -30,6 +46,7 @@ public struct ThemeLibraryView: View {
             outcomeSection
         }
         .listStyle(.insetGrouped)
+        .tint(model.activeTheme?.accentColor(dark: colorScheme == .dark))
         .accessibilityIdentifier("module.detail.themeLibrary")
         .navigationTitle("module.e5.theme_library")
         .navigationBarTitleDisplayMode(.inline)

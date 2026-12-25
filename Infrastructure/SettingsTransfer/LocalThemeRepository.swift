@@ -53,6 +53,71 @@ public actor LocalThemeRepository: ThemeRepositoryProtocol {
         return parsed
     }
 
+    /// Registers the bundled built-in themes. Idempotent: the same bytes
+    /// are rewritten, so user-imported overrides (which shadow built-ins
+    /// by identifier) are never touched.
+    public func seedBuiltInThemes() async throws {
+        for builtIn in Self.builtInThemes {
+            let data = try ThemePackageParser.encode(builtIn)
+            let destination = builtInFileURL(for: builtIn.identifier)
+            if let existing = try? Data(contentsOf: destination, options: .uncached),
+               existing == data {
+                continue
+            }
+            _ = try await registerBuiltInTheme(identifier: builtIn.identifier, data: data)
+        }
+    }
+
+    private static var builtInThemes: [ThemePackage] {
+        [graphiteTheme, amberTheme]
+    }
+
+    private static func makeBuiltIn(
+        identifier: String,
+        name: String,
+        darkAccent: String,
+        lightAccent: String,
+        darkBase: String,
+        lightBase: String
+    ) -> ThemePackage {
+        func color(_ hex: String) -> ThemeColor { ThemeColor(hexString: hex)! }
+        return ThemePackage(
+            identifier: identifier,
+            name: name,
+            author: "Osmium",
+            builtIn: true,
+            cardStyle: .standard,
+            dark: ThemeAppearance(
+                baseTop: color(darkBase), baseBottom: color(darkBase),
+                glows: [color(darkAccent)], accent: color(darkAccent)
+            ),
+            light: ThemeAppearance(
+                baseTop: color(lightBase), baseBottom: color(lightBase),
+                glows: [color(lightAccent)], accent: color(lightAccent)
+            ),
+            tiles: [:],
+            digest: ThemeResourceDigest(
+                rawPayloadSHA256: "", canonicalJSONSHA256: "", byteCount: 0, sectionDigests: [:]
+            )
+        )
+    }
+
+    private static var graphiteTheme: ThemePackage {
+        makeBuiltIn(
+            identifier: "osmium-graphite", name: "Osmium Graphite",
+            darkAccent: "#2DD4BF", lightAccent: "#0F766E",
+            darkBase: "#0B1220", lightBase: "#F2F7F7"
+        )
+    }
+
+    private static var amberTheme: ThemePackage {
+        makeBuiltIn(
+            identifier: "osmium-amber", name: "Osmium Amber",
+            darkAccent: "#FBBF24", lightAccent: "#B45309",
+            darkBase: "#171106", lightBase: "#FBF6EC"
+        )
+    }
+
     public nonisolated func parseAndValidate(data: Data) throws -> ThemePackage {
         try ThemePackageParser.parse(data)
     }

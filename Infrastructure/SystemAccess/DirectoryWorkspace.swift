@@ -35,6 +35,11 @@ actor DirectoryWorkspace: AccessLease {
 
     func close() { finish(.closed) }
 
+    var isEnded: Bool {
+        if ContinuousClock.now >= deadline { finish(.expired) }
+        return grant == nil
+    }
+
     /// Ends the lease exactly once: the expiry timer stops, the descriptor closes, the
     /// security-scoped resource is stopped and the sandbox extension is released. A lease
     /// dropped without `close()` takes the same path through `DirectoryGrant.deinit`.
@@ -109,6 +114,19 @@ actor DirectoryWorkspace: AccessLease {
                 throw SystemAccessError.system()
             }
             result.append(contentsOf: buffer.prefix(count))
+        }
+    }
+
+    /// Creates one directory inside the leased directory. The name goes
+    /// through the same validation as every other child name, and creation
+    /// is gated on the write action the lease was acquired with.
+    func createDirectory(name: String) throws {
+        try DirectoryGrant.validate(name)
+        try perform(.write) { fd in
+            guard mkdirat(fd, name, 0o755) == 0 else {
+                if errno == EEXIST { throw SystemAccessError.alreadyExists }
+                throw SystemAccessError.system()
+            }
         }
     }
 
@@ -192,6 +210,25 @@ actor DirectoryWorkspace: AccessLease {
             try checkRegular(fd, targetRelativePath, allowMissing: true)
             guard renameat(fd, stagedRelativePath, fd, targetRelativePath) == 0
             else { throw SystemAccessError.system() }
+        }
+    }
+
+    func atomicCreateExclusive(stagedRelativePath: String, targetRelativePath: String) throws {
+        try checkStage(stagedRelativePath)
+        try DirectoryGrant.validate(targetRelativePath)
+        guard actions.contains(.write) else { throw SystemAccessError.permissionDenied }
+        try perform(.replace) { fd in
+            try checkRegular(fd, stagedRelativePath, allowMissing: false)
+            // linkat fails with EEXIST when the target appeared meanwhile,
+            // unlike renameat which would silently replace it.
+            guard linkat(fd, stagedRelativePath, fd, targetRelativePath, 0) == 0 else {
+                if errno == EEXIST { throw SystemAccessError.alreadyExists }
+                throw SystemAccessError.system()
+            }
+            // The target now names the staged inode; dropping the staging
+            // name is cleanup, and a failure there must not report the
+            // create itself as failed.
+            _ = unlinkat(fd, stagedRelativePath, 0)
         }
     }
 

@@ -14,6 +14,10 @@ public struct HomeView: View {
 
     public var body: some View {
         List {
+            Section {
+                PrivilegedAccessBanner(documentsRootURL: container.documentsRootURL)
+            }
+
             if !container.blockedJournals.isEmpty {
                 Section {
                     RecoveryBannerView(journals: container.blockedJournals) { journal in
@@ -199,7 +203,7 @@ public struct HomeView: View {
             }
         }
         .sheet(isPresented: $showQuickNewFileSheet) {
-            NewTextFileSheet(parentDisplayPath: "Documents") { fileName, initialContent in
+            NewTextFileSheet(parentDisplayPath: container.documentsRootURL.path) { fileName, initialContent in
                 do {
                     let result = try await container.documentFileService.createTextFile(
                         name: fileName,

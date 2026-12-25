@@ -27,6 +27,27 @@ public enum WalletCacheConstants {
     public static let defaultRollingBackupLimit = 8
     public static let systemPassesCardsPath = "/private/var/mobile/Library/Passes/Cards"
     public static let systemPassesPath = "/private/var/mobile/Library/Passes"
+
+    /// True when `path` names the real system Cards directory, accepting Apple's
+    /// `/var` <-> `/private/var` alias. `URL.standardizedFileURL` folds
+    /// `/private/var/...` down to `/var/...`, so a literal string comparison
+    /// against `systemPassesCardsPath` rejects a genuine grant (observed on
+    /// device: hotd0g granted Passes/Cards read-write, Wallet page still
+    /// reported the directory was not opened).
+    public static func isSystemPassesCardsPath(_ path: String) -> Bool {
+        canonicalVarPath(path) == systemPassesCardsPath
+    }
+
+    static func canonicalVarPath(_ rawPath: String) -> String {
+        var path = rawPath
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        if path == "/var" || path.hasPrefix("/var/") {
+            return "/private" + path
+        }
+        return path
+    }
 }
 
 // MARK: - Root Origin & Capability Honesty

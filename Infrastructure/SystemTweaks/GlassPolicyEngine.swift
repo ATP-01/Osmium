@@ -2,10 +2,20 @@
 // Adapted from Facet (LiquidGlassTool.swift).
 import Foundation
 
-/// Applies and restores Liquid Glass policy preferences via `PreferenceDomainRepository`
-/// (`.GlobalPreferences` and `.springboard` mirroring for `SB*` keys when writable).
+/// Applies and restores Liquid Glass policy preferences via `PreferenceDomainRepository`.
+///
+/// Domain ownership is the whole point of this engine: SpringBoard reads its
+/// `SB*` keys from `com.apple.springboard`, not from `.GlobalPreferences`, on
+/// every supported iOS version. `SB*` keys are therefore primary-written to
+/// the springboard domain (through the repository's authorized Library
+/// lease) and only mirrored into `.GlobalPreferences` for legacy readers and
+/// stale-key cleanup. There is no OS-version gate that skips the springboard
+/// domain: if that write or its readback verification fails, the real error
+/// is thrown and nothing is reported as verified.
 public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
     private let repository: any PreferenceRepositoryProtocol
+    /// Retained for initializer compatibility. It no longer gates the
+    /// springboard domain — writability is probed by the real write.
     private let environment: DeviceEnvironment
 
     public init(
@@ -16,14 +26,37 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
         self.environment = environment
     }
 
+    /// Merged live state. An `SB*` toggle is only "on" when the
+    /// springboard primary, the `.GlobalPreferences` mirror and every
+    /// companion key agree; divergence loads as off so toggling it on
+    /// rewrites (repairs) both domains instead of Apply seeing no
+    /// change. All other keys live in `.GlobalPreferences` with their
+    /// companions.
     public func load() async throws -> GlassPolicyState {
-        let dict = try await repository.readDictionary(for: .globalPreferences)
+        let global = try await repository.readDictionary(for: .globalPreferences)
+        let springboard = try await repository.readDictionary(for: .springboard)
         var toggles: [String: Bool] = [:]
         for item in GlassPolicyCatalog.allSwitches {
-            toggles[item.key] = dict[item.key]?.boolValue == true
+            if item.key.hasPrefix("SB") {
+                var isOn = springboard[item.key]?.boolValue == true
+                    && global[item.key]?.boolValue == true
+                for companion in item.companionKeys {
+                    isOn = isOn && global[companion]?.boolValue == true
+                    if companion.hasPrefix("SB") {
+                        isOn = isOn && springboard[companion]?.boolValue == true
+                    }
+                }
+                toggles[item.key] = isOn
+            } else {
+                var isOn = global[item.key]?.boolValue == true
+                for companion in item.companionKeys {
+                    isOn = isOn && global[companion]?.boolValue == true
+                }
+                toggles[item.key] = isOn
+            }
         }
-        let specVal = dict[GlassPolicyCatalog.specularOpacityKey]?.doubleValue
-        let borderVal = dict[GlassPolicyCatalog.borderOpacityKey]?.doubleValue
+        let specVal = global[GlassPolicyCatalog.specularOpacityKey]?.doubleValue
+        let borderVal = global[GlassPolicyCatalog.borderOpacityKey]?.doubleValue
         return GlassPolicyState(
             toggles: toggles,
             customSpecularOpacity: specVal != nil,
@@ -40,7 +73,6 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
         let base = baseline ?? GlassPolicyState()
         let specVal = try desired.normalizedSpecularOpacity()
         let borderVal = try desired.normalizedBorderOpacity()
-        let alsoWriteSpringBoard = environment.springboardDomainWritable
 
         var globalChanges: [String: PreferenceMutation] = [:]
         var sbChanges: [String: PreferenceMutation] = [:]
@@ -51,16 +83,17 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
             guard baseline == nil || desiredOn != baseOn else { continue }
 
             let mutation: PreferenceMutation = desiredOn ? .set(.boolean(true)) : .remove
-            globalChanges[item.key] = mutation
-            for companion in item.companionKeys {
-                globalChanges[companion] = mutation
-            }
-
-            if alsoWriteSpringBoard && item.key.hasPrefix("SB") {
+            // Primary target for SB* keys is com.apple.springboard; the
+            // .GlobalPreferences entry below is only a mirror/cleanup.
+            if item.key.hasPrefix("SB") {
                 sbChanges[item.key] = mutation
                 for companion in item.companionKeys where companion.hasPrefix("SB") {
                     sbChanges[companion] = mutation
                 }
+            }
+            globalChanges[item.key] = mutation
+            for companion in item.companionKeys {
+                globalChanges[companion] = mutation
             }
         }
 
@@ -94,21 +127,23 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
 
         let (globalChanges, sbChanges) = try previewMutations(for: desired, baseline: effectiveBaseline)
         var results: [PreferenceDomainWriteResult] = []
+        // SpringBoard domain first: it is the primary target for SB* keys, so
+        // its failure aborts before the .GlobalPreferences mirror can make
+        // the change look applied. Each domain is read back and verified
+        // against its own mutations before the next one is attempted.
+        if !sbChanges.isEmpty {
+            results.append(try await writeVerified(
+                domain: .springboard,
+                mutations: sbChanges,
+                note: "Apply Liquid Glass SB* policy (com.apple.springboard)"
+            ))
+        }
         if !globalChanges.isEmpty {
-            let res = try await repository.write(
+            results.append(try await writeVerified(
                 domain: .globalPreferences,
                 mutations: globalChanges,
                 note: "Apply Liquid Glass policy (.GlobalPreferences)"
-            )
-            results.append(res)
-        }
-        if !sbChanges.isEmpty {
-            let res = try await repository.write(
-                domain: .springboard,
-                mutations: sbChanges,
-                note: "Mirror Liquid Glass SB* policy (com.apple.springboard)"
-            )
-            results.append(res)
+            ))
         }
         return results
     }
@@ -122,7 +157,7 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
             for companion in item.companionKeys {
                 globalReset[companion] = .remove
             }
-            if environment.springboardDomainWritable && item.key.hasPrefix("SB") {
+            if item.key.hasPrefix("SB") {
                 sbReset[item.key] = .remove
                 for companion in item.companionKeys where companion.hasPrefix("SB") {
                     sbReset[companion] = .remove
@@ -133,33 +168,78 @@ public final class GlassPolicyEngine: GlassPolicyEngineProtocol {
         globalReset[GlassPolicyCatalog.borderOpacityKey] = .remove
 
         var results: [PreferenceDomainWriteResult] = []
-        results.append(
-            try await repository.write(
-                domain: .globalPreferences,
-                mutations: globalReset,
-                note: "Reset Liquid Glass keys to defaults"
-            )
-        )
-        if !sbReset.isEmpty {
-            results.append(
-                try await repository.write(
-                    domain: .springboard,
-                    mutations: sbReset,
-                    note: "Reset Liquid Glass SB* keys to defaults"
-                )
-            )
-        }
+        results.append(try await writeVerified(
+            domain: .springboard,
+            mutations: sbReset,
+            note: "Reset Liquid Glass SB* keys to defaults"
+        ))
+        results.append(try await writeVerified(
+            domain: .globalPreferences,
+            mutations: globalReset,
+            note: "Reset Liquid Glass keys to defaults"
+        ))
         return results
     }
 
     public func restoreOriginal() async throws -> [PreferenceDomainWriteResult] {
+        // Attempt both domains even if one fails, then surface the first
+        // real error; a partial restore is never reported as verified.
         var results: [PreferenceDomainWriteResult] = []
-        if await repository.hasOriginalSnapshot(for: .globalPreferences) {
-            results.append(try await repository.restoreDomain(.globalPreferences))
+        var firstError: Error?
+        for domain in [PreferenceDomain.springboard, .globalPreferences]
+        where await repository.hasOriginalSnapshot(for: domain) {
+            do {
+                results.append(try await repository.restoreDomain(domain))
+            } catch {
+                if firstError == nil { firstError = error }
+            }
         }
-        if environment.springboardDomainWritable, await repository.hasOriginalSnapshot(for: .springboard) {
-            results.append(try await repository.restoreDomain(.springboard))
-        }
+        if let firstError { throw firstError }
         return results
+    }
+
+    // MARK: - Verified writes
+
+    /// Writes one domain through the repository, then reads that same domain
+    /// back and checks every mutation landed. The repository's own
+    /// post-write check only proves the file is a parseable binary plist, so
+    /// value-level verification has to happen here, per target domain.
+    private func writeVerified(
+        domain: PreferenceDomain,
+        mutations: [String: PreferenceMutation],
+        note: String
+    ) async throws -> PreferenceDomainWriteResult {
+        let result = try await repository.write(domain: domain, mutations: mutations, note: note)
+        let readback = try await repository.readDictionary(for: domain)
+        var mismatched: [String] = []
+        for (key, mutation) in mutations {
+            switch mutation {
+            case .remove:
+                if readback[key] != nil { mismatched.append(key) }
+            case .set(let expected):
+                guard let actual = readback[key], Self.valuesMatch(actual, expected) else {
+                    mismatched.append(key)
+                    continue
+                }
+            }
+        }
+        guard mismatched.isEmpty else {
+            throw SystemTweaksError.writeVerificationFailed(
+                "Liquid Glass write to \(domain.rawValue) did not verify for: "
+                    + mismatched.sorted().joined(separator: ", ")
+            )
+        }
+        return result
+    }
+
+    private static func valuesMatch(_ actual: PlistTypedValue, _ expected: PlistTypedValue) -> Bool {
+        if let expectedBool = expected.boolValue {
+            return actual.boolValue == expectedBool
+        }
+        if let expectedDouble = expected.doubleValue {
+            guard let actualDouble = actual.doubleValue else { return false }
+            return abs(actualDouble - expectedDouble) < 0.000_001
+        }
+        return actual == expected
     }
 }

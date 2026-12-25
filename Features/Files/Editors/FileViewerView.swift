@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// viewer shell: header (size, source, lock, truncation), explicit Open As, the active
 /// mode page, and the Apply/Discard chrome with a dirty-close guard.
@@ -9,6 +10,10 @@ public struct FileViewerView: View {
     @State private var model: FileViewerModel
     @State private var showClosePrompt = false
     @State private var pendingMode: EditorOpenMode?
+    @State private var showShareSheet = false
+    @State private var shareURL: URL?
+    @State private var didCopy = false
+    @State private var copyError: String?
 
     public init(
         location: EditorFileLocation,
@@ -60,6 +65,22 @@ public struct FileViewerView: View {
             } message: {
                 Text("editor.close.message")
             }
+            .sheet(isPresented: $showShareSheet) {
+                if let shareURL {
+                    ActivityShareSheet(items: [shareURL])
+                }
+            }
+            .alert(
+                "common.error",
+                isPresented: Binding(
+                    get: { copyError != nil },
+                    set: { if !$0 { copyError = nil } }
+                )
+            ) {
+                Button("common.done", role: .cancel) { copyError = nil }
+            } message: {
+                Text(copyError ?? "")
+            }
     }
 
     @ViewBuilder
@@ -106,9 +127,7 @@ public struct FileViewerView: View {
                     StatusBadge("editor.header.truncated", systemImage: "scissors", tone: .warning)
                 }
                 Spacer()
-                Text(NSLocalizedString(model.activeMode.titleKey, comment: ""))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                modeMenu
             }
 
             Text(model.displayPath)
@@ -154,7 +173,13 @@ public struct FileViewerView: View {
         case .media:
             MediaPlayerPage(url: target.url, services: model.services)
         case .quickLook:
-            QuickLookPage(url: target.url)
+            if target.isInsideDocuments {
+                QuickLookPage(url: target.url)
+            } else {
+                // QuickLook runs in another process that cannot read a
+                // privileged path; hand it a staged sandbox copy instead.
+                StagedQuickLookPage(target: target)
+            }
         case .inspector:
             List {
                 Section("editor.mode.inspector") {
@@ -199,28 +224,158 @@ public struct FileViewerView: View {
 
             Menu {
                 Button {
-                    requestMode(.auto)
+                    copyContent()
                 } label: {
-                    Label("editor.mode.auto", systemImage: EditorOpenMode.auto.systemImage)
+                    Label(
+                        LocalizedStringKey(
+                            model.handle.isDirty
+                                ? "editor.action.copy_content_dirty"
+                                : "editor.action.copy_content"
+                        ),
+                        systemImage: "doc.on.doc"
+                    )
                 }
-                Divider()
-                ForEach(EditorOpenMode.manualChoices) { mode in
-                    Button {
-                        requestMode(mode)
-                    } label: {
-                        Label(LocalizedStringKey(mode.titleKey), systemImage: mode.systemImage)
-                    }
+                .disabled(model.handle.isDirty)
+                .accessibilityIdentifier("files.editor.copyContent")
+
+                Button {
+                    copyPath()
+                } label: {
+                    Label("editor.action.copy_path", systemImage: "link")
                 }
+                .accessibilityIdentifier("files.editor.copyPath")
             } label: {
-                Label("editor.action.open_as", systemImage: "ellipsis.circle")
+                Label(
+                    LocalizedStringKey(didCopy ? "editor.action.copied" : "files.action.copy"),
+                    systemImage: didCopy ? "checkmark" : "doc.on.doc"
+                )
             }
-            .disabled(!model.canSwitchMode || model.handle.isApplying)
-            .accessibilityIdentifier("files.editor.openAs")
+            .disabled(model.target == nil)
+            .accessibilityIdentifier("files.editor.copy")
+
+            Button {
+                prepareShare()
+            } label: {
+                Label("files.action.share", systemImage: "square.and.arrow.up")
+            }
+            .disabled(model.target == nil || model.handle.isDirty)
+            .accessibilityIdentifier("files.editor.share")
 
             if model.handle.isDirty {
                 Button("common.close") { requestClose() }
                     .accessibilityIdentifier("files.editor.closeButton")
             }
+        }
+    }
+
+    /// Viewer-mode switching lives in the header now; the top-right
+    /// toolbar is copy and share.
+    private var modeMenu: some View {
+        Menu {
+            Button {
+                requestMode(.auto)
+            } label: {
+                Label("editor.mode.auto", systemImage: EditorOpenMode.auto.systemImage)
+            }
+            Divider()
+            ForEach(EditorOpenMode.manualChoices) { mode in
+                Button {
+                    requestMode(mode)
+                } label: {
+                    Label(LocalizedStringKey(mode.titleKey), systemImage: mode.systemImage)
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(NSLocalizedString(model.activeMode.titleKey, comment: ""))
+                    .font(.caption.weight(.medium))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(.secondary)
+        }
+        .disabled(!model.canSwitchMode || model.handle.isApplying)
+        .accessibilityIdentifier("files.editor.openAs")
+        .accessibilityLabel(Text("editor.action.open_as"))
+    }
+
+    /// Copies the file's text when it really is decodable text within a
+    /// sane size; anything else reports why instead of putting binary
+    /// garbage on the pasteboard. Copy Path is always available.
+    private func copyContent() {
+        guard let target = model.target else { return }
+        // The draft is not on disk yet; copying would silently put the stale
+        // saved content on the pasteboard.
+        guard !model.handle.isDirty else {
+            copyError = NSLocalizedString("editor.action.copy_content_dirty", comment: "")
+            return
+        }
+        do {
+            // Check the size before loading: a huge privileged file must
+            // not be pulled into memory just to be refused.
+            let attributes = try FileManager.default.attributesOfItem(
+                atPath: target.url.path
+            )
+            let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? Int64.max
+            guard fileSize <= 2_000_000 else {
+                copyError = NSLocalizedString("editor.action.copy_content_failed", comment: "")
+                return
+            }
+            let data = try Data(contentsOf: target.url)
+            guard data.count <= 2_000_000,
+                  let text = String(data: data, encoding: .utf8)
+            else {
+                copyError = NSLocalizedString("editor.action.copy_content_failed", comment: "")
+                return
+            }
+            UIPasteboard.general.string = text
+            markCopied()
+        } catch {
+            copyError = error.localizedDescription
+        }
+    }
+
+    /// Share targets run in other processes: a privileged URL would be
+    /// unreadable there (and a dirty draft is not on disk at all), so
+    /// stage a sandbox copy first. Documents files share directly.
+    private func prepareShare() {
+        guard let target = model.target, !model.handle.isDirty else { return }
+        if target.isInsideDocuments {
+            shareURL = target.url
+            showShareSheet = true
+            return
+        }
+        do {
+            shareURL = try Self.stageCopy(of: target.url)
+            showShareSheet = true
+        } catch {
+            copyError = error.localizedDescription
+        }
+    }
+
+    static func stageCopy(of url: URL) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osmium-share-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        let staged = directory.appendingPathComponent(url.lastPathComponent)
+        try FileManager.default.copyItem(at: url, to: staged)
+        return staged
+    }
+
+    private func copyPath() {
+        guard let target = model.target else { return }
+        UIPasteboard.general.string = target.url.path
+        markCopied()
+    }
+
+    private func markCopied() {
+        didCopy = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            didCopy = false
         }
     }
 
@@ -243,5 +398,34 @@ public struct FileViewerView: View {
             return
         }
         model.requestMode(mode)
+    }
+}
+
+/// QuickLook over a staged sandbox copy of a privileged file.
+private struct StagedQuickLookPage: View {
+    let target: EditorFileTarget
+    @State private var stagedURL: URL?
+    @State private var failure: String?
+
+    var body: some View {
+        Group {
+            if let stagedURL {
+                QuickLookPage(url: stagedURL)
+            } else if let failure {
+                Text(failure)
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+                    .padding()
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: target.url) {
+            do {
+                stagedURL = try FileViewerView.stageCopy(of: target.url)
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
     }
 }

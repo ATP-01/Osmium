@@ -371,11 +371,55 @@ public actor DevicePairingStore {
         }
         let nativeDir = directory.appendingPathComponent("Native", isDirectory: true)
         try FileManager.default.createDirectory(at: nativeDir, withIntermediateDirectories: true)
-        try data.write(to: URL(fileURLWithPath: importedClassicPath), options: [.atomic, .completeFileProtection])
+        // Stage beside the live file, verify the staged copy by reread,
+        // then rename over the live file. Any failure restores the
+        // previous classic file instead of leaving a half-verified one
+        // installed.
+        let liveURL = URL(fileURLWithPath: importedClassicPath)
+        let previousData = try? Data(contentsOf: liveURL)
+        let stagedURL = nativeDir.appendingPathComponent(
+            "lockdown_pairing.tmp-\(UUID().uuidString).plist"
+        )
+        defer { try? FileManager.default.removeItem(at: stagedURL) }
+        do {
+            try data.write(to: stagedURL, options: [.completeFileProtection])
+            try Self.validateClassicPairingFile(at: stagedURL)
+            if FileManager.default.fileExists(atPath: liveURL.path) {
+                _ = try FileManager.default.replaceItemAt(liveURL, withItemAt: stagedURL)
+            } else {
+                try FileManager.default.moveItem(at: stagedURL, to: liveURL)
+            }
+            try Self.validateClassicPairingFile(at: liveURL)
+        } catch {
+            if let previousData {
+                try? previousData.write(
+                    to: liveURL, options: [.atomic, .completeFileProtection]
+                )
+            } else {
+                try? FileManager.default.removeItem(at: liveURL)
+            }
+            throw error
+        }
     }
 
-    public nonisolated func removeImportedClassic() {
-        try? FileManager.default.removeItem(atPath: importedClassicPath)
+    private nonisolated static func validateClassicPairingFile(at url: URL) throws {
+        let data = try Data(contentsOf: url)
+        let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        guard let dict = plist as? [String: Any],
+              let hostID = dict["HostID"] as? String, !hostID.isEmpty,
+              dict["HostCertificate"] != nil,
+              dict["RootCertificate"] != nil
+        else {
+            throw DeviceConsoleError.pairingFileInvalid(
+                "The classic pairing file failed reread validation."
+            )
+        }
+    }
+
+    public nonisolated func removeImportedClassic() throws {
+        if FileManager.default.fileExists(atPath: importedClassicPath) {
+            try FileManager.default.removeItem(atPath: importedClassicPath)
+        }
     }
 
     public func pairingDirectory() -> URL {
@@ -411,20 +455,16 @@ public actor DevicePairingStore {
             if FileManager.default.fileExists(atPath: expectedNativePath) {
                 current.pairingFilePath = expectedNativePath
                 record = current
-                save()
+                try? save()
             }
         }
     }
 
-    private func save() {
+    private func save() throws {
         guard !device.isEmpty else { return }
-        do {
-            let data = try PropertyListEncoder().encode(Cache(version: Self.schemaVersion, device: device, record: record))
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: indexURL, options: [.atomic, .completeFileProtection])
-        } catch {
-            // Keep in-memory state consistent if disk persistence fails.
-        }
+        let data = try PropertyListEncoder().encode(Cache(version: Self.schemaVersion, device: device, record: record))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: indexURL, options: [.atomic, .completeFileProtection])
     }
 
     public func current() -> DevicePairingRecord? {
@@ -444,14 +484,18 @@ public actor DevicePairingStore {
         guard FileManager.default.fileExists(atPath: expectedNativePath) else { return nil }
         current.pairingFilePath = expectedNativePath
         record = current
-        save()
+        try? save()
         return expectedNativePath
     }
 
-    public func store(_ new: DevicePairingRecord) {
+    /// Persists a pairing record. Persistence failure throws instead of
+    /// being swallowed: the caller must not report a durable pairing
+    /// that a relaunch would lose. The in-memory record is kept so the
+    /// current session can still use the pairing file.
+    public func store(_ new: DevicePairingRecord) throws {
         loadIfNeeded()
         record = new
-        save()
+        try save()
     }
 
     public func markConnected(at date: Date = Date()) {
@@ -459,7 +503,9 @@ public actor DevicePairingStore {
         guard var current = record else { return }
         current.lastConnected = date
         record = current
-        save()
+        // A last-connected timestamp is best-effort metadata, unlike the
+        // pairing record itself.
+        try? save()
     }
 
     public func savedHostAltIRKHex() -> String {
@@ -475,7 +521,7 @@ public actor DevicePairingStore {
         }
         try? FileManager.default.removeItem(atPath: expectedNativePath)
         if includeImportedClassic {
-            removeImportedClassic()
+            try? removeImportedClassic()
         }
         record = nil
         try? FileManager.default.removeItem(at: indexURL)
@@ -929,14 +975,13 @@ public actor DevicePairingSession {
         state = .advertising(serviceID: nil, port: nil)
         keepAlive?.start()
 
-        let outPath = await store.pairingDirectory().appendingPathComponent("osmium_pairing.plist").path
-        let hadPriorRecord = (record != nil)
-        if !hadPriorRecord {
-            try? FileManager.default.removeItem(atPath: outPath)
-            pendingTempPairingPath = outPath
-        } else {
-            pendingTempPairingPath = nil
-        }
+        // Always pair into a temp file beside the live one: a failed or
+        // cancelled re-pair must never destroy the working pairing.
+        // The temp file is validated and renamed over the live file
+        // only on success.
+        let outPath = await store.pairingDirectory()
+            .appendingPathComponent("osmium_pairing.tmp-\(UUID().uuidString).plist").path
+        pendingTempPairingPath = outPath
         let altIRK = await store.savedHostAltIRKHex()
         let priorRecord = record
 
@@ -1006,9 +1051,10 @@ public actor DevicePairingSession {
         }
     }
 
-    /// Cancels any active pairing and removes all saved local pairing records/files.
+    /// Removes all saved local pairing records/files. Refused while a
+    /// pairing is advertising/in flight; cancel it first.
     public func forgetPairing(includeImportedClassic: Bool = true) async {
-        await cancelPairing()
+        guard pairingTask == nil else { return }
         await store.clear(includeImportedClassic: includeImportedClassic)
         record = nil
         activePin = nil
@@ -1017,6 +1063,11 @@ public actor DevicePairingSession {
     }
 
     public func importClassicPairing(from url: URL) throws {
+        guard pairingTask == nil else {
+            throw DeviceConsoleError.failed(
+                "Cancel the active pairing before importing a classic pairing file."
+            )
+        }
         try store.importClassic(from: url)
         activePin = nil
         lastMessage = nil
@@ -1024,7 +1075,8 @@ public actor DevicePairingSession {
     }
 
     public func removeClassicPairing() async {
-        store.removeImportedClassic()
+        guard pairingTask == nil else { return }
+        try? store.removeImportedClassic()
         await load()
     }
 
@@ -1035,6 +1087,19 @@ public actor DevicePairingSession {
     public func waitForPairingCompletion() async {
         if let task = pairingTask {
             await task.value
+        }
+    }
+
+    private static func validatePairingFile(atPath path: String) throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        guard !data.isEmpty else {
+            throw DeviceConsoleError.pairingFileInvalid("The pairing file is empty.")
+        }
+        let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        guard let dict = plist as? [String: Any], !dict.isEmpty else {
+            throw DeviceConsoleError.pairingFileInvalid(
+                "The pairing file is not a non-empty property list."
+            )
         }
     }
 
@@ -1060,20 +1125,54 @@ public actor DevicePairingSession {
             }
         }
         guard activeToken == token else { return }
+        // Success requires the produced file to exist, parse, and
+        // survive an atomic rename over the live pairing file plus a
+        // readback. Anything less keeps the previous pairing and
+        // reports failure instead of a hollow paired state.
+        let livePath = await store.expectedNativePath
+        do {
+            try Self.validatePairingFile(atPath: outcome.pairingFilePath)
+            let liveURL = URL(fileURLWithPath: livePath)
+            let tempURL = URL(fileURLWithPath: outcome.pairingFilePath)
+            if tempURL.path != liveURL.path {
+                if FileManager.default.fileExists(atPath: liveURL.path) {
+                    _ = try FileManager.default.replaceItemAt(liveURL, withItemAt: tempURL)
+                } else {
+                    try FileManager.default.moveItem(at: tempURL, to: liveURL)
+                }
+            }
+            try Self.validatePairingFile(atPath: livePath)
+        } catch {
+            if let tempPath = pendingTempPairingPath {
+                try? FileManager.default.removeItem(atPath: tempPath)
+                pendingTempPairingPath = nil
+            }
+            activePin = nil
+            let message = "Pairing file validation failed: \(error.localizedDescription)"
+            lastMessage = message
+            state = .failed(message)
+            return
+        }
         let newRecord = DevicePairingRecord(
             deviceName: outcome.deviceName,
             deviceModel: outcome.deviceModel,
             deviceUDID: outcome.deviceUDID,
-            pairingFilePath: outcome.pairingFilePath,
+            pairingFilePath: livePath,
             hostAltIRKHex: outcome.hostAltIRKHex,
             pairedAt: Date(),
             lastConnected: nil
         )
-        await store.store(newRecord)
         pendingTempPairingPath = nil
         record = newRecord
         activePin = nil
-        state = .paired(newRecord)
+        do {
+            try await store.store(newRecord)
+            state = .paired(newRecord)
+        } catch {
+            let message = "Paired, but the pairing record could not be saved: \(error.localizedDescription)"
+            lastMessage = message
+            state = .failed(message)
+        }
     }
 
     private func finishPairingCancelled(token: UUID, priorRecord: DevicePairingRecord?) {

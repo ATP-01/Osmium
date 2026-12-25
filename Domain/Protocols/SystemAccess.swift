@@ -46,6 +46,7 @@ enum SystemAccessError: Error, Equatable, Sendable {
     case closed
     case timedOut
     case missing
+    case alreadyExists
     case noSpace
     case posix(Int32)
 }
@@ -73,6 +74,8 @@ extension SystemAccessError: LocalizedError {
             return "The system did not answer in time."
         case .missing:
             return "The requested item does not exist."
+        case .alreadyExists:
+            return "An item with this name already exists."
         case .noSpace:
             return "The volume is out of space."
         case .posix(let code):
@@ -89,9 +92,17 @@ struct AccessEntry: Sendable {
 
 protocol AccessLease: WorkspaceFileSystemProtocol {
     var route: AccessRoute { get }
+    /// True once the lease expired or was closed; holders must re-acquire
+    /// instead of reusing a dead lease forever.
+    var isEnded: Bool { get async }
+    /// Moves a staged file onto a target that must not already exist.
+    /// Throws `.alreadyExists` instead of overwriting a file that appeared
+    /// after the caller checked.
+    func atomicCreateExclusive(stagedRelativePath: String, targetRelativePath: String) async throws
     var capabilities: [AccessAction: AccessCapability] { get async }
     func list() async throws -> [AccessEntry]
     func read(_ name: String) async throws -> Data
+    func createDirectory(name: String) async throws
     func close() async
 }
 

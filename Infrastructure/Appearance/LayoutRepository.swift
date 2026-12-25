@@ -496,6 +496,10 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
         )
     }
 
+    public func hasOriginalBaseline() async -> Bool {
+        (try? loadOriginalBaseline()) != nil
+    }
+
     public func restoreOriginal() async throws -> LayoutApplyReceipt {
         try await recorder.withLock(assetID: AppearanceAssetIDs.springBoardLayout) {
             try await self.restoreOriginalLocked()
@@ -546,7 +550,8 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
             note: "Restore original baseline IconState.plist",
             expectedPageCount: pageCount,
             expectedAppCount: appCount,
-            expectedWidgetCount: widgetCount
+            expectedWidgetCount: widgetCount,
+            deleteDesiredWhenTargetAbsent: true
         )
     }
 
@@ -563,7 +568,8 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
         note: String,
         expectedPageCount: Int,
         expectedAppCount: Int,
-        expectedWidgetCount: Int
+        expectedWidgetCount: Int,
+        deleteDesiredWhenTargetAbsent: Bool = false
     ) async throws -> LayoutApplyReceipt {
         let taskID = UUID()
 
@@ -589,6 +595,15 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
                     bytes: origDesiredBlob.bytes
                 )
             )
+        } else if deleteDesiredWhenTargetAbsent {
+            backupEntries.append(
+                VersionEntry(
+                    relativePath: Self.desiredIconStateFileName,
+                    existed: false,
+                    blobDigest: nil,
+                    bytes: 0
+                )
+            )
         }
 
         let backupVersion = try await recorder.recordVersion(
@@ -601,40 +616,7 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
             pinIfFirst: true
         )
 
-        // Pin original baseline once on first mutation.
-        if (try loadOriginalBaseline()) == nil {
-            try saveOriginalBaseline(
-                OriginalBaselineRecord(
-                    iconStateBlobDigest: origBlob.digest,
-                    desiredIconStateBlobDigest: origDesiredBlob.digest,
-                    pinnedVersionID: backupVersion.id,
-                    createdAt: Date()
-                )
-            )
-        }
-
         var autoSnapshotID: UUID?
-        if let autoLabel = recordAutoSnapshotLabel {
-            let origDict = try AppearanceFileIO.readPlistDictionary(
-                origRaw,
-                at: URL(fileURLWithPath: Self.iconStateFileName)
-            )
-            let origPages = (origDict["iconLists"] as? [[Any]])?.count ?? 0
-            let origApps = IconLayoutEngine.allAppMultiset(in: origDict).values.reduce(0, +)
-            let snap = LayoutSnapshot(
-                id: UUID(),
-                name: autoLabel,
-                createdAt: Date(),
-                pageCount: origPages,
-                appCount: origApps,
-                isAuto: true,
-                iconStateBlobDigest: origBlob.digest,
-                desiredIconStateBlobDigest: origDesiredBlob.digest,
-                versionID: backupVersion.id
-            )
-            try appendAutoSnapshot(snap)
-            autoSnapshotID = snap.id
-        }
 
         var journal = try await recorder.createPreparedJournal(
             taskID: taskID,
@@ -649,37 +631,36 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
             backupVersionID: backupVersion.id
         )
 
-        var wrotePrimary = false
+        let touched = AppearanceTouchedFlags()
         var syncedDesired = false
         let hook = beforeWriteHook
 
         do {
             try await recorder.transition(&journal, to: .writing)
 
-            let writeOutcome = try await authorizer.withAuthorizedRoot(for: .springBoard) { root -> (Bool, Bool) in
+            syncedDesired = try await authorizer.withAuthorizedRoot(for: .springBoard) { root -> Bool in
                 let iconURL = root.appendingPathComponent(Self.iconStateFileName)
                 let desiredURL = root.appendingPathComponent(Self.desiredIconStateFileName)
 
                 try hook?(Self.iconStateFileName)
+                touched.mark(Self.iconStateFileName)
                 try AppearanceFileIO.writeAtomicVerified(targetIconStateRaw, to: iconURL)
-                let primaryDone = true
 
-                var desiredDone = false
                 if let targetDesiredRaw {
-                    do {
-                        try hook?(Self.desiredIconStateFileName)
-                        try AppearanceFileIO.writeAtomicVerified(targetDesiredRaw, to: desiredURL)
-                        desiredDone = true
-                    } catch {
-                        // Roll back primary IconState.plist immediately if DesiredIconState sync fails.
-                        try? AppearanceFileIO.writeAtomicVerified(origRaw, to: iconURL)
-                        throw error
-                    }
+                    try hook?(Self.desiredIconStateFileName)
+                    touched.mark(Self.desiredIconStateFileName)
+                    try AppearanceFileIO.writeAtomicVerified(targetDesiredRaw, to: desiredURL)
+                    return true
                 }
-                return (primaryDone, desiredDone)
+                if deleteDesiredWhenTargetAbsent, origDesiredRaw != nil {
+                    // Baseline had no DesiredIconState; one created since
+                    // must not survive a restore-original.
+                    touched.mark(Self.desiredIconStateFileName)
+                    try AppearanceFileIO.removeIfPresent(at: desiredURL)
+                    return true
+                }
+                return false
             }
-            wrotePrimary = writeOutcome.0
-            syncedDesired = writeOutcome.1
 
             try await recorder.transition(&journal, to: .verifying)
 
@@ -693,6 +674,13 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
                 guard actual == targetBlob.digest else {
                     throw AppearanceError.ioFailed("IconState.plist SHA-256 mismatch after write.")
                 }
+                if deleteDesiredWhenTargetAbsent, targetDesiredRaw == nil,
+                   origDesiredRaw != nil {
+                    let desiredURL = root.appendingPathComponent(Self.desiredIconStateFileName)
+                    guard try AppearanceFileIO.readOptional(at: desiredURL) == nil else {
+                        throw AppearanceError.ioFailed("DesiredIconState.plist still present after restore-original.")
+                    }
+                }
                 if targetDesiredRaw != nil, let expectedDesired = targetDesiredBlob.digest {
                     let desiredURL = root.appendingPathComponent(Self.desiredIconStateFileName)
                     guard let rereadDesired = try AppearanceFileIO.readOptional(at: desiredURL) else {
@@ -704,6 +692,44 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
                 }
                 return actual
             }
+
+            // Records/metadata move only after verification, so a
+            // failed write never leaves them describing a state that
+            // was rolled back.
+            // Pin original baseline once on first mutation.
+            if (try loadOriginalBaseline()) == nil {
+                try saveOriginalBaseline(
+                    OriginalBaselineRecord(
+                        iconStateBlobDigest: origBlob.digest,
+                        desiredIconStateBlobDigest: origDesiredBlob.digest,
+                        pinnedVersionID: backupVersion.id,
+                        createdAt: Date()
+                    )
+                )
+            }
+
+            if let autoLabel = recordAutoSnapshotLabel {
+                let origDict = try AppearanceFileIO.readPlistDictionary(
+                    origRaw,
+                    at: URL(fileURLWithPath: Self.iconStateFileName)
+                )
+                let origPages = (origDict["iconLists"] as? [[Any]])?.count ?? 0
+                let origApps = IconLayoutEngine.allAppMultiset(in: origDict).values.reduce(0, +)
+                let snap = LayoutSnapshot(
+                    id: UUID(),
+                    name: autoLabel,
+                    createdAt: Date(),
+                    pageCount: origPages,
+                    appCount: origApps,
+                    isAuto: true,
+                    iconStateBlobDigest: origBlob.digest,
+                    desiredIconStateBlobDigest: origDesiredBlob.digest,
+                    versionID: backupVersion.id
+                )
+                try appendAutoSnapshot(snap)
+                autoSnapshotID = snap.id
+            }
+
 
             var commitEntries = [
                 VersionEntry(
@@ -717,7 +743,7 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
                 commitEntries.append(
                     VersionEntry(
                         relativePath: Self.desiredIconStateFileName,
-                        existed: true,
+                        existed: targetDesiredRaw != nil,
                         blobDigest: targetDesiredBlob.digest,
                         bytes: targetDesiredBlob.bytes
                     )
@@ -749,14 +775,14 @@ public actor LayoutRepository: LayoutRepositoryProtocol {
         } catch {
             try? await recorder.transition(&journal, to: .rollingBack, errorMessage: error.localizedDescription)
             var rollbackFailedMessage: String?
-            if wrotePrimary {
-                // Capture the flag immutably before the nonisolated rollback closure.
-                let restoreDesired = syncedDesired
+            if !touched.isEmpty {
                 do {
                     try await authorizer.withAuthorizedRoot(for: .springBoard) { root in
-                        let iconURL = root.appendingPathComponent(Self.iconStateFileName)
-                        try AppearanceFileIO.writeAtomicVerified(origRaw, to: iconURL)
-                        if restoreDesired {
+                        if touched.contains(Self.iconStateFileName) {
+                            let iconURL = root.appendingPathComponent(Self.iconStateFileName)
+                            try AppearanceFileIO.writeAtomicVerified(origRaw, to: iconURL)
+                        }
+                        if touched.contains(Self.desiredIconStateFileName) {
                             let desiredURL = root.appendingPathComponent(Self.desiredIconStateFileName)
                             if let origDesiredRaw {
                                 try AppearanceFileIO.writeAtomicVerified(origDesiredRaw, to: desiredURL)

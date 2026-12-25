@@ -22,6 +22,9 @@ public enum RecoveryDiagnosis: String, Codable, Sendable, Hashable {
     case untouched
     case alreadyCommitted
     case externalModification
+    /// Journal belongs to a privileged/module target the generic local
+    /// recovery cannot read or write; surfaced for manual resolution.
+    case nonLocalScope
 }
 
 public enum ManualRecoveryChoice: String, Codable, Sendable, Hashable {

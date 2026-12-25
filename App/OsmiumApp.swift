@@ -2,15 +2,34 @@ import SwiftUI
 
 @main
 public struct OsmiumApp: App {
-    @State private var container = AppContainer.makeDefault(
-        walletRootAccess: SystemWalletRootAccess(),
-        systemAccess: LiveSystemTweakAccessProvider(),
-        appearanceAuthorization: SystemAppearanceAuthorizationProvider()
-    )
+    @State private var container: AppContainer
     @State private var router = AppRouter()
     @AppStorage("osmium.appearance") private var appearanceRaw: String = AppAppearance.system.rawValue
 
-    public init() {}
+    public init() {
+        _container = State(initialValue: Self.makeContainer())
+    }
+
+    /// Built outside the stored-property initializer: passing four freshly
+    /// constructed providers straight into `makeDefault`'s optional
+    /// existential parameters there crashes the Swift 6.1.2 frontend in
+    /// SILGen (existential erasure inside stored-property initialization).
+    /// Pre-erasing each provider into an explicitly typed local keeps the
+    /// call itself trivial. Behavior is unchanged.
+    @MainActor
+    private static func makeContainer() -> AppContainer {
+        let walletRootAccess: (any WalletPassesRootAccess)? = SystemWalletRootAccess()
+        let systemAccess: (any SystemTweakAccessProvider)? = LiveSystemTweakAccessProvider()
+        let appearanceAuthorization: (any AppearanceAuthorizationProvider)? =
+            SystemAppearanceAuthorizationProvider()
+        let appRootAccessProvider: (any AppRootAccessProvider)? = SystemAppRootAccessProvider()
+        return AppContainer.makeDefault(
+            walletRootAccess: walletRootAccess,
+            systemAccess: systemAccess,
+            appearanceAuthorization: appearanceAuthorization,
+            appRootAccessProvider: appRootAccessProvider
+        )
+    }
 
     private var appearance: AppAppearance {
         AppAppearance(rawValue: appearanceRaw) ?? .system
@@ -18,8 +37,21 @@ public struct OsmiumApp: App {
 
     public var body: some Scene {
         WindowGroup {
-            RootView(container: container, router: router)
+            ThemedRootView(container: container, router: router)
                 .preferredColorScheme(appearance.colorScheme)
         }
+    }
+}
+
+/// Applies the active theme's accent color app-wide. Reads the container's
+/// observable `activeTheme`, refreshed on bootstrap and on theme Apply.
+private struct ThemedRootView: View {
+    let container: AppContainer
+    let router: AppRouter
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        RootView(container: container, router: router)
+            .tint(container.activeTheme?.accentColor(dark: colorScheme == .dark))
     }
 }

@@ -41,6 +41,15 @@ public struct HexEditorPage: View {
                 }
             }
 
+            if let failure = model.refreshFailure {
+                Section("common.error") {
+                    Text(failure)
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("files.editor.refreshError")
+                }
+            }
+
             if let success = model.controller.successMessage {
                 Section {
                     Label(success, systemImage: "checkmark.seal.fill")
@@ -96,6 +105,13 @@ public struct HexEditorPage: View {
                         .accessibilityIdentifier("files.editor.hexJumpGo")
                 }
 
+                if let message = model.jumpMessage {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("files.editor.hexJumpMessage")
+                }
+
                 HStack {
                     Button("editor.hex.page.previous") { model.goToPage(model.pageIndex - 1) }
                         .disabled(model.pageIndex == 0)
@@ -127,7 +143,7 @@ public struct HexEditorPage: View {
 
                 HStack {
                     Button("editor.hex.search.run") {
-                        Task { await model.search() }
+                        Task { await model.search(from: 0) }
                     }
                     .accessibilityIdentifier("files.editor.hexSearchRun")
                     Button("editor.hex.search.next") {

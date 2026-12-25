@@ -7,6 +7,24 @@ import ImageIO
 import UniformTypeIdentifiers
 
 public enum WallpaperPackages {
+    /// Display name for an imported pack file. Picked files are copied into
+    /// the imports folder as `<UUID>-<original name>` for collision safety;
+    /// that storage prefix must not leak into the pack's user-visible name.
+    public static func displayName(fromFileName fileName: String) -> String {
+        let base = (fileName as NSString).deletingPathExtension
+        // "<36-char UUID>-<rest>"
+        if base.count > 37 {
+            let prefix = String(base.prefix(36))
+            let separatorIndex = base.index(base.startIndex, offsetBy: 36)
+            if base[separatorIndex] == "-", UUID(uuidString: prefix) != nil {
+                let stripped = String(base[base.index(after: separatorIndex)...])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !stripped.isEmpty { return stripped }
+            }
+        }
+        return base
+    }
+
     private static let containers = Set([
         "descriptor",
         "descriptors",
@@ -233,7 +251,7 @@ public actor WallpaperPackageEngine: WallpaperPackageEngineProtocol {
         try SafeZipArchive.extract(sourceURL, into: temporary)
         return try await importDescriptors(
             in: temporary,
-            name: sourceURL.deletingPathExtension().lastPathComponent,
+            name: WallpaperPackages.displayName(fromFileName: sourceURL.lastPathComponent),
             id: id
         )
     }
@@ -325,6 +343,41 @@ public actor WallpaperPackageEngine: WallpaperPackageEngineProtocol {
         let initialPack = try loadPack(id)
         let assetID = AppearanceAssetIDs.wallpaperPack(id: id)
         if !initialPack.installations.isEmpty {
+            // Repeat Apply is not a shortcut to a fabricated receipt: every
+            // recorded installation must still exist in the PosterBoard
+            // container with exactly the descriptor tree hashes captured at
+            // install time (and matching a descriptor in the local pack),
+            // and PosterBoard is really refreshed again. Any drift throws
+            // instead of reporting the pack as applied.
+            let packFolder = folder(for: id)
+            // Immutable: captured by the @Sendable authorized-root closure below.
+            let descriptorTrees: [[String: String]] = try initialPack.descriptors.map { descriptor in
+                guard UUID(uuidString: descriptor.folder) != nil else {
+                    throw AppearanceError.unsafePath(descriptor.folder)
+                }
+                let source = try CustomizationFiles.checked(descriptor.folder, in: packFolder)
+                return try CustomizationFiles.tree(source)
+            }
+            let installations = initialPack.installations
+            let defaultsStorage = posterBoardDefaultsStorage
+            let currentDevice = deviceID
+            try await authorizer.withAuthorizedRoot(for: .posterBoardContainer) { root in
+                for entry in installations {
+                    guard entry.committed, descriptorTrees.contains(entry.files) else {
+                        throw AppearanceError.externalModificationDetected(entry.relative)
+                    }
+                    let url = try Self.installationURL(entry.relative, root: root)
+                    guard FileManager().fileExists(atPath: url.path),
+                          try CustomizationFiles.tree(url) == entry.files else {
+                        throw AppearanceError.externalModificationDetected(entry.relative)
+                    }
+                }
+                _ = try Self.refreshPosterBoard(
+                    root: root,
+                    defaultsStorage: defaultsStorage,
+                    device: currentDevice
+                )
+            }
             let latestVersion = try await recorder.persistence.versionStore.latestVersion(for: assetID)
             return WallpaperApplyReceipt(
                 pack: initialPack,
@@ -538,6 +591,7 @@ public actor WallpaperPackageEngine: WallpaperPackageEngineProtocol {
 
         if !installations.isEmpty {
             let immutableInstallations = installations
+            let defaultsStorage = posterBoardDefaultsStorage
             try await authorizer.withAuthorizedRoot(for: .posterBoardContainer) { root in
                 let fm = FileManager()
                 // Validate EVERY installed descriptor tree hash before deleting the first one.
@@ -552,6 +606,23 @@ public actor WallpaperPackageEngine: WallpaperPackageEngineProtocol {
                 for entry in immutableInstallations {
                     try Self.removeInstallation(entry, root: root)
                 }
+                // Verify absence, then refresh PosterBoard so it drops
+                // the removed descriptors instead of serving them stale.
+                for entry in immutableInstallations {
+                    for url in [
+                        try Self.installationURL(entry.relative, root: root),
+                        try Self.stageURL(entry.relative, root: root)
+                    ] where fm.fileExists(atPath: url.path) {
+                        throw AppearanceError.ioFailed(
+                            "Wallpaper descriptor still present after uninstall: \(entry.relative)"
+                        )
+                    }
+                }
+                _ = try Self.refreshPosterBoard(
+                    root: root,
+                    defaultsStorage: defaultsStorage,
+                    device: currentDevice
+                )
             }
         }
 
@@ -564,9 +635,9 @@ public actor WallpaperPackageEngine: WallpaperPackageEngineProtocol {
         if fm.fileExists(atPath: recordsURL.path) {
             try fm.removeItem(at: recordsURL)
         }
-        if hasImport {
-            try fm.removeItem(at: directory)
-        }
+        // Uninstall removes only the installed descriptors from the device
+        // container. The local imported package stays in the library so it
+        // can be re-applied; deleting it is the separate delete-local action.
         return try await listWallpapers()
     }
 
@@ -634,7 +705,31 @@ public actor WallpaperPackageEngine: WallpaperPackageEngineProtocol {
         do {
             try await recorder.transition(&journal, to: .writing)
 
-            // Validate and uninstall deleted packs first.
+            // Validate EVERY pack (owned and deleted-pack leftovers)
+            // before deleting any of them, so one externally modified
+            // descriptor cannot leave a half-restored state.
+            var leftoverInstallations: [WallpaperInstallation] = []
+            for id in leftover.owned {
+                for pack in try installationRecords(id).map({ try decodePack($0, id: id) }) {
+                    leftoverInstallations.append(contentsOf: pack.installations)
+                }
+            }
+            let allInstallations = owned.flatMap(\.installations) + leftoverInstallations
+            if !allInstallations.isEmpty {
+                try await authorizer.withAuthorizedRoot(for: .posterBoardContainer) { root in
+                    let fm = FileManager()
+                    for entry in allInstallations {
+                        let url = try Self.installationURL(entry.relative, root: root)
+                        if fm.fileExists(atPath: url.path),
+                           entry.committed,
+                           try CustomizationFiles.tree(url) != entry.files {
+                            throw AppearanceError.externalModificationDetected(entry.relative)
+                        }
+                    }
+                }
+            }
+
+            // Uninstall deleted packs first.
             for id in leftover.owned {
                 _ = try await removeWallpaper(id: id)
             }
@@ -665,6 +760,27 @@ public actor WallpaperPackageEngine: WallpaperPackageEngineProtocol {
                 if writer.hasOriginals {
                     try writer.restore()
                 }
+                // Verify the owned descriptors are gone, then refresh
+                // PosterBoard. Refresh runs before Originals.plist is
+                // deleted so it cannot recreate a restorable journal
+                // entry for the just-restored defaults.
+                for pack in owned {
+                    for entry in pack.installations {
+                        for url in [
+                            try Self.installationURL(entry.relative, root: root),
+                            try Self.stageURL(entry.relative, root: root)
+                        ] where fm.fileExists(atPath: url.path) {
+                            throw AppearanceError.ioFailed(
+                                "Wallpaper descriptor still present after restore: \(entry.relative)"
+                            )
+                        }
+                    }
+                }
+                _ = try Self.refreshPosterBoard(
+                    root: root,
+                    defaultsStorage: defaultsStorage,
+                    device: currentDevice
+                )
                 let originalsURL = defaultsStorage.appendingPathComponent("Originals.plist")
                 if fm.fileExists(atPath: originalsURL.path) {
                     try fm.removeItem(at: originalsURL)

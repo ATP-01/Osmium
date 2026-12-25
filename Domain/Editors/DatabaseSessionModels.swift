@@ -121,17 +121,23 @@ public struct SQLiteSaveReceipt: Sendable, Equatable {
     public let backupDirectoryURL: URL?
     public let logicalBackupMainURL: URL?
     public let commitReceipt: EditorCommitReceipt?
+    /// Set when the database was installed and verified but the journal /
+    /// version record could not be completed. The save still counts as
+    /// saved; this is surfaced instead of reporting a plain failure.
+    public let journalErrorMessage: String?
 
     public init(
         newSourceState: SQLiteSourceState,
         backupDirectoryURL: URL?,
         logicalBackupMainURL: URL?,
-        commitReceipt: EditorCommitReceipt? = nil
+        commitReceipt: EditorCommitReceipt? = nil,
+        journalErrorMessage: String? = nil
     ) {
         self.newSourceState = newSourceState
         self.backupDirectoryURL = backupDirectoryURL
         self.logicalBackupMainURL = logicalBackupMainURL
         self.commitReceipt = commitReceipt
+        self.journalErrorMessage = journalErrorMessage
     }
 }
 

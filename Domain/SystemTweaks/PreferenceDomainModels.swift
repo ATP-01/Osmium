@@ -292,7 +292,8 @@ public enum PreferenceCatalog {
             domain: .globalPreferences,
             group: "Status Bar",
             title: "Freeze the Clock icon second hand",
-            detail: "Stops the live second hand on the Clock app icon."
+            detail: "Stops the live second hand on the Clock app icon.",
+            companionDomains: [.springboard]
         ),
         // Notifications
         PreferenceTweakDescriptor(

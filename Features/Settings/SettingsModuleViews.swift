@@ -262,7 +262,7 @@ public struct PairingDiagnosticsModuleView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                if let actionError = model.actionError {
+                if let actionError = model.actionError, actionError != model.sessionMessage {
                     Text(actionError)
                         .font(.footnote)
                         .foregroundStyle(.red)
@@ -286,7 +286,7 @@ public struct PairingDiagnosticsModuleView: View {
                     } label: {
                         Label("diagnostics.action.start_pairing", systemImage: "link.badge.plus")
                     }
-                    .disabled(model.isPairingActionRunning)
+                    .disabled(model.isPairingActionRunning || !model.backendAvailable)
                     .accessibilityIdentifier("diagnostics.startPairing")
                 }
 
@@ -295,21 +295,21 @@ public struct PairingDiagnosticsModuleView: View {
                 } label: {
                     Label("diagnostics.action.import_classic", systemImage: "doc.badge.plus")
                 }
-                .disabled(model.isPairingActionRunning)
+                .disabled(model.isPairingActionRunning || model.isPairingActive)
                 .accessibilityIdentifier("diagnostics.importClassic")
 
                 if model.hasClassicPairing {
                     Button("diagnostics.action.remove_classic", role: .destructive) {
                         Task { await model.removeClassicPairing() }
                     }
-                    .disabled(model.isPairingActionRunning)
+                    .disabled(model.isPairingActionRunning || model.isPairingActive)
                 }
 
                 if model.record != nil || model.hasClassicPairing {
                     Button("diagnostics.action.forget_pairing", role: .destructive) {
                         showForgetConfirmation = true
                     }
-                    .disabled(model.isPairingActionRunning)
+                    .disabled(model.isPairingActionRunning || model.isPairingActive)
                 }
 
                 Button {
@@ -462,10 +462,25 @@ public struct ShortcutsShareModuleView: View {
                     get: { model.draftPolicy.allowBadgeControl },
                     set: { model.draftPolicy.allowBadgeControl = $0 }
                 ))
+                .disabled(!model.backendAvailability.badges)
+                .accessibilityIdentifier("shortcuts.allowBadge")
+                if !model.backendAvailability.badges {
+                    Text("shortcuts.allow_badge.unavailable")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 Toggle("shortcuts.allow_refresh", isOn: Binding(
                     get: { model.draftPolicy.allowSpringBoardRefresh },
                     set: { model.draftPolicy.allowSpringBoardRefresh = $0 }
                 ))
+                .disabled(!model.backendAvailability.springBoardRefresh)
+                .accessibilityIdentifier("shortcuts.allowRefresh")
+                if !model.backendAvailability.springBoardRefresh {
+                    Text("shortcuts.allow_refresh.unavailable")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("shortcuts.allowRefresh.unavailable")
+                }
                 LabeledContent(
                     "shortcuts.request_timeout",
                     value: "\(Int(model.draftPolicy.maxWaitInterval)) s"
@@ -568,6 +583,12 @@ public struct ShortcutsShareModuleView: View {
             }
 
             Section {
+                if !model.isInboxAvailable {
+                    Label("shortcuts.inbox.unavailable", systemImage: "tray.slash")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("shortcuts.inboxUnavailable")
+                }
                 if model.isImportingAttachment {
                     Button("shortcuts.inbox.cancel_import", role: .cancel) {
                         model.cancelAttachmentImport()
@@ -579,7 +600,7 @@ public struct ShortcutsShareModuleView: View {
                     } label: {
                         Label("shortcuts.inbox.add", systemImage: "square.and.arrow.down")
                     }
-                    .disabled(model.isRunningAction || model.isRefreshingInbox)
+                    .disabled(model.isRunningAction || model.isRefreshingInbox || !model.isInboxAvailable)
                     .accessibilityIdentifier("shortcuts.addAttachment")
                 }
 
@@ -591,7 +612,7 @@ public struct ShortcutsShareModuleView: View {
                     } label: {
                         Label("common.refresh", systemImage: "arrow.clockwise")
                     }
-                    .disabled(model.isRunningAction)
+                    .disabled(model.isRunningAction || !model.isInboxAvailable)
                     .accessibilityIdentifier("shortcuts.refreshInbox")
                 }
 

@@ -298,10 +298,31 @@ public enum IntentPathValidator {
             && !name.contains("\0")
     }
 
+    /// Resolves symlinks in the longest existing prefix of `path` and
+    /// re-appends the non-existent remainder, so a destination that does
+    /// not exist yet is still checked through its parent symlink chain.
+    public static func resolvedPath(_ path: String) -> String {
+        var existing = URL(fileURLWithPath: path)
+        var remainder: [String] = []
+        while !FileManager.default.fileExists(atPath: existing.path),
+              existing.path != "/" {
+            remainder.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
+        }
+        var resolved = existing.resolvingSymlinksInPath()
+        for component in remainder {
+            resolved = resolved.appendingPathComponent(component)
+        }
+        return canonicalVarPath(resolved.path)
+    }
+
     /// Blocks access to the app's own home container outside its `Documents` folder.
+    /// Symlinks are resolved first: a link outside the container that
+    /// points into it is forbidden, and a destination under a symlinked
+    /// parent is checked by where it would actually land.
     public static func isForbiddenPrivateContainerPath(_ path: String, appHomeDirectory: String) -> Bool {
         let canonicalHome = canonicalVarPath(URL(fileURLWithPath: appHomeDirectory).resolvingSymlinksInPath().path)
-        let canonicalGiven = canonicalVarPath(path)
+        let canonicalGiven = resolvedPath(path)
         guard !canonicalHome.isEmpty, !canonicalGiven.isEmpty else { return false }
         if canonicalGiven == canonicalHome { return true }
         let homePrefix = canonicalHome.hasSuffix("/") ? canonicalHome : canonicalHome + "/"

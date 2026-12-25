@@ -171,4 +171,21 @@ final class SystemTweakEditorTests: XCTestCase {
         XCTAssertTrue(text.contains(tweakString("tweaks.activation.restart_only")))
         XCTAssertFalse(text.contains(ActivationRequirement.respring.pendingText))
     }
+
+    func testSpringBoardKeysCarrySpringBoardCompanion() {
+        // Every SB* catalog key must write the springboard domain as a
+        // companion; a Global-only SB key is invisible to SpringBoard.
+        let sbItems = PreferenceCatalog.tweaks.filter { $0.key.hasPrefix("SB") }
+        XCTAssertFalse(sbItems.isEmpty)
+        for item in sbItems {
+            XCTAssertTrue(
+                item.domain == .springboard || item.companionDomains.contains(.springboard),
+                "\(item.key) lacks the springboard companion domain"
+            )
+        }
+        let clock = PreferenceCatalog.tweaks.first {
+            $0.key == "SBDisableClockIconSecondsHand"
+        }
+        XCTAssertEqual(clock?.companionDomains, [.springboard])
+    }
 }

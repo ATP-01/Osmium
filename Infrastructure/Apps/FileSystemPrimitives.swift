@@ -984,6 +984,8 @@ public enum SafeTreeOperations {
         public let deletedItems: Int
         public let failedPaths: [String]
         public let cancelled: Bool
+        /// Items kept because they were modified after the scan cutoff.
+        public var skippedNewerItems: Int = 0
     }
 
     /// Empties all contents inside `directoryPath` (keeping the directory itself and any `protectedTopLevel` names) without following symlinks.
@@ -992,7 +994,8 @@ public enum SafeTreeOperations {
         expectedDevice: UInt64? = nil,
         expectedInode: UInt64? = nil,
         protectedTopLevel: Set<String> = [AppPathSafety.containerMetadataFileName],
-        cancellation: AppCancellationToken? = nil
+        cancellation: AppCancellationToken? = nil,
+        skipModifiedAfter: Date? = nil
     ) throws -> PurgeOutcome {
         let canonical = AppPathSafety.canonicalPath(directoryPath)
         guard AppPathSafety.hasNoSymlinkAncestry(canonical, allowMissingFinal: false) else {
@@ -1023,6 +1026,7 @@ public enum SafeTreeOperations {
         var failedPaths: [String] = []
         var seenIdentities = Set<FileIdentityKey>()
         var wasCancelled = false
+        var skippedNewer = 0
 
         purgeOpenDirectory(
             fd: rootFD,
@@ -1034,7 +1038,9 @@ public enum SafeTreeOperations {
             deletedCount: &deletedCount,
             failedPaths: &failedPaths,
             cancellation: cancellation,
-            wasCancelled: &wasCancelled
+            wasCancelled: &wasCancelled,
+            skipModifiedAfter: skipModifiedAfter,
+            skippedNewer: &skippedNewer
         )
 
         return PurgeOutcome(
@@ -1042,7 +1048,8 @@ public enum SafeTreeOperations {
             deletedAllocatedBytes: deletedAllocated,
             deletedItems: deletedCount,
             failedPaths: failedPaths,
-            cancelled: wasCancelled
+            cancelled: wasCancelled,
+            skippedNewerItems: skippedNewer
         )
     }
 
@@ -1056,7 +1063,9 @@ public enum SafeTreeOperations {
         deletedCount: inout Int,
         failedPaths: inout [String],
         cancellation: AppCancellationToken?,
-        wasCancelled: inout Bool
+        wasCancelled: inout Bool,
+        skipModifiedAfter: Date? = nil,
+        skippedNewer: inout Int
     ) {
         guard let stream = Darwin.fdopendir(fd) else {
             Darwin.close(fd)
@@ -1086,6 +1095,16 @@ public enum SafeTreeOperations {
                     failedPaths.append(childPath)
                 }
             case .success(let st):
+                let modifiedAfterCutoff = skipModifiedAfter.map { cutoff in
+                    Double(st.mtimeSec) + Double(st.mtimeNsec) / 1e9
+                        > cutoff.timeIntervalSince1970
+                } ?? false
+                if !st.isDirectory, modifiedAfterCutoff {
+                    // Created/modified after the scan: not part of what
+                    // the user reviewed, keep it.
+                    skippedNewer += 1
+                    continue
+                }
                 if st.isDirectory {
                     let childFD = name.withCString { Darwin.openat(dirFD, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
                     if childFD < 0 {
@@ -1094,6 +1113,7 @@ public enum SafeTreeOperations {
                         }
                         continue
                     }
+                    let skippedBefore = skippedNewer
                     purgeOpenDirectory(
                         fd: childFD,
                         displayPath: childPath,
@@ -1104,9 +1124,17 @@ public enum SafeTreeOperations {
                         deletedCount: &deletedCount,
                         failedPaths: &failedPaths,
                         cancellation: cancellation,
-                        wasCancelled: &wasCancelled
+                        wasCancelled: &wasCancelled,
+                        skipModifiedAfter: skipModifiedAfter,
+                        skippedNewer: &skippedNewer
                     )
                     if wasCancelled { return }
+                    if modifiedAfterCutoff || skippedNewer > skippedBefore {
+                        // Directory itself or something inside it is newer
+                        // than the scan; keep the directory.
+                        if modifiedAfterCutoff { skippedNewer += 1 }
+                        continue
+                    }
                     let rc = name.withCString { Darwin.unlinkat(dirFD, $0, AT_REMOVEDIR) }
                     if rc == 0 {
                         deletedCount += 1

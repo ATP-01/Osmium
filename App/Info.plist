@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Partial Info.plist merged into the generated one (GENERATE_INFOPLIST_FILE=YES).
+     Keys here are the ones Xcode's INFOPLIST_KEY_* generation cannot express:
+     local-network privacy for the Bonjour pairable-host advertiser used by
+     on-device pairing (see Native/DeviceConsole/INTEGRATION.md). -->
+<plist version="1.0">
+<dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Osmium advertises a pairable host on your local network so this device can pair with itself for diagnostics and notification sound capture.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_remotepairing-pairable-host._tcp</string>
+	</array>
+</dict>
+</plist>

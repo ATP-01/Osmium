@@ -125,11 +125,15 @@ enum AppearanceVerifyFailure: LocalizedError, Sendable {
 // MARK: - Shared Chrome
 
 struct AppearanceAuthorizationRow: View {
+    /// Module-specific identifier so UI tests (and VoiceOver users) can
+    /// tell which module is unavailable without privileged access.
+    var identifier: String = "appearance.authorization"
+
     var body: some View {
         Section {
             Label(appearanceString("appearance.authorization.required"), systemImage: "lock.fill")
                 .foregroundStyle(StatusTone.warning.foregroundColor)
-                .accessibilityIdentifier("appearance.authorization")
+                .accessibilityIdentifier(identifier)
             Text(appearanceString("appearance.authorization.instructions"))
                 .font(.footnote)
                 .foregroundStyle(.secondary)

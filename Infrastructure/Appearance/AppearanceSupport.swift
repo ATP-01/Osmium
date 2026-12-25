@@ -78,75 +78,106 @@ enum AppearanceFileIO {
         return data
     }
 
-    /// Atomically stages, fsyncs, renames, and independently rereads + verifies SHA-256 on disk.
+    /// Writes and independently rereads + verifies SHA-256 on disk.
+    ///
+    /// An existing destination is overwritten in place, preserving its
+    /// inode, mode and owner: a staged temp file + rename in a privileged
+    /// directory is not always covered by the granted extension and
+    /// replaces the file SpringBoard/PosterBoard is watching. A new
+    /// destination is created exclusively, then written in place.
+    /// Callers journal and back up before calling, which is what makes
+    /// the non-atomic in-place write recoverable.
     static func writeAtomicVerified(_ data: Data, to destinationURL: URL) throws {
         let fm = FileManager()
         let parent = destinationURL.deletingLastPathComponent()
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
 
-        let expectedHash = sha256Hex(data)
-        let tempURL = parent.appendingPathComponent(".osmium-tmp-\(UUID().uuidString)")
-        do {
-            try writeAndSyncNewFile(data, to: tempURL)
-            try atomicRename(from: tempURL, to: destinationURL)
-        } catch {
-            try? fm.removeItem(at: tempURL)
-            throw error
+        var st = stat()
+        let exists = destinationURL.withUnsafeFileSystemRepresentation { ptr -> Bool in
+            guard let ptr else { return false }
+            return Darwin.lstat(ptr, &st) == 0
         }
-
-        let reread = try Data(contentsOf: destinationURL, options: .uncached)
-        let actualHash = sha256Hex(reread)
-        guard reread.count == data.count, actualHash == expectedHash else {
+        if exists {
+            guard (st.st_mode & S_IFMT) == S_IFREG else {
+                throw AppearanceError.unsafePath(destinationURL.path)
+            }
+            try writeInPlaceVerified(data, to: destinationURL)
+            return
+        }
+        // Create-then-in-place: O_EXCL so a file that appeared meanwhile
+        // is never clobbered, then the same verified in-place write.
+        let fd = destinationURL.withUnsafeFileSystemRepresentation { ptr -> Int32 in
+            guard let ptr else { return -1 }
+            return Darwin.open(ptr, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        }
+        guard fd >= 0 else {
+            let code = errno
+            if code == EEXIST {
+                try writeInPlaceVerified(data, to: destinationURL)
+                return
+            }
             throw AppearanceError.ioFailed(
-                "Post-write verification mismatch for \(destinationURL.lastPathComponent) (expected \(expectedHash.prefix(12)), actual \(actualHash.prefix(12)))."
+                "create(\(destinationURL.lastPathComponent)): \(String(cString: strerror(code)))"
             )
         }
+        Darwin.close(fd)
+        try writeInPlaceVerified(data, to: destinationURL)
     }
 
-    /// Overwrites an existing file in place (`O_WRONLY | O_TRUNC` + full write loop + `fsync`)
-    /// and independently rereads + verifies SHA-256 on disk.
+    /// Overwrites an existing file in place (same inode/mode/owner, no
+    /// symlink following) and independently rereads + verifies SHA-256.
     static func writeInPlaceVerified(_ data: Data, to targetURL: URL) throws {
         let expectedHash = sha256Hex(data)
         let fd = targetURL.withUnsafeFileSystemRepresentation { pathPtr -> Int32 in
             guard let pathPtr else { return -1 }
-            return Darwin.open(pathPtr, O_WRONLY | O_TRUNC)
+            return Darwin.open(pathPtr, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
         }
         guard fd >= 0 else {
             let code = errno
             throw AppearanceError.ioFailed("open(\(targetURL.lastPathComponent)): \(String(cString: strerror(code)))")
         }
 
-        var writeError: Error?
+        var failure: Error?
         data.withUnsafeBytes { rawBuffer in
             guard let base = rawBuffer.baseAddress else { return }
             var offset = 0
             while offset < rawBuffer.count {
-                let written = Darwin.write(fd, base.advanced(by: offset), rawBuffer.count - offset)
+                let written = Darwin.pwrite(
+                    fd,
+                    base.advanced(by: offset),
+                    rawBuffer.count - offset,
+                    off_t(offset)
+                )
                 if written < 0 {
                     let code = errno
                     if code == EINTR { continue }
-                    writeError = AppearanceError.ioFailed(
+                    failure = AppearanceError.ioFailed(
                         "write(\(targetURL.lastPathComponent)): \(String(cString: strerror(code)))"
                     )
                     break
                 }
                 if written == 0 {
-                    writeError = AppearanceError.ioFailed("Short write (0 bytes) on \(targetURL.lastPathComponent).")
+                    failure = AppearanceError.ioFailed("Short write (0 bytes) on \(targetURL.lastPathComponent).")
                     break
                 }
                 offset += written
             }
         }
-
-        let syncResult = Darwin.fsync(fd)
-        let closeResult = Darwin.close(fd)
-
-        if let writeError {
-            throw writeError
-        }
-        if syncResult != 0 {
+        if failure == nil, Darwin.ftruncate(fd, off_t(data.count)) != 0 {
             let code = errno
-            throw AppearanceError.ioFailed("fsync(\(targetURL.lastPathComponent)): \(String(cString: strerror(code)))")
+            failure = AppearanceError.ioFailed(
+                "ftruncate(\(targetURL.lastPathComponent)): \(String(cString: strerror(code)))"
+            )
+        }
+        if failure == nil, Darwin.fsync(fd) != 0 {
+            let code = errno
+            failure = AppearanceError.ioFailed(
+                "fsync(\(targetURL.lastPathComponent)): \(String(cString: strerror(code)))"
+            )
+        }
+        let closeResult = Darwin.close(fd)
+        if let failure {
+            throw failure
         }
         if closeResult != 0 {
             let code = errno
@@ -182,32 +213,31 @@ enum AppearanceFileIO {
         return decoder
     }
 
-    private static func writeAndSyncNewFile(_ data: Data, to fileURL: URL) throws {
-        let fm = FileManager()
-        guard fm.createFile(atPath: fileURL.path, contents: nil) else {
-            throw AppearanceError.ioFailed("Failed to create temporary file \(fileURL.lastPathComponent).")
-        }
-        let handle = try FileHandle(forWritingTo: fileURL)
-        defer { try? handle.close() }
-        try handle.write(contentsOf: data)
-        try handle.synchronize()
+}
+
+/// Per-file touched markers shared with an authorized-root closure, so
+/// rollback knows exactly which files were attempted even when the
+/// closure throws partway through. Flags are set before each write.
+final class AppearanceTouchedFlags: @unchecked Sendable {
+    private let lock = NSLock()
+    private var names: Set<String> = []
+
+    func mark(_ name: String) {
+        lock.lock()
+        names.insert(name)
+        lock.unlock()
     }
 
-    private static func atomicRename(from sourceURL: URL, to destinationURL: URL) throws {
-        let result: Int32 = sourceURL.withUnsafeFileSystemRepresentation { src in
-            destinationURL.withUnsafeFileSystemRepresentation { dst in
-                guard let src, let dst else { return -1 }
-                return Darwin.rename(src, dst)
-            }
-        }
-        if result != 0 {
-            let code = errno
-            throw AppearanceError.ioFailed("rename(\(destinationURL.lastPathComponent)): \(String(cString: strerror(code)))")
-        }
-        if let handle = try? FileHandle(forReadingFrom: destinationURL) {
-            _ = Darwin.fsync(handle.fileDescriptor)
-            try? handle.close()
-        }
+    func contains(_ name: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return names.contains(name)
+    }
+
+    var isEmpty: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return names.isEmpty
     }
 }
 

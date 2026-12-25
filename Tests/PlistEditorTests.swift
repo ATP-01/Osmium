@@ -269,4 +269,29 @@ final class PlistEditorTests: XCTestCase {
         let decoded = try services.documentCodec.decodePlist(from: encoded)
         XCTAssertEqual(decoded.root, .dictionary(["big": .unsignedInteger(UInt64.max)]))
     }
+
+    @MainActor
+    func testAddDictionaryChildRefusesToOverwriteExistingKey() async throws {
+        let target = try makeTarget(
+            fileName: "add-child.plist",
+            data: xmlPlist("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0"><dict><key>a</key><string>1</string></dict></plist>
+            """)
+        )
+        let model = PlistEditorModel(target: target, services: services)
+        await model.load()
+
+        model.addDictionaryChild(parentPath: [], key: "a", value: .string("overwritten"))
+        XCTAssertNotNil(model.lastEditFailure, "A duplicate key must be refused, not overwritten")
+        XCTAssertFalse(model.controller.isDirty, "A refused add must not dirty the draft")
+        guard case .dictionary(let dict)? = model.draftRoot else {
+            return XCTFail("Expected a dictionary draft")
+        }
+        XCTAssertEqual(dict["a"], .string("1"))
+
+        model.addDictionaryChild(parentPath: [], key: "b", value: .string("2"))
+        XCTAssertNil(model.lastEditFailure)
+        XCTAssertTrue(model.controller.isDirty)
+    }
 }

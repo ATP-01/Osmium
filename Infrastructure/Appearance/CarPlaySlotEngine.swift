@@ -541,7 +541,11 @@ public actor CarPlaySlotEngine: CarPlaySlotEngineProtocol {
         order: CarPlayChannelOrder,
         useSystemCodec: Bool
     ) throws -> Data {
-        if useSystemCodec && SystemCPBitmapCodec.isAvailable() {
+        // The system codec always writes its own (BGRA) channel order and
+        // silently ignores `order`. A non-default order must therefore go
+        // through the manual template render — the same path preview uses —
+        // so what the user previewed is exactly what gets applied.
+        if useSystemCodec && order == .bgra && SystemCPBitmapCodec.isAvailable() {
             let tmp = FileManager().temporaryDirectory.appendingPathComponent("osmium-cp-\(UUID().uuidString).cpbitmap")
             defer { try? FileManager().removeItem(at: tmp) }
             if SystemCPBitmapCodec.write(image: image, to: tmp),

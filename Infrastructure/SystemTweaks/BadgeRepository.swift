@@ -133,7 +133,7 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
             }
         )
         if FileManager().fileExists(atPath: backupSnapshotURL.path) {
-            try? FileManager().removeItem(at: backupSnapshotURL)
+            try FileManager().removeItem(at: backupSnapshotURL)
         }
         return BadgeWriteResult(receipt: receipt, activation: .respring)
     }
@@ -155,9 +155,13 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
             let (currentBadges, _) = try executor.lease.withAccess(to: databaseURL) {
                 try Self.readBadgesAndApps(at: databaseURL)
             }
-            let existing = try? await loadBackupSnapshot()
-            // Preserve an existing non-empty backup rather than overwriting it with an empty state.
-            if !(currentBadges.isEmpty && (existing?.badges.isEmpty == false)) {
+            // The backup snapshot is the original baseline: capture it
+            // only the first time (restore deletes it, so the next
+            // mutation captures a fresh baseline). Overwriting it on
+            // every mutation would move the baseline to the last edit.
+            // A corrupt existing snapshot throws instead of being
+            // silently replaced.
+            if try await loadBackupSnapshot() == nil {
                 let snapshot = BadgeBackupSnapshot(createdAt: Date(), badges: currentBadges)
                 let encoded = try AtomicFileIO.makeEncoder().encode(snapshot)
                 try FileManager().createDirectory(at: storageDirectory, withIntermediateDirectories: true)
@@ -177,9 +181,12 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
         try executor.lease.withAccess(to: databaseURL) {
             for suffix in ["-wal", "-shm"] {
                 let sidecar = URL(fileURLWithPath: databaseURL.path + suffix)
-                if FileManager().fileExists(atPath: sidecar.path),
-                   let bytes = try? Data(contentsOf: sidecar) {
-                    try? bytes.write(to: URL(fileURLWithPath: workDBURL.path + suffix))
+                if FileManager().fileExists(atPath: sidecar.path) {
+                    // A sidecar that cannot be copied means pending WAL
+                    // frames would be lost; fail instead of proceeding
+                    // with a silently incomplete working copy.
+                    let bytes = try Data(contentsOf: sidecar)
+                    try bytes.write(to: URL(fileURLWithPath: workDBURL.path + suffix))
                 }
             }
         }
@@ -205,14 +212,22 @@ public actor BadgeRepository: BadgeRepositoryProtocol {
 
         let receipt = try await executor.commit(request)
 
-        // Remove stale WAL/SHM sidecars after committing the checkpointed database file.
-        try? executor.lease.withAccess(to: databaseURL) {
-            for suffix in ["-wal", "-shm"] {
-                let sidecar = URL(fileURLWithPath: databaseURL.path + suffix)
-                if FileManager().fileExists(atPath: sidecar.path) {
-                    try? FileManager().removeItem(at: sidecar)
+        // Remove stale WAL/SHM sidecars after committing the checkpointed
+        // database file. Failure here is reported: a stale -wal left
+        // behind would overlay the committed database on next open.
+        do {
+            try executor.lease.withAccess(to: databaseURL) {
+                for suffix in ["-wal", "-shm"] {
+                    let sidecar = URL(fileURLWithPath: databaseURL.path + suffix)
+                    if FileManager().fileExists(atPath: sidecar.path) {
+                        try FileManager().removeItem(at: sidecar)
+                    }
                 }
             }
+        } catch {
+            throw SystemTweaksError.ioFailed(
+                "Badge database was committed, but stale -wal/-shm sidecars could not be removed: \(error.localizedDescription)"
+            )
         }
 
         // Independent SQLite readback verification on the committed database.

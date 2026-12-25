@@ -48,6 +48,10 @@ final class OsmiumUITests: XCTestCase {
 
         // 2. Switch to Files tab, create a real text file, verify it appears and opens in editor.
         tabBar.buttons.element(boundBy: 1).tap()
+        // Files opens on the locations list; Documents is one location.
+        let documentsLocation = app.descendants(matching: .any)["files.location.documents"].firstMatch
+        XCTAssertTrue(documentsLocation.waitForExistence(timeout: 5), "Locations list should be visible")
+        documentsLocation.tap()
         let filesList = app.descendants(matching: .any)["files.list"].firstMatch
         XCTAssertTrue(filesList.waitForExistence(timeout: 5), "Files list should be visible")
         attachScreenshot(named: "02-Files-Root")
@@ -320,8 +324,10 @@ final class OsmiumUITests: XCTestCase {
         XCTAssertTrue(detail.waitForExistence(timeout: 8), "Theme library page should load")
 
         // Read-only inspection is immediate; a real library state is either empty or installed.
+        // Refresh/restore live below the library section in a lazy list, so
+        // they must be scrolled into the rendered window before asserting.
         let emptyState = app.descendants(matching: .any)["themes.empty"].firstMatch
-        let refresh = app.buttons["themes.refresh"].firstMatch
+        let refresh = scrollToElement(identifier: "themes.refresh", in: app, list: detail)
         XCTAssertTrue(refresh.waitForExistence(timeout: 5), "Refresh must be a real operation")
         refresh.tap()
 
@@ -339,14 +345,14 @@ final class OsmiumUITests: XCTestCase {
         )
 
         // Staging a real restore-to-default draft reveals Apply without writing anything.
-        let restoreDefault = app.buttons["themes.restoreDefault"].firstMatch
+        let restoreDefault = scrollToElement(identifier: "themes.restoreDefault", in: app, list: detail)
         XCTAssertTrue(restoreDefault.waitForExistence(timeout: 5))
         restoreDefault.tap()
 
         let apply = app.buttons["themes.apply"].firstMatch
         XCTAssertTrue(apply.waitForExistence(timeout: 5), "Staging a write must reveal Apply")
 
-        let discard = app.buttons["themes.discard"].firstMatch
+        let discard = scrollToElement(identifier: "themes.discard", in: app, list: detail)
         XCTAssertTrue(discard.waitForExistence(timeout: 5))
         discard.tap()
         XCTAssertFalse(
@@ -431,9 +437,13 @@ final class OsmiumUITests: XCTestCase {
         let directoryDetail = app.descendants(matching: .any)["module.detail.appDirectory"].firstMatch
         XCTAssertTrue(directoryDetail.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["apps.scan"].firstMatch.exists, "App Directory must expose a real catalog scan")
+        // Provider presence is not authorization: before any successful
+        // authorized operation the page must say access is required (no
+        // provider) or not yet verified (per-root grants pending a scan).
         XCTAssertTrue(
-            app.descendants(matching: .any)["apps.authorizationRequired"].firstMatch.exists,
-            "App Directory must honestly report that container authorization is required"
+            app.descendants(matching: .any)["apps.authorizationRequired"].firstMatch.exists
+                || app.descendants(matching: .any)["apps.authorizationUnverified"].firstMatch.exists,
+            "App Directory must honestly report required or unverified container authorization"
         )
         XCTAssertFalse(
             app.descendants(matching: .any)["apps.outcome.verified"].firstMatch.exists,
@@ -454,9 +464,13 @@ final class OsmiumUITests: XCTestCase {
             app.buttons["backup.chooseSource"].firstMatch.exists,
             "Data & Backups must open a real document importer"
         )
+        // Provider presence is not authorization: before any successful
+        // authorized operation the page must say access is required (no
+        // provider) or not yet verified (per-root grants pending a scan).
         XCTAssertTrue(
-            app.descendants(matching: .any)["backup.authorizationRequired"].firstMatch.exists,
-            "Data & Backups must honestly report that container authorization is required"
+            app.descendants(matching: .any)["backup.authorizationRequired"].firstMatch.exists
+                || app.descendants(matching: .any)["backup.authorizationUnverified"].firstMatch.exists,
+            "Data & Backups must honestly report required or unverified container authorization"
         )
         XCTAssertFalse(
             app.buttons["backup.apply"].firstMatch.exists,
@@ -477,9 +491,13 @@ final class OsmiumUITests: XCTestCase {
             app.buttons["cleaner.cleanLocalTempButton"].firstMatch.exists,
             "Cleaner must keep the real local temporary cleanup"
         )
+        // Provider presence is not authorization: before any successful
+        // authorized operation the page must say access is required (no
+        // provider) or not yet verified (per-root grants pending a scan).
         XCTAssertTrue(
-            app.descendants(matching: .any)["cleaner.authorizationRequired"].firstMatch.exists,
-            "Cleaner must honestly report that container authorization is required"
+            app.descendants(matching: .any)["cleaner.authorizationRequired"].firstMatch.exists
+                || app.descendants(matching: .any)["cleaner.authorizationUnverified"].firstMatch.exists,
+            "Cleaner must honestly report required or unverified container authorization"
         )
         XCTAssertFalse(
             app.buttons["cleaner.apply"].firstMatch.exists,
@@ -607,6 +625,26 @@ final class OsmiumUITests: XCTestCase {
           }
           
           XCTAssertFalse(app.buttons["tweaks.apply"].exists)
+        } else if detailKey == "wallpapersCarPlay" {
+            // Authorized: the real pack controls render. Without privileged
+            // access (simulator / partial grant) the module must still show
+            // its summary plus an explicit unavailable state, never a blank
+            // or single-row page.
+            let importPack = app.buttons["wallpapers.importPack"].firstMatch
+            if !importPack.waitForExistence(timeout: 3) {
+                let unavailable = app.descendants(matching: .any)["wallpapers.unavailable"].firstMatch
+                XCTAssertTrue(
+                    unavailable.waitForExistence(timeout: 5),
+                    "Wallpapers must report unavailable without privileged access"
+                )
+                let summary = app.descendants(matching: .any)["wallpapers.summary"].firstMatch
+                XCTAssertTrue(
+                    summary.waitForExistence(timeout: 5),
+                    "Wallpapers summary must remain visible without privileged access"
+                )
+                XCTAssertFalse(app.buttons["appearance.apply"].exists)
+            }
+            XCTAssertTrue(detail.cells.count >= 2 || app.cells.count >= 2)
         } else {
             XCTAssertTrue(detail.cells.count >= 2 || app.cells.count >= 2 || app.switches.count > 0)
         }
@@ -636,11 +674,20 @@ final class OsmiumUITests: XCTestCase {
         list: XCUIElement
     ) -> XCUIElement {
         let element = app.descendants(matching: .any)[identifier].firstMatch
-        for _ in 0..<5 {
+        // Lazy lists only render near-visible rows, and a full-page swipe
+        // can overshoot a row that was below the fold. Scroll toward the
+        // element's actual position (down if it ended up above the list)
+        // instead of blindly swiping up a fixed number of times.
+        for _ in 0..<10 {
             if element.exists && element.isHittable {
                 return element
             }
-            list.swipeUp()
+            if element.exists, element.frame.height > 0,
+               element.frame.maxY < list.frame.minY + 44 {
+                list.swipeDown()
+            } else {
+                list.swipeUp()
+            }
         }
         return element
     }

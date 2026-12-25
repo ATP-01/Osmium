@@ -540,7 +540,7 @@ public struct CustomizationFileTransaction: Sendable {
         let fm = FileManager()
         if let data = original.data {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
+            try AppearanceFileIO.writeAtomicVerified(data, to: url)
         } else if fm.fileExists(atPath: url.path) {
             try fm.removeItem(at: url)
         }

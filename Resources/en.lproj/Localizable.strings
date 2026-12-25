@@ -69,6 +69,7 @@
 "files.action.copy_to" = "Copy to…";
 "files.action.move_to" = "Move to…";
 "files.action.share" = "Share";
+"files.share.unresolved" = "%d selected item(s) could not be resolved for sharing, so nothing was shared.";
 "files.sort.by" = "Sort By";
 "files.sort.name" = "Name";
 "files.sort.date" = "Date Modified";
@@ -103,6 +104,40 @@
 "files.inspector.actions" = "Actions";
 "files.kind.folder" = "Folder";
 "files.kind.file" = "File";
+"files.locations.title" = "Locations";
+"files.locations.subtitle" = "Every directory Osmium can open, including privileged system directories. Access is probed for real; a location is only called readable after a listing succeeds.";
+"files.locations.section.sandbox" = "App Sandbox";
+"files.locations.section.privileged" = "Privileged Directories";
+"files.locations.footer" = "Privileged access depends on the signing certificate. If every privileged location is unavailable, reinstall Osmium with a bundle ID that matches the certificate's application-identifier.";
+"files.locations.documents" = "Osmium Documents";
+"files.locations.mobile_library" = "Mobile Library";
+"files.locations.springboard" = "SpringBoard";
+"files.locations.preferences" = "Preferences";
+"files.locations.app_data_containers" = "App Data Containers";
+"files.locations.app_group_containers" = "App Group Containers";
+"files.locations.system_group_containers" = "System Group Containers";
+"files.locations.bundle_containers" = "App Bundle Containers";
+"files.locations.passes_cards" = "Wallet Passes";
+"files.locations.own_app_group" = "Osmium App Group";
+"files.locations.reprobe" = "Re-probe";
+"files.locations.probe.not_probed" = "Not probed";
+"files.locations.probe.probing" = "Probing…";
+"files.locations.probe.readable" = "Readable";
+"files.locations.probe.readable_writable" = "Readable · Writable";
+"files.locations.probe.unavailable" = "Unavailable";
+"files.locations.unavailable.title" = "Privileged access not granted";
+"files.locations.unavailable.message" = "Every privileged directory probe failed, so Osmium currently has no system access. On a certificate install this usually means the bundle ID does not match the certificate's application-identifier. Reinstall with the certificate's bundle ID, then re-probe.";
+"files.privileged.header" = "Privileged Directory";
+"files.privileged.unavailable" = "This directory could not be opened";
+"files.privileged.read_only_note" = "Access check reports this directory is not writable; creation will fail with the system's real error.";
+"files.privileged.create_in" = "Create in";
+
+"home.access.checking" = "Checking privileged access…";
+"home.access.granted" = "Privileged access granted (%@)";
+"home.access.not_granted.title" = "Privileged access not granted";
+"home.access.not_granted.message" = "Osmium could not acquire system access. Reinstall/sign the app using the certificate's bundle ID as the app bundle ID, then check again.";
+"home.access.current_bundle_id" = "Current bundle ID";
+
 
 /* Draft Mode & Backend Notices */
 "draft.notice.local_only" = "Saved as local draft only; not written to device.";
@@ -187,6 +222,8 @@
 "version.restore.confirm_title" = "Restore Selected Version";
 "version.restore.confirm_message" = "The current file state will be backed up first, then replaced and verified with SHA-256.";
 "version.restore.confirm_absent_message" = "The current file will be backed up first, then removed to restore its absent baseline.";
+"version.restore.editor_file_unavailable" = "Restore is not available for files outside Documents yet. This version is kept for reference and cannot be written back from here.";
+"version.restore.unavailable_here" = "This version cannot be restored from the Version Library. Restore it from the module that created it.";
 "version.direction.pre_write_backup" = "Backup";
 "version.direction.post_write_commit" = "Committed";
 "version.direction.pre_restore_backup" = "Pre-Restore";
@@ -208,6 +245,7 @@
 "recovery.sheet.after_sha" = "Expected After";
 "recovery.sheet.observed_sha" = "Observed On Disk";
 "recovery.sheet.warning" = "The file on disk matches neither the pre-write baseline nor the intended output. Automatic overwrite was blocked to prevent data loss.";
+"recovery.sheet.non_local_warning" = "This transaction targets a location generic recovery cannot access. Restore it from its module, or keep the current state here to unblock the asset without verifying the file.";
 "recovery.sheet.actions" = "Resolution";
 "recovery.choice.keep_external" = "Keep External File";
 "recovery.choice.force_restore" = "Backup External & Restore Pre-Write";
@@ -384,6 +422,8 @@
 "apps.status.authorized" = "Authorized";
 "apps.status.not_configured" = "Authorization Required";
 "apps.status.denied" = "Access Denied";
+"apps.status.unverified" = "Not Verified Yet";
+"apps.authorization_unverified" = "Container access has not been verified yet. Run a scan: each container root is granted or denied individually, and denied roots are reported instead of hidden.";
 "apps.summary.instances" = "Instances";
 "apps.summary.native" = "Native";
 "apps.summary.livecontainer" = "LiveContainer";
@@ -467,6 +507,7 @@
 "backup.action.apply" = "Apply";
 "backup.action.retry_apply" = "Retry Apply";
 "backup.action.cancel" = "Cancel";
+"backup.authorization_unverified" = "Container access has not been verified yet. Load the app list or run an operation: each container root is granted or denied individually, and denied roots are reported instead of hidden.";
 "backup.authorization_required" = "Container access is not authorized. Creating backups and restoring private app data stay disabled until an authorized app-root provider is connected. Offline inspection, staging and export remain available.";
 "backup.source.none" = "No backup source selected.";
 "backup.source.selected" = "Selected Source";
@@ -549,8 +590,12 @@
 "cleaner.action.select_all" = "Select All Selectable";
 "cleaner.action.clear_selection" = "Clear Selection";
 "cleaner.action.apply" = "Apply";
+"cleaner.confirm.message_format" = "This permanently deletes the contents of %lld selected cache entries (about %@). Items modified after the scan are kept.";
+"cleaner.confirm.delete" = "Delete";
+"cleaner.confirm.title" = "Delete selected caches?";
 "cleaner.action.retry_apply" = "Retry Apply";
 "cleaner.action.discard" = "Discard Changes";
+"cleaner.authorization_unverified" = "Container access has not been verified yet. Run a scan: each container root is granted or denied individually, and denied roots are reported instead of hidden.";
 "cleaner.authorization_required" = "Container access is not authorized. Scanning and cleaning other apps' caches stay disabled until an authorized app-root provider is connected.";
 "cleaner.include_crash_logs" = "Include Crash Log Directories";
 "cleaner.minimum_bytes" = "Minimum Size to List";
@@ -675,6 +720,7 @@
 "diagnostics.section.device_pairing" = "Device Pairing & Console";
 "diagnostics.pairing_status" = "Pairing Status";
 "diagnostics.console_status" = "Console Relay";
+"diagnostics.console.backend_unavailable" = "The native device console backend is not linked in this build. Pairing and console capture are unavailable; local diagnostics still work.";
 "diagnostics.status.unpaired" = "Not Paired";
 "diagnostics.status.stopped" = "Stopped";
 "diagnostics.status.advertising" = "Advertising";
@@ -763,7 +809,7 @@
 "diagnostics.probe.section" = "Advanced Probe Matrix";
 "diagnostics.probe.run_all" = "Run Full Matrix";
 "diagnostics.probe.run" = "Run";
-"diagnostics.probe.footer" = "Unavailable means no attempt was possible. No Result means the required transport is not linked. Neither state is a success.";
+"diagnostics.probe.footer" = "Unavailable rows cannot be attempted and are excluded from Run Full Matrix. Unavailable is not a success.";
 "diagnostics.probe.category.control" = "Control Group";
 "diagnostics.probe.category.tcp" = "TCP / UDP";
 "diagnostics.probe.category.unix" = "Unix Domain Sockets";
@@ -791,7 +837,7 @@
 "diagnostics.probe.note.local_proxy" = "Sends a real greeting or request to the configured local proxy port.";
 "diagnostics.probe.note.gateway" = "Sends the protocol request only to the applied gateway. NAT-PMP waits 10 seconds and UPnP waits 12 seconds.";
 "diagnostics.probe.note.unix" = "Checks the actual socket type before attempting a bounded connection.";
-"diagnostics.probe.note.mach" = "No Mach transport is linked in this build, so these rows return No Result.";
+"diagnostics.probe.note.mach" = "Unavailable: no Mach transport is linked in this build.";
 "diagnostics.card_probe.section" = "Card Storage Probe";
 "diagnostics.card_probe.state" = "Result";
 "diagnostics.card_probe.run" = "Run Isolated Card Probe";
@@ -848,7 +894,7 @@
 "shortcuts.inbox.verified" = "%@ passed inbox integrity and format checks.";
 "shortcuts.inbox.removed" = "Removed %@ from the inbox.";
 "shortcuts.inbox.confirm_remove" = "Remove this sealed attachment?";
-"shortcuts.inbox.footer" = "Verification checks byte count, SHA-256 and payload format. Entries remain staged until an authorized module imports them.";
+"shortcuts.inbox.footer" = "In-app only: Osmium has no share extension, so attachments are added here, not from other apps. Verification checks byte count, SHA-256 and payload format. Entries remain staged until an authorized module imports them.";
 "shortcuts.section.share_limits" = "Share Import Limits";
 "shortcuts.limit.wallpaper_pack" = "Wallpaper Pack";
 "shortcuts.limit.inspector_pack" = "Inspector Archive";
@@ -920,7 +966,7 @@
 
 /* Local Themes */
 "themes.section.library" = "Installed Themes";
-"themes.footer.library" = "Selecting a theme only changes this page. Tap Apply to make it the active theme.";
+"themes.footer.library" = "Selecting a theme only changes this page. Tap Apply to make it active: its accent color tints the whole app.";
 "themes.loading" = "Reading themes…";
 "themes.empty.title" = "No Themes Installed";
 "themes.empty.message" = "Import a .wqtheme file to install a theme. No themes are bundled in this build.";
@@ -1163,6 +1209,8 @@
 "tweaks.gestalt.confirm_internal" = "Confirm the system-wide internal build flag change";
 "tweaks.remove_added_keys" = "Remove added keys";
 "tweaks.not_set" = "Not set";
+"tweaks.not_overridden" = "Not overridden (system default)";
+"tweaks.override_value" = "%@ (override)";
 "tweaks.gestalt.confirm_required" = "Confirm the system-wide internal build flag change first.";
 "tweaks.gestalt.backup_verified" = "Manual backup verified. Device settings are unchanged.";
 "tweaks.cache" = "Cache";
@@ -1368,6 +1416,12 @@
 "editor.action.apply" = "Apply";
 "editor.action.open_as" = "Open As";
 "editor.action.open_viewer" = "Open in Viewer";
+
+"editor.action.copy_content" = "Copy Content";
+"editor.action.copy_path" = "Copy Path";
+"editor.action.copied" = "Copied";
+"editor.action.copy_content_failed" = "This file is not copyable text (binary or too large). Copy the path instead.";
+"editor.action.copy_content_dirty" = "Copy Content (apply unsaved changes first)";
 "editor.close.title" = "Unsaved Edits";
 "editor.close.message" = "This page has edits that have not been applied to the file.";
 "editor.close.discard" = "Discard & Close";
@@ -1376,6 +1430,9 @@
 "editor.commit.verified" = "Applied and verified · %@ · %@";
 "editor.commit.verified_no_receipt" = "Applied and verified.";
 "editor.commit.in_progress" = "Applying changes. Wait for verification before editing.";
+"editor.commit.saved_reopen_failed" = "Saved, but reopening failed: %@. Reopen the file to continue editing.";
+"editor.sqlite.saved_restat_changed" = "Database saved and verified, but its file state changed on restat. Reopen it before editing again.";
+"editor.sqlite.saved_journal_failed" = "Database saved and verified, but the version journal could not be completed: %@";
 "editor.header.locked" = "Locked";
 "editor.header.truncated" = "Truncated preview";
 "editor.mode.auto" = "Automatic";
@@ -1444,6 +1501,7 @@
 "editor.plist.readonly.unsupported" = "Read-only: this document cannot be edited safely.";
 "editor.plist.protected" = "Protected node";
 "editor.plist.error.empty_key" = "A dictionary key cannot be empty.";
+"editor.plist.error.not_editable" = "This property list cannot be edited right now.";
 "editor.plist.rename.duplicate" = "A key named \"%@\" already exists.";
 "editor.plist.rename.not_a_key" = "Only dictionary keys can be renamed.";
 "editor.plist.add.key" = "Key";
@@ -1532,6 +1590,7 @@
 "editor.sqlite.not_loaded" = "The database session is not open.";
 "editor.sqlite.cell.readonly" = "This value cannot be edited as text (BLOB or truncated text).";
 "editor.sqlite.cell.edit" = "Edit";
+"editor.sqlite.cell.edit_column" = "Edit %@";
 "editor.sqlite.cell.column" = "Column";
 "editor.sqlite.cell.table" = "Table";
 "editor.sqlite.cell.rowid" = "Row key";
@@ -1921,3 +1980,22 @@
 "system_access.action.discard_route" = "Discard Route Change";
 "system_access.route_saved" = "Route saved. The next access request will use it.";
 "system_access.error.tasks_running" = "Wait for active writes to finish before changing the access route.";
+"cleaner.crash_logs.authorization_required" = "Crash logs need authorized system access, which is not configured.";
+"cleaner.crash_logs.unavailable" = "Crash-log access was not granted, so crash logs cannot be included.";
+"cleaner.crash_logs.unavailable_format" = "Crash logs unavailable: %@";
+"backup.action.share_archive" = "Share Exported Archive";
+"diagnostics.probe.mach.unavailable_detail" = "No Mach/XPC transport is linked in this build, so %@ cannot be probed.";
+"diagnostics.probe.unavailable_detail" = "Not configured, so this probe cannot run.";
+"diagnostics.probe.note.mach_unavailable" = "Unavailable: no Mach transport is linked in this build. Excluded from Run Full Matrix.";
+"shortcuts.allow_badge.unavailable" = "Badge control is unavailable because no badge backend is wired in this configuration.";
+"shortcuts.allow_refresh.unavailable" = "SpringBoard refresh is unavailable in this build: Osmium has no SpringBoard refresh backend, so this cannot be enabled.";
+"shortcuts.inbox.unavailable" = "The share inbox is unavailable: no shared app-group container could be opened. Attachments can only be added inside Osmium; there is no share extension.";
+"config.resume.none" = "No interrupted migration is waiting to resume.";
+"config.store.tools.stored_only" = "Imported tool configurations are stored for migration and export only; they are not applied to Osmium's own settings.";
+
+"home.access.partial.title" = "Privileged access is partial";
+"home.access.partial.message" = "Some system areas are reachable and some are not, so the signing certificate does grant access. Reinstalling with a different bundle ID is not the fix; the denied areas below are what is missing.";
+"home.access.partial.granted_format" = "Reachable: %@";
+"home.access.partial.denied_format" = "Denied: %@";
+
+"settings.recovery.blocked_format" = "%lld interrupted transaction(s) need manual resolution.";

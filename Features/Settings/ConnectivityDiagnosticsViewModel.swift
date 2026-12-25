@@ -131,6 +131,23 @@ final class ConnectivityDiagnosticsViewModel {
         probeOutcomes[descriptor.id] ?? ConnectivityProbeOutcome(id: descriptor.id)
     }
 
+    func isRunnable(_ descriptor: ConnectivityProbeDescriptor) -> Bool {
+        matrix.runnableIDs(configuration: storedConfiguration).contains(descriptor.id)
+    }
+
+    private func unavailableOutcome(for descriptor: ConnectivityProbeDescriptor) -> ConnectivityProbeOutcome {
+        ConnectivityProbeOutcome(
+            id: descriptor.id,
+            state: .unavailable,
+            detail: descriptor.category == .mach
+                ? String(
+                    format: NSLocalizedString("diagnostics.probe.mach.unavailable_detail", comment: ""),
+                    descriptor.target
+                  )
+                : NSLocalizedString("diagnostics.probe.unavailable_detail", comment: "")
+        )
+    }
+
     func runCheck(_ id: ConnectivityCheckID) async {
         guard !isRunningAllChecks, !runningCheckIDs.contains(id) else { return }
         actionError = nil
@@ -170,6 +187,10 @@ final class ConnectivityDiagnosticsViewModel {
     }
 
     func runProbe(_ descriptor: ConnectivityProbeDescriptor) async {
+        guard isRunnable(descriptor) else {
+            probeOutcomes[descriptor.id] = unavailableOutcome(for: descriptor)
+            return
+        }
         guard !isRunningAllProbes, !runningProbeIDs.contains(descriptor.id) else { return }
         actionError = nil
         runningProbeIDs.insert(descriptor.id)
@@ -202,7 +223,12 @@ final class ConnectivityDiagnosticsViewModel {
         actionError = nil
         rebuildMatrix()
         probesTask = Task { @MainActor in
-            for descriptor in self.matrix.descriptors {
+            // Unavailable rows (Mach probes, unconfigured targets) are
+            // marked, never executed.
+            for descriptor in self.matrix.descriptors where !self.isRunnable(descriptor) {
+                self.probeOutcomes[descriptor.id] = self.unavailableOutcome(for: descriptor)
+            }
+            for descriptor in self.matrix.descriptors where self.isRunnable(descriptor) {
                 if Task.isCancelled { break }
                 self.runningProbeIDs.insert(descriptor.id)
                 self.probeOutcomes[descriptor.id] = ConnectivityProbeOutcome(
@@ -289,24 +315,39 @@ final class ConnectivityDiagnosticsViewModel {
     func clearLog() async {
         actionMessage = nil
         actionError = nil
-        await sessionLog.clear()
+        do {
+            try await sessionLog.clear()
+        } catch {
+            actionError = error.localizedDescription
+        }
         await refreshLog()
-        if logEntryCount == 0 {
-            actionMessage = NSLocalizedString("diagnostics.log.cleared", comment: "")
-        } else {
-            actionError = NSLocalizedString("diagnostics.log.clear_failed", comment: "")
+        if actionError == nil {
+            if logEntryCount == 0 {
+                actionMessage = NSLocalizedString("diagnostics.log.cleared", comment: "")
+            } else {
+                actionError = NSLocalizedString("diagnostics.log.clear_failed", comment: "")
+            }
         }
     }
 
     func markAnomalyReportSeen() async {
-        await sessionLog.markAnomalyReportSeen()
+        do {
+            try await sessionLog.markAnomalyReportSeen()
+        } catch {
+            actionError = error.localizedDescription
+        }
         await refreshLog()
     }
 
     private func rebuildMatrix() {
         matrix = ConnectivityProbeCatalog.matrix(configuration: storedConfiguration)
-        probeOutcomes = Dictionary(uniqueKeysWithValues: matrix.descriptors.map {
-            ($0.id, ConnectivityProbeOutcome(id: $0.id))
+        probeOutcomes = Dictionary(uniqueKeysWithValues: matrix.descriptors.map { descriptor in
+            (
+                descriptor.id,
+                isRunnable(descriptor)
+                    ? ConnectivityProbeOutcome(id: descriptor.id)
+                    : unavailableOutcome(for: descriptor)
+            )
         })
     }
 

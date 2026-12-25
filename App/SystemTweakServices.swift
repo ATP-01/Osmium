@@ -25,15 +25,19 @@ struct SystemTweakServices: Sendable {
         self.executor = executor
         let preferences = PreferenceDomainRepository(
             preferencesDirectoryURL: access.preferencesDirectory, storageDirectory: storage,
-            executor: executor, activationService: ActivationService()
+            executor: executor, activationService: ActivationService(),
+            // Upstream tools write preference plists in place under the
+            // Library lease; a staged temp file + rename is not always
+            // covered by the granted sandbox extension.
+            writeStrategy: .inPlace
         )
         self.preferences = preferences
         camera = CameraPatchEngine(repository: preferences)
         glass = GlassPolicyEngine(repository: preferences)
-        badges = BadgeRepository(databaseURL: access.badgeDatabase, storageDirectory: storage, executor: executor)
+        badges = BadgeRepository(databaseURL: access.badgeDatabase, storageDirectory: storage, executor: executor, writeStrategy: .inPlace)
         status = StatusOverrideEngine(
             springBoardDirectoryURL: access.springBoardDirectory, storageDirectory: storage,
-            executor: executor, format: .defaultFor()
+            executor: executor, format: .defaultFor(), writeStrategy: .inPlace
         )
         deviceID = access.deviceID
         gestalt = GestaltRepository(

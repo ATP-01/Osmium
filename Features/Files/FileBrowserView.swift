@@ -168,18 +168,25 @@ public struct FileBrowserView: View {
             syncSortFromDefaults()
             Task { await viewModel.reload() }
         }
+        .onChange(of: storedSortAscending) { _, newValue in
+            // The sort menu already applied + reloaded its own toggle; only
+            // an external defaults change needs syncing here.
+            guard viewModel.sortAscending != newValue else { return }
+            syncSortFromDefaults()
+            Task { await viewModel.reload() }
+        }
         .onChange(of: storedFoldersFirst) { _, _ in
             syncSortFromDefaults()
             Task { await viewModel.reload() }
         }
         .sheet(isPresented: $showNewTextFileSheet) {
-            NewTextFileSheet(parentDisplayPath: viewModel.displayTitle) { name, content in
+            NewTextFileSheet(parentDisplayPath: absoluteDirectoryPath) { name, content in
                 let outcome = await viewModel.createTextFile(named: name, content: content)
                 return outcome.error
             }
         }
         .sheet(isPresented: $showNewFolderSheet) {
-            NewFolderSheet(parentDisplayPath: viewModel.displayTitle) { name in
+            NewFolderSheet(parentDisplayPath: absoluteDirectoryPath) { name in
                 await viewModel.createFolder(named: name)
             }
         }
@@ -221,6 +228,18 @@ public struct FileBrowserView: View {
         } message: {
             Text("files.delete.confirm_message")
         }
+    }
+
+    /// Real path of the directory on screen, shown in creation sheets so
+    /// "new folder" always names where the folder will be created.
+    private var absoluteDirectoryPath: String {
+        let relative = viewModel.directoryRelativePath
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if relative.isEmpty {
+            return container.documentsRootURL.path
+        }
+        return container.documentsRootURL
+            .appendingPathComponent(relative, isDirectory: true).path
     }
 
     // MARK: - Subviews
@@ -544,9 +563,16 @@ public struct FileBrowserView: View {
                     systemImage: "square.and.arrow.up",
                     disabled: viewModel.selectedPaths.isEmpty
                 ) {
-                    let urls = viewModel.shareURLs(for: Array(viewModel.selectedPaths))
-                    if !urls.isEmpty {
+                    let paths = Array(viewModel.selectedPaths)
+                    let urls = viewModel.shareURLs(for: paths)
+                    if urls.count == paths.count, !urls.isEmpty {
                         sharePayload = SharePayload(urls: urls)
+                    } else {
+                        // Never silently share a subset of the selection.
+                        viewModel.errorMessage = String(
+                            format: NSLocalizedString("files.share.unresolved", comment: ""),
+                            paths.count - urls.count
+                        )
                     }
                 }
 

@@ -156,8 +156,9 @@ final class WallpaperPackageModel {
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
+        // The local package (and its preview) survives uninstall; only the
+        // installed descriptors were removed.
         await reloadAfterWrite()
-        if pendingFailure == nil { previews[pack.id] = nil }
         if let pendingFailure {
             failure = pendingFailure
             message = nil
@@ -255,6 +256,26 @@ final class WallpaperVideoModel {
 
     var authorized: Bool { services != nil }
     var dirty: Bool { !draft.clips.isEmpty }
+
+    /// Deletes a copied clip file, but only inside the imports folder this
+    /// model owns — never a user original that happens to be referenced.
+    private func deleteImportedClipFile(_ url: URL) {
+        guard let services else { return }
+        let imports = services.storageDirectory
+            .appendingPathComponent("VideoImports", isDirectory: true)
+            .standardizedFileURL
+        let target = url.standardizedFileURL
+        guard target.path.hasPrefix(imports.path + "/") else { return }
+        try? FileManager().removeItem(at: target)
+    }
+
+    private func deleteImportedClipFiles(_ urls: [URL]) {
+        // Never delete a copy the current draft still references (a failed
+        // batch may contain a duplicate of an already-added clip).
+        let referenced = Set(draft.clips.map(\.url))
+        for url in urls where !referenced.contains(url) { deleteImportedClipFile(url) }
+    }
+
     var canGenerate: Bool { authorized && dirty && !busy }
 
     var bounds: WallpaperVideoBounds {
@@ -277,7 +298,7 @@ final class WallpaperVideoModel {
         failure = nil
         message = nil
         var pendingFailure: String?
-        for url in urls {
+        for (index, url) in urls.enumerated() {
             if draft.clips.contains(where: { $0.url == url }) { continue }
             guard draft.clips.count < WallpaperVideoBounds.maxVideosPerBatch else {
                 pendingFailure = appearanceString(
@@ -285,6 +306,8 @@ final class WallpaperVideoModel {
                     draft.clips.count + 1,
                     WallpaperVideoBounds.maxVideosPerBatch
                 )
+                // Copies that never enter the draft must not leak.
+                deleteImportedClipFiles(Array(urls[index...]))
                 break
             }
             do {
@@ -293,6 +316,7 @@ final class WallpaperVideoModel {
                 draft.clips.append(WallpaperVideoDraftItem(url: url, duration: duration))
             } catch {
                 pendingFailure = appearanceErrorText(error)
+                deleteImportedClipFiles(Array(urls[index...]))
                 break
             }
         }
@@ -302,11 +326,14 @@ final class WallpaperVideoModel {
     func removeClip(_ item: WallpaperVideoDraftItem) {
         guard !busy else { return }
         draft.clips.removeAll { $0.url == item.url }
+        deleteImportedClipFile(item.url)
     }
 
     func discard() {
         guard !busy else { return }
+        let clipURLs = draft.clips.map(\.url)
         draft = WallpaperVideoDraft()
+        deleteImportedClipFiles(clipURLs)
         failure = nil
         message = nil
         progress = nil
@@ -440,8 +467,10 @@ final class WallpaperVideoModel {
             failure = pendingFailure
             message = nil
         } else {
+            let clipURLs = draft.clips.map(\.url)
             draft = WallpaperVideoDraft()
             generatedPackID = nil
+            deleteImportedClipFiles(clipURLs)
             message = pendingMessage
         }
     }

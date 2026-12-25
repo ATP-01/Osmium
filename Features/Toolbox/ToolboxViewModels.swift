@@ -40,7 +40,9 @@ public final class AppDirectoryViewModel {
     public struct InstanceDetail: Identifiable, Sendable, Hashable {
         public let entry: AppCatalogEntry
         public let identity: ContainerFileIdentity?
+        public let identityError: String?
         public let usage: UsageAnalysisReport?
+        public let usageError: String?
         public let backupState: AppInstanceBackupState?
         public let historyError: String?
 
@@ -51,6 +53,7 @@ public final class AppDirectoryViewModel {
 
     public private(set) var snapshot: AppCatalogSnapshot?
     public private(set) var isScanning = false
+    public private(set) var hasVerifiedAccess = false
     public private(set) var errorMessage: String?
     public private(set) var detail: InstanceDetail?
     public private(set) var isLoadingDetail = false
@@ -71,6 +74,10 @@ public final class AppDirectoryViewModel {
     public var isAuthorized: Bool { service.hasRootAccessProvider }
 
     public var requiresAuthorization: Bool { !isAuthorized }
+
+    /// Provider presence is not authorization: access is only verified after
+    /// a real authorized operation succeeds (per-root grants may be partial).
+    public var authorizationUnverified: Bool { isAuthorized && !hasVerifiedAccess }
 
     public var entries: [AppCatalogEntry] {
         guard let snapshot else { return [] }
@@ -157,6 +164,7 @@ public final class AppDirectoryViewModel {
                     cancellation: token
                 )
             }
+            hasVerifiedAccess = true
         } catch {
             apply(error: error)
         }
@@ -173,8 +181,20 @@ public final class AppDirectoryViewModel {
         do {
             try engine.requireRootAccessProvider()
             let loaded = try await withSession { active -> InstanceDetail in
-                let identity = try? engine.revalidateInstance(session: active, instance: entry.instance)
-                let usage = try? engine.analyzeContainer(path: entry.instance.dataContainerPath)
+                var identity: ContainerFileIdentity?
+                var identityError: String?
+                do {
+                    identity = try engine.revalidateInstance(session: active, instance: entry.instance)
+                } catch {
+                    identityError = AppEngineMessage.text(error)
+                }
+                var usage: UsageAnalysisReport?
+                var usageError: String?
+                do {
+                    usage = try engine.analyzeContainer(path: entry.instance.dataContainerPath)
+                } catch {
+                    usageError = AppEngineMessage.text(error)
+                }
                 var backupState: AppInstanceBackupState?
                 var historyError: String?
                 do {
@@ -185,7 +205,9 @@ public final class AppDirectoryViewModel {
                 return InstanceDetail(
                     entry: entry,
                     identity: identity,
+                    identityError: identityError,
                     usage: usage,
+                    usageError: usageError,
                     backupState: backupState,
                     historyError: historyError
                 )
@@ -274,6 +296,7 @@ public final class DataBackupViewModel {
     public private(set) var isApplying = false
     public private(set) var errorMessage: String?
     public private(set) var outcome: Outcome?
+    public private(set) var hasVerifiedAccess = false
     public private(set) var lastBackupReceipt: AppBackupCreationReceipt?
     public private(set) var lastExportReceipt: AppExportArchiveReceipt?
     public private(set) var lastRestoreReceipt: AppRestoreExecutionReceipt?
@@ -291,6 +314,10 @@ public final class DataBackupViewModel {
     public var isAuthorized: Bool { service.hasRootAccessProvider }
 
     public var requiresAuthorization: Bool { !isAuthorized }
+
+    /// Provider presence is not authorization: access is only verified after
+    /// a real authorized operation succeeds (per-root grants may be partial).
+    public var authorizationUnverified: Bool { isAuthorized && !hasVerifiedAccess }
 
     public var hasModifiedConfiguration: Bool { draft != applied }
 
@@ -397,6 +424,7 @@ public final class DataBackupViewModel {
                 )
             }
             instances = snapshot.entries.map(\.instance)
+            hasVerifiedAccess = true
             if let current = draft.targetInstanceID, !instances.contains(where: { $0.id == current }) {
                 draft.targetInstanceID = nil
             }
@@ -782,11 +810,19 @@ public final class CleanerViewModel {
         case cancelled
     }
 
+    public enum CrashLogAvailability: Sendable, Hashable {
+        case unknown
+        case available
+        case unavailable(String)
+    }
+
     private let service: AppToolboxService
 
     public var draft = CleanDraft()
     private var applied = CleanDraft()
+    public private(set) var crashLogAvailability: CrashLogAvailability = .unknown
 
+    public private(set) var hasVerifiedAccess = false
     public private(set) var report: CacheScanReport?
     public private(set) var lastCleanResult: CacheCleanResult?
     public private(set) var isScanning = false
@@ -805,6 +841,10 @@ public final class CleanerViewModel {
     public var isAuthorized: Bool { service.hasRootAccessProvider }
 
     public var requiresAuthorization: Bool { !isAuthorized }
+
+    /// Provider presence is not authorization: access is only verified after
+    /// a real authorized operation succeeds (per-root grants may be partial).
+    public var authorizationUnverified: Bool { isAuthorized && !hasVerifiedAccess }
 
     public var hasModifiedConfiguration: Bool { draft != applied }
 
@@ -915,6 +955,42 @@ public final class CleanerViewModel {
         )
     }
 
+    /// Probes whether the authorized grant actually covers the crash-log
+    /// directory, so the toggle can be disabled with a reason instead of
+    /// silently scanning nothing. Acquires and releases one session.
+    public func refreshCrashLogAvailability() async {
+        if case .available = crashLogAvailability { return }
+        guard !isScanning, !isApplying else { return }
+        guard isAuthorized else {
+            crashLogAvailability = .unavailable(
+                NSLocalizedString("cleaner.crash_logs.authorization_required", comment: "")
+            )
+            draft.includeCrashLogs = false
+            return
+        }
+        let engine = service
+        do {
+            let grantInfo = try await withSession { active in
+                (active.grant.crashLogPaths, active.grant.crashLogUnavailableReason)
+            }
+            applyCrashLogGrant(paths: grantInfo.0, reason: grantInfo.1)
+        } catch {
+            crashLogAvailability = .unavailable(AppEngineMessage.text(error))
+            draft.includeCrashLogs = false
+        }
+    }
+
+    private func applyCrashLogGrant(paths: [String], reason: String?) {
+        if paths.isEmpty {
+            crashLogAvailability = .unavailable(
+                reason ?? NSLocalizedString("cleaner.crash_logs.unavailable", comment: "")
+            )
+            draft.includeCrashLogs = false
+        } else {
+            crashLogAvailability = .available
+        }
+    }
+
     /// Real cache scan. Requires an authorized root provider. Read-only.
     public func scan() async {
         guard !isScanning, !isApplying else { return }
@@ -928,20 +1004,33 @@ public final class CleanerViewModel {
             cancellation = nil
         }
 
-        let configuration = currentScanConfiguration
+        var configuration = currentScanConfiguration
 
         let engine = service
         let request = scanRequest()
         do {
             try engine.requireRootAccessProvider()
-            let result = try await withSession { active in
-                try await engine.scanCaches(
+            let (result, crashLogPaths, crashLogReason) = try await withSession { active in
+                let outcome = try await engine.scanCaches(
                     session: active,
                     request: request,
                     cancellation: token
                 )
+                return (outcome, active.grant.crashLogPaths, active.grant.crashLogUnavailableReason)
+            }
+            applyCrashLogGrant(paths: crashLogPaths, reason: crashLogReason)
+            if crashLogPaths.isEmpty, configuration.includeCrashLogs {
+                // The report really was produced without crash logs; record
+                // that so it stays usable for the app-cache entries.
+                configuration = ScanConfiguration(
+                    includeCrashLogs: false,
+                    minimumDisplayBytes: configuration.minimumDisplayBytes,
+                    excludedBundleIDs: configuration.excludedBundleIDs,
+                    excludedInstanceIDs: configuration.excludedInstanceIDs
+                )
             }
             report = result.report
+            hasVerifiedAccess = true
             scannedConfiguration = configuration
 
             let selectable = result.report.entries.filter { !$0.excluded && !$0.limited }
@@ -951,13 +1040,20 @@ public final class CleanerViewModel {
             }
             draft.selectedEntryIDs = ids
 
-            outcome = .info(
-                String(
-                    format: NSLocalizedString("cleaner.result.scanned_format", comment: ""),
-                    result.report.entries.count,
-                    AppSizeFormatter.text(result.report.totalReclaimableAllocatedBytes)
+            if request.includeCrashLogs, crashLogPaths.isEmpty {
+                outcome = .partial(
+                    crashLogReason
+                        ?? NSLocalizedString("cleaner.crash_logs.unavailable", comment: "")
                 )
-            )
+            } else {
+                outcome = .info(
+                    String(
+                        format: NSLocalizedString("cleaner.result.scanned_format", comment: ""),
+                        result.report.entries.count,
+                        AppSizeFormatter.text(result.report.totalReclaimableAllocatedBytes)
+                    )
+                )
+            }
         } catch {
             apply(error: error)
         }
@@ -982,6 +1078,7 @@ public final class CleanerViewModel {
 
         let engine = service
         let request = scanRequest()
+        let scannedAt = report?.scannedAt
         do {
             try engine.requireRootAccessProvider()
             let cleanOutcome = try await withSession { active in
@@ -990,7 +1087,8 @@ public final class CleanerViewModel {
                     request: AppCacheCleanRequest(
                         entries: entriesToClean,
                         exclusions: request.exclusions,
-                        customTargets: []
+                        customTargets: [],
+                        scannedAt: scannedAt
                     ),
                     rescan: request,
                     cancellation: token

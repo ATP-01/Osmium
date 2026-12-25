@@ -160,7 +160,7 @@ public struct PlistEditorPage: View {
                 do {
                     let value = try draft.makeValue()
                     model.setValue(value, at: row.path)
-                    return nil
+                    return model.lastEditFailure
                 } catch {
                     return editorErrorText(error)
                 }

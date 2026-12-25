@@ -172,10 +172,12 @@ public enum ConnectivityTargetAccessProbe {
     /// is released before returning; a failure carries the route and code from the bridge.
     public static func acquireSystemGroup() async throws -> ConnectivityTargetAccessReport {
         let access = AuthorizedSystemAccess()
+        // Probe through the route the user actually applied, not a
+        // hardcoded auto route that could succeed or fail differently.
         let lease = try await access.acquire(
             .systemGroup("systemgroup.com.apple.mobilegestaltcache"),
             actions: [.list],
-            route: .auto
+            route: SystemAccessRouteStore.shared.route
         )
         do {
             let entries = try await lease.list()
@@ -381,6 +383,7 @@ actor ConnectivityDiagnosticsEngine {
         case .closed: return "closed"
         case .timedOut: return "timed_out"
         case .missing: return "missing"
+        case .alreadyExists: return "already_exists"
         case .noSpace: return "no_space"
         case .posix(let code): return "posix:\(code)"
         }
