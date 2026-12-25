@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Real share / open queue for E4. Files enter through the sealed cross-process inbox,
+// Real share / open queue. Files enter through the sealed cross-process inbox,
 // so size limits, format validation and SHA-256 deduplication are enforced by the same
 // engine the share extension uses. Nothing is written to a device target from here.
 
@@ -23,7 +23,7 @@ public enum ConnectivityShareError: Error, Sendable, Equatable, LocalizedError {
 }
 
 public actor ConnectivityShareQueue {
-    public struct Item: Sendable, Hashable, Identifiable {
+    public struct Item: Sendable, Identifiable {
         public let inbox: ImportInbox
         public let entry: ImportInboxEntry
 
@@ -40,7 +40,7 @@ public actor ConnectivityShareQueue {
         }
     }
 
-    public struct EnqueueResult: Sendable, Hashable {
+    public struct EnqueueResult: Sendable {
         public let item: Item
         public let isDuplicate: Bool
 
