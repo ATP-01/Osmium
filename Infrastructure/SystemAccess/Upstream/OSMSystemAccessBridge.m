@@ -50,11 +50,37 @@ static int64_t OSMAcquireViaWorseQuery(NSString *path, NSInteger *actualRoute, N
     return handle;
 }
 
-/// hotd0g only. Never falls back to another mechanism.
+/// Ancestor root whose grant covers `path`, following the upstream
+/// pattern (Facet/Samae/WQFiles grant roots, not leaves): iOS refuses leaf
+/// grants for Library subdirectories while the Library grant covers them,
+/// and deep container paths discard while Data/Application grants.
+static NSString *OSMAncestorRootForPath(NSString *path) {
+    NSString *canonical = path.stringByStandardizingPath;
+    if ([canonical hasPrefix:@"/var/"]) canonical = [@"/private" stringByAppendingString:canonical];
+    if ([canonical hasPrefix:@"/private/var/mobile/Library/"]) {
+        return @"/private/var/mobile/Library";
+    }
+    NSString *dataRoot = @"/private/var/mobile/Containers/Data/Application";
+    if ([canonical hasPrefix:[dataRoot stringByAppendingString:@"/"]]) {
+        // Only fall back for paths deeper than a single container root;
+        // the container root itself is already a proven grant target.
+        NSString *rest = [canonical substringFromIndex:dataRoot.length + 1];
+        if ([rest containsString:@"/"]) return dataRoot;
+    }
+    return nil;
+}
+
+/// hotd0g only, with ancestor-root fallback within hotd0g. Never falls
+/// back to another mechanism.
 static int64_t OSMAcquireViaHotd0g(NSString *path, NSInteger *actualRoute, NSError **error) {
     OSMSetRoute(actualRoute, OSMAccessRouteHotd0g);
     int64_t handle = [GXHotd0gAccess acquirePath:path];
     if (handle >= 0) return handle;
+    NSString *ancestor = OSMAncestorRootForPath(path);
+    if (ancestor) {
+        int64_t ancestorHandle = [GXHotd0gAccess acquirePath:ancestor];
+        if (ancestorHandle >= 0) return ancestorHandle;
+    }
     if (error) *error = OSMAccessError((NSInteger)handle, [GXHotd0gAccess descriptionForError:handle]);
     return handle;
 }
@@ -143,7 +169,7 @@ int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
 
     int64_t hotError = GXHotd0gErrorUnsupported;
     if ([GXHotd0gAccess supported]) {
-        hotError = [GXHotd0gAccess acquirePath:path];
+        hotError = OSMAcquireViaHotd0g(path, NULL, NULL);
         if (hotError >= 0) {
             OSMSetRoute(actualRoute, OSMAccessRouteHotd0g);
             return hotError;
@@ -170,9 +196,14 @@ int64_t OSMSystemAccessAcquire(NSString *path, NSInteger route,
         }
         if (worseError.localizedDescription) [reasons addObject:worseError.localizedDescription];
         if (!reasons.count) [reasons addObject:@"No System Access route is supported on this build."];
-        *error = OSMAccessError((NSInteger)worseHandle, [reasons componentsJoinedByString:@"\n"]);
+        // Report the hotd0g failure as the headline code when hotd0g was
+        // actually attempted: worse_query's -6 (patched on 27.3) otherwise
+        // masquerades as the overall result and hides the real refusal.
+        int64_t headline = hotError != GXHotd0gErrorUnsupported ? hotError : worseHandle;
+        *error = OSMAccessError((NSInteger)headline, [reasons componentsJoinedByString:@"\n"]);
+        return headline;
     }
-    return worseHandle;
+    return hotError != GXHotd0gErrorUnsupported ? hotError : worseHandle;
 }
 
 void OSMSystemAccessRelease(int64_t handle) {

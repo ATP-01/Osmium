@@ -1197,6 +1197,8 @@
 "tweaks.gestalt.confirm_internal" = "Confirm the system-wide internal build flag change";
 "tweaks.remove_added_keys" = "Remove added keys";
 "tweaks.not_set" = "Not set";
+"tweaks.not_overridden" = "Not overridden (system default)";
+"tweaks.override_value" = "%@ (override)";
 "tweaks.gestalt.confirm_required" = "Confirm the system-wide internal build flag change first.";
 "tweaks.gestalt.backup_verified" = "Manual backup verified. Device settings are unchanged.";
 "tweaks.cache" = "Cache";

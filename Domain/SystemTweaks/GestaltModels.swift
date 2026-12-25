@@ -83,25 +83,44 @@ public struct GestaltCacheGeneration: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// One libMobileGestalt query descriptor: where a key's effective answer
+/// lives in `CacheData` (8-byte slot at `index * 8`, validity byte at
+/// `slotCount * 8 + index`) and its declared value type (11 = boolean).
+public struct GestaltQueryDescriptor: Codable, Equatable, Sendable, Hashable {
+    public let index: Int
+    public let type: UInt32
+
+    public init(index: Int, type: UInt32) {
+        self.index = index
+        self.type = type
+    }
+}
+
 public struct MobileGestaltCacheLayout: Codable, Equatable, Sendable, Hashable {
     public let uuid: String
     public let slotCount: Int
     public let greenTeaIndex: Int
     public let notGreenTeaIndex: Int
     public var wapiIndex: Int?
+    /// Key -> descriptor map recovered by scanning the loaded
+    /// libMobileGestalt image. Empty for the static verified profile, where
+    /// only the green-tea/not-green-tea/WAPI slots are known.
+    public var descriptors: [String: GestaltQueryDescriptor]
 
     public init(
         uuid: String,
         slotCount: Int,
         greenTeaIndex: Int,
         notGreenTeaIndex: Int,
-        wapiIndex: Int? = nil
+        wapiIndex: Int? = nil,
+        descriptors: [String: GestaltQueryDescriptor] = [:]
     ) {
         self.uuid = uuid
         self.slotCount = slotCount
         self.greenTeaIndex = greenTeaIndex
         self.notGreenTeaIndex = notGreenTeaIndex
         self.wapiIndex = wapiIndex
+        self.descriptors = descriptors
     }
 
     public var wapiOffset: Int? { wapiIndex.map { $0 * 8 } }

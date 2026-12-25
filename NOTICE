@@ -149,3 +149,10 @@ upstream open-source projects:
        rolling .prev original backups, verified write & rollback)
        - Upstream credit carried from Regitela: Call-recording disclosure tone concept
          and file list follow LinkPass888/AirBeep (GPL-3.0) and YiHoooong/AirliftSilence (MIT).
+
+Privileged-access acquisition patterns (ancestor-root grants for Library and
+Data/Application, provider fallback chain, visible self-carrier file,
+in-place preference writes) follow the approaches used by Facet
+(https://github.com/huami1314/Facet), Samae (https://github.com/Mikasa-san/Samae)
+and WQFiles (https://github.com/kolbicz/WQFiles), all GPL-3.0; reimplemented
+in Osmium's own bridge code.

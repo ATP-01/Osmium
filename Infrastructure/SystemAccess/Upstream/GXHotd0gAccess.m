@@ -643,6 +643,17 @@ static BOOL GXHDCarriersLocked(void) {
     NSMutableArray<NSString *> *anchors = [NSMutableArray array];
     NSString *cloud = @"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs";
     if (access(cloud.fileSystemRepresentation, F_OK) == 0) [anchors addObject:cloud];
+    // Visible self-carrier file (Samae pattern): with UIFileSharingEnabled
+    // + LSSupportsOpeningDocumentsInPlace its bookmark carries a real
+    // FileProvider identifier, unlike synthetic-blob container anchors
+    // which the daemon resolves back into our own container. A hidden
+    // dotfile is not indexed by LocalStorage on 27.3, so keep it visible.
+    NSString *carrierFile = [[NSHomeDirectory() stringByAppendingPathComponent:@"Documents"]
+        stringByAppendingPathComponent:@"Osmium.carrier"];
+    if (![NSFileManager.defaultManager fileExistsAtPath:carrierFile]) {
+        [NSFileManager.defaultManager createFileAtPath:carrierFile contents:NSData.data attributes:nil];
+    }
+    if (access(carrierFile.fileSystemRepresentation, F_OK) == 0) [anchors addObject:carrierFile];
     [anchors addObject:NSHomeDirectory()];
     [anchors addObject:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents"]];
     NSString *caches = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches"];
@@ -847,6 +858,11 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     NSString *provider = nil;
     NSString *item = nil;
     NSString *routeName = nil;
+    // Ordered provider attempts. Library targets additionally try the
+    // PhotosFileProvider traversal (same shape as the Media route) after
+    // the LocalStorage fid route, which resolves Preferences file targets
+    // back to the carrier instead of granting them.
+    NSMutableArray<NSDictionary *> *attempts = [NSMutableArray array];
     if ([canonical hasPrefix:@"/private/var/mobile/Containers/"]) {
         // PhotosFileProvider sits four levels under Containers.
         provider = @"com.apple.mobileslideshow.PhotosFileProvider";
@@ -868,6 +884,13 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
         if (!inode) return GXHotd0gErrorNoInode;
         item = [NSString stringWithFormat:@"fid=%@", inode];
         routeName = @"fid";
+    }
+    [attempts addObject:@{@"provider": provider, @"item": item, @"route": routeName}];
+    if ([canonical hasPrefix:@"/private/var/mobile/Library/"]) {
+        NSString *libraryItem = [@"../../../../../Library" stringByAppendingString:
+            [canonical substringFromIndex:[@"/private/var/mobile/Library" length]]];
+        [attempts addObject:@{@"provider": @"com.apple.mobileslideshow.PhotosFileProvider",
+                              @"item": libraryItem, @"route": @"photos"}];
     }
     if (route) *route = routeName;
 
@@ -902,6 +925,11 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     NSData *scope = nil;
     int64_t failureCode = GXHotd0gErrorRefused;
     NSInteger start = gStrategyInUse >= 0 ? gStrategyInUse : 0;
+    for (NSDictionary *attempt in attempts) {
+    provider = attempt[@"provider"];
+    item = attempt[@"item"];
+    routeName = attempt[@"route"];
+    if (route) *route = routeName;
     // A service that kills even a bare message will not care about arity or options;
     // stop after two strategies instead of burning twenty seconds on eight.
     NSInteger strategyCount = gServiceReachable ? 8 : 2;
@@ -940,12 +968,31 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
                 if (atomic_load(&gInterrupted)) break;
                 continue;
             }
+            // A token that resolved somewhere else (observed for
+            // Library/Preferences file targets, which LocalStorage resolves
+            // back to the carrier's own container) must not poison the whole
+            // acquisition: skip this candidate and keep trying the remaining
+            // carriers/strategies instead of discarding after the loop.
+            NSString *candidateCanonical = GXHDNormalizedPath([candidateURL stringByStandardizingPath]);
+            if (![candidateCanonical isEqualToString:canonical]) {
+                GXHLog(@"discard-continue %@: token resolved to %@ (expected %@), trying next candidate",
+                       canonical, candidateCanonical.length ? candidateCanonical : @"?", canonical);
+                failure = [NSString stringWithFormat:@"token resolved to %@",
+                           candidateCanonical.length ? candidateCanonical : @"?"];
+                failureCode = GXHotd0gErrorRefused;
+                continue;
+            }
             scope = candidateScope;
             url = candidateURL;
             carrierUsed = candidate[@"anchor"];
             break;
         }
         if (!scope.length && atomic_load(&gInterrupted)) continue;   // daemon closed us: next strategy
+    }
+    if (scope.length) break;
+    // This provider produced no usable scope; reset the retry backoff so
+    // the next provider attempt is not blocked by it, then try it.
+    gNextRetry = nil;
     }
     if (!scope.length) {
         // Every strategy died at the same place: back off instead of stalling each read.

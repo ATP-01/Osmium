@@ -1197,6 +1197,8 @@
 "tweaks.gestalt.confirm_internal" = "确认更改全系统内部构建标记";
 "tweaks.remove_added_keys" = "移除新增键";
 "tweaks.not_set" = "未设置";
+"tweaks.not_overridden" = "未覆盖（系统默认）";
+"tweaks.override_value" = "%@（已覆盖）";
 "tweaks.gestalt.confirm_required" = "请先确认更改全系统内部构建标记。";
 "tweaks.gestalt.backup_verified" = "已核对手动备份内容，设备配置未变。";
 "tweaks.cache" = "缓存";

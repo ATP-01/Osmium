@@ -43,8 +43,26 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
     ) async throws -> T {
         let route = routes.route
         let root = try await rootURL(for: location, route: route)
+        // Grant ancestor roots, not leaves (upstream pattern): the deep
+        // CarPlay wallpaper cache directory resolves to a discarded token
+        // on device while the Data/Application parent grants reliably, and
+        // iOS refuses SpringBoard/WebClips leaf grants while the Library
+        // grant covers them. The consumed extension covers the subtree
+        // the operation walks.
+        let acquireRoot: URL
+        switch location {
+        case .carPlayWallpaperCache:
+            acquireRoot = URL(
+                fileURLWithPath: "/private/var/mobile/Containers/Data/Application",
+                isDirectory: true)
+        case .springBoard, .webClips:
+            acquireRoot = URL(
+                fileURLWithPath: "/private/var/mobile/Library", isDirectory: true)
+        case .posterBoardContainer, .custom:
+            acquireRoot = root
+        }
         let lease = try await access.acquire(
-            .privateDirectory(root.path),
+            .privateDirectory(acquireRoot.path),
             directory: [],
             actions: Set(AccessAction.allCases),
             route: route,
@@ -189,7 +207,7 @@ actor SystemWalletRootAccess: WalletPassesRootAccess {
             origin: .systemPassesRoot(backend: lease.route.rawValue),
             deviceID: deviceID
         )
-        guard root.cardsRootURL.path == WalletCacheConstants.systemPassesCardsPath else {
+        guard WalletCacheConstants.isSystemPassesCardsPath(root.cardsRootURL.path) else {
             await lease.close()
             throw WalletError.capabilityUnavailable(
                 .backendUnavailable(detail: "SystemAccess did not open the real Wallet Cards directory.")
@@ -217,13 +235,36 @@ struct LiveSystemTweakAccessProvider: SystemTweakAccessProvider {
         self.deviceID = deviceID
     }
 
+    /// Directory whose sandbox extension covers `url`, for targets where a
+    /// file-level grant is refused or resolves to the wrong place on device
+    /// (Library/Preferences plists via LocalStorage fid) and where atomic
+    /// replace needs to create its staging file in the parent anyway.
+    /// The MobileGestalt file keeps its exact path: its dedicated race
+    /// channel is keyed to the file. Everything else is unchanged.
+    static func acquireTargetPath(for url: URL) -> String {
+        let path = url.standardizedFileURL.path
+        // Upstream tools (Facet/Samae/WQFiles) grant the Library root:
+        // iOS refuses leaf grants for Library/Preferences and
+        // Library/SpringBoard while the Library grant covers them.
+        let librarySubdirectories = [
+            "/var/mobile/Library/Preferences",
+            "/var/mobile/Library/SpringBoard",
+            "/var/mobile/Library/FrontBoard"
+        ]
+        for directory in librarySubdirectories where path.hasPrefix(directory + "/") {
+            return "/private/var/mobile/Library"
+        }
+        return url.path
+    }
+
     var lease: AuthorizedAccessLease {
         AuthorizedAccessLease(
             acquire: { [routes] url in
                 let route = routes.route
                 var actual = route.bridgeIndex
                 var failure: NSError?
-                let handle = OSMSystemAccessAcquire(url.path, route.bridgeIndex, &actual, &failure)
+                let handle = OSMSystemAccessAcquire(
+                    Self.acquireTargetPath(for: url), route.bridgeIndex, &actual, &failure)
                 guard handle >= 0 else {
                     throw AuthorizedSystemAccess.mapFailure(handle: handle, actualRoute: actual, error: failure)
                 }
@@ -247,5 +288,83 @@ struct LiveSystemTweakAccessProvider: SystemTweakAccessProvider {
 
     var gestaltFile: URL {
         URL(fileURLWithPath: GestaltKeys.defaultDevicePath)
+    }
+}
+
+/// Real app-container root provider. Acquires a sandbox-extension lease for
+/// each container root through the existing SystemAccess engine and holds the
+/// leases for the grant's lifetime, so plain path access by the app engines
+/// is covered by the consumed extensions (same pattern as the appearance
+/// authorizer). The application data root is required: if it cannot be
+/// acquired the honest engine error is surfaced instead of an empty catalog.
+/// Secondary roots are best-effort; a root that refuses simply enumerates
+/// empty through `DirectPosixContainerAccess`.
+actor SystemAppRootAccessProvider: AppRootAccessProvider {
+    private let access: any SystemAccess
+    private let routes: SystemAccessRouteStore
+    private let roots: AppContainerRoots
+    private var heldLeases: [ObjectIdentifier: [any AccessLease]] = [:]
+
+    @MainActor init(
+        access: any SystemAccess = AuthorizedSystemAccess(),
+        routes: SystemAccessRouteStore = .shared,
+        roots: AppContainerRoots? = nil,
+        deviceID: String = SystemDeviceIdentity.current
+    ) {
+        self.access = access
+        self.routes = routes
+        self.roots = roots ?? AppContainerRoots(deviceID: deviceID)
+    }
+
+    func acquireAppRoots() async throws -> AppAuthorizedRootGrant {
+        let route = routes.route
+        var leases: [any AccessLease] = []
+        do {
+            leases.append(try await acquireRoot(roots.applicationDataRoot, route: route))
+        } catch {
+            throw AppRootAccessError.denied(error.localizedDescription)
+        }
+        for path in [roots.pluginDataRoot, roots.appGroupRoot, roots.bundleRoot] {
+            if let lease = try? await acquireRoot(path, route: route) {
+                leases.append(lease)
+            }
+        }
+        let containerAccess = LeasedContainerAccess()
+        heldLeases[ObjectIdentifier(containerAccess)] = leases
+        return AppAuthorizedRootGrant(roots: roots, access: containerAccess)
+    }
+
+    func releaseAppRoots(_ grant: AppAuthorizedRootGrant) async {
+        guard let containerAccess = grant.access as? LeasedContainerAccess,
+              let leases = heldLeases.removeValue(forKey: ObjectIdentifier(containerAccess))
+        else { return }
+        for lease in leases {
+            await lease.close()
+        }
+    }
+
+    private func acquireRoot(_ path: String, route: AccessRoute) async throws -> any AccessLease {
+        try await access.acquire(
+            .privateDirectory(path),
+            directory: [],
+            actions: Set(AccessAction.allCases),
+            route: route,
+            timeout: .seconds(12),
+            lifetime: .seconds(15 * 60)
+        )
+    }
+}
+
+/// Identity-bearing wrapper so the provider can pair a grant with its leases
+/// on release. Enumeration itself is plain path access under the held leases.
+private final class LeasedContainerAccess: AppContainerAccessProtocol, @unchecked Sendable {
+    private let base = DirectPosixContainerAccess()
+
+    func ensureAccess(to path: String) -> Bool {
+        base.ensureAccess(to: path)
+    }
+
+    func listContainerPaths(in rootPath: String) -> [String] {
+        base.listContainerPaths(in: rootPath)
     }
 }

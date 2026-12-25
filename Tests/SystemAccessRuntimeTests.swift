@@ -300,3 +300,150 @@ final class SystemAccessRuntimeTests: XCTestCase {
         }
     }
 }
+
+final class WalletCardsPathTests: XCTestCase {
+    func testStandardizedCardsPathIsAccepted() {
+        // URL.standardizedFileURL folds /private/var down to /var; a genuine
+        // hotd0g grant for Passes/Cards must not be rejected for that alias.
+        let standardized = URL(
+            fileURLWithPath: WalletCacheConstants.systemPassesCardsPath, isDirectory: true
+        ).standardizedFileURL.path
+        XCTAssertTrue(WalletCacheConstants.isSystemPassesCardsPath(standardized))
+        XCTAssertTrue(WalletCacheConstants.isSystemPassesCardsPath(
+            WalletCacheConstants.systemPassesCardsPath))
+        XCTAssertTrue(WalletCacheConstants.isSystemPassesCardsPath(
+            "/var/mobile/Library/Passes/Cards/"))
+        XCTAssertFalse(WalletCacheConstants.isSystemPassesCardsPath(
+            "/var/mobile/Library/Passes"))
+        XCTAssertFalse(WalletCacheConstants.isSystemPassesCardsPath(
+            "/private/var/mobile/Containers/Data/Application"))
+    }
+}
+
+final class SystemAppRootAccessProviderTests: XCTestCase {
+    @MainActor
+    func testAcquireHoldsRootLeasesUntilRelease() async throws {
+        let temporaryRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AppRootAccessTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporaryRoot) }
+
+        let suite = "AppRootAccessTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let routes = SystemAccessRouteStore(defaults: defaults, key: "route", resetBackend: {})
+        let access = AppearanceAccessSpy(root: temporaryRoot)
+        let roots = AppContainerRoots(deviceID: "test-device")
+        let provider = SystemAppRootAccessProvider(access: access, routes: routes, roots: roots)
+
+        let grant = try await provider.acquireAppRoots()
+        XCTAssertEqual(grant.roots, roots)
+
+        let acquisitions = await access.acquisitions
+        let acquiredPaths = acquisitions.compactMap { acquisition -> String? in
+            guard case .privateDirectory(let path) = acquisition.target else { return nil }
+            return path
+        }
+        XCTAssertEqual(acquiredPaths, [
+            roots.applicationDataRoot, roots.pluginDataRoot, roots.appGroupRoot, roots.bundleRoot
+        ])
+
+        let leases = await access.leases
+        XCTAssertEqual(leases.count, 4)
+        for lease in leases {
+            _ = try await lease.list()
+        }
+
+        await provider.releaseAppRoots(grant)
+        for lease in leases {
+            do {
+                _ = try await lease.list()
+                XCTFail("Root leases must close on release")
+            } catch {
+                XCTAssertEqual(error as? SystemAccessError, .closed)
+            }
+        }
+    }
+}
+
+final class GestaltEffectiveValueTests: XCTestCase {
+    private func makeDocument(extra: [String: Any]) throws -> (GestaltDocument, MobileGestaltCacheLayout) {
+        // 4 slots: ai at index 1 (boolean type 11, value 0), siriMode at
+        // index 2 (integer slot, value 1). CacheExtra has no capability
+        // keys, matching an untouched device.
+        var cacheData = Data(count: 4 * 9)
+        cacheData[4 * 8 + 1] = 1
+        cacheData[2 * 8] = 1
+        cacheData[4 * 8 + 2] = 1
+        let document = try GestaltDocument(root: [
+            "CacheUUID": "7F1DF278-18B7-4E5A-8425-09E8830DE9AF",
+            "CacheData": cacheData,
+            "CacheExtra": extra
+        ])
+        let layout = MobileGestaltCacheLayout(
+            uuid: "7F1DF278-18B7-4E5A-8425-09E8830DE9AF",
+            slotCount: 4,
+            greenTeaIndex: 0,
+            notGreenTeaIndex: 3,
+            descriptors: [
+                "A62OafQ85EJAiiqKn4agtg": GestaltQueryDescriptor(index: 1, type: 11),
+                GestaltKeys.siriMode: GestaltQueryDescriptor(index: 2, type: 2)
+            ]
+        )
+        return (document, layout)
+    }
+
+    func testEffectiveValueReadsCacheDataSlotWhenNoOverride() throws {
+        let (document, layout) = try makeDocument(extra: [:])
+        XCTAssertNil(try document.typedValue(for: "A62OafQ85EJAiiqKn4agtg"))
+        let ai = try XCTUnwrap(document.effectiveValue(
+            for: "A62OafQ85EJAiiqKn4agtg", using: layout))
+        XCTAssertEqual(ai.value, .integer(0))
+        XCTAssertFalse(ai.isOverride)
+        let siri = try XCTUnwrap(document.effectiveValue(
+            for: GestaltKeys.siriMode, using: layout))
+        XCTAssertEqual(siri.value, .integer(1))
+        XCTAssertFalse(siri.isOverride)
+    }
+
+    func testOverrideWinsOverCacheDataSlot() throws {
+        let (document, layout) = try makeDocument(
+            extra: ["A62OafQ85EJAiiqKn4agtg": NSNumber(value: 1)])
+        let ai = try XCTUnwrap(document.effectiveValue(
+            for: "A62OafQ85EJAiiqKn4agtg", using: layout))
+        XCTAssertEqual(ai.value, .integer(1))
+        XCTAssertTrue(ai.isOverride)
+    }
+
+    func testUnknownKeyHasNoEffectiveValue() throws {
+        let (document, layout) = try makeDocument(extra: [:])
+        XCTAssertNil(document.effectiveValue(for: "rb2tKZxlj0Gm2tBmUQSLqQ", using: layout))
+        XCTAssertNil(document.effectiveValue(for: "A62OafQ85EJAiiqKn4agtg", using: nil))
+    }
+}
+
+final class TweakAcquireTargetTests: XCTestCase {
+    func testPreferencePlistsAcquireParentDirectory() {
+        for path in [
+            "/private/var/mobile/Library/Preferences/com.apple.camera.plist",
+            "/var/mobile/Library/Preferences/.GlobalPreferences.plist",
+            "/private/var/mobile/Library/SpringBoard/com.apple.springboard.plist",
+            "/private/var/mobile/Library/FrontBoard/applicationState.db"
+        ] {
+            let target = LiveSystemTweakAccessProvider.acquireTargetPath(
+                for: URL(fileURLWithPath: path))
+            XCTAssertEqual(target, "/private/var/mobile/Library", path)
+        }
+    }
+
+    func testMobileGestaltAndOtherPathsUnchanged() {
+        let gestalt = URL(fileURLWithPath: GestaltKeys.defaultDevicePath)
+        XCTAssertEqual(
+            LiveSystemTweakAccessProvider.acquireTargetPath(for: gestalt),
+            gestalt.path)
+        let other = URL(fileURLWithPath: "/private/var/mobile/Library/Passes/Cards")
+        XCTAssertEqual(
+            LiveSystemTweakAccessProvider.acquireTargetPath(for: other),
+            other.path)
+    }
+}
