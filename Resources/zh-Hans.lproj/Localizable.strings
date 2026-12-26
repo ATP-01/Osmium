@@ -35,7 +35,7 @@
 "wallet.notice.no_readable_cards" = "没有可读取的卡片。";
 "wallet.notice.thumbnail_failed_format" = "卡面缩略图读取失败：%@";
 "wallet.error.cache_oversize" = "Wallet 缓存文件过大或已变化，请重新扫描。";
-"wallet.card.id_format" = "编号 …%@";
+"wallet.card.duplicate_format" = "第 %lld 张";
 "wallet.card.updated_format" = "更新 %@";
 "wallpapers.carplay.empty" = "还没用过 CarPlay 壁纸，暂无槽位。连一次车机并换过壁纸后，这里会出现槽位。";
 "audio.capture.realtime_unavailable_title" = "实时捕获（当前不可用）";
@@ -133,8 +133,14 @@
 "files.locations.preferences" = "Preferences（偏好设置）";
 "files.locations.app_data_containers" = "应用数据容器";
 "files.locations.app_group_containers" = "App Group 容器";
-"files.locations.system_group_containers" = "System Group 容器";
-"files.locations.bundle_containers" = "应用包容器";
+"files.locations.mobilegestalt_container" = "MobileGestalt 容器";
+"files.locations.configuration_profiles_container" = "配置描述文件";
+"files.locations.installed_apps" = "已安装应用";
+"files.locations.probe.tap_to_scan" = "点按扫描";
+"files.installed_apps.scanning" = "正在扫描已安装应用…";
+"files.installed_apps.empty" = "没有读到已安装应用列表。";
+"files.installed_apps.no_matches" = "没有匹配的应用。";
+"files.installed_apps.unavailable_format" = "无法读取 LaunchServices 数据库，应用包列表不可用。%@";
 "files.locations.passes_cards" = "钱包卡片";
 "files.locations.own_app_group" = "Osmium App Group";
 "files.locations.reprobe" = "重新探测";
@@ -155,7 +161,7 @@
 "files.privileged.create_in" = "创建位置";
 
 "home.access.checking" = "正在检测特权访问权限…";
-"home.access.granted" = "已获得特权访问权限（%@）";
+"home.access.granted" = "漏洞范围内核心区域可用（%@）";
 "home.access.not_granted.title" = "未获得特权访问权限";
 "home.access.not_granted.message" = "Osmium 未能取得系统访问权限。请用证书的 Bundle ID 作为应用 Bundle ID 重新签名安装，然后重新检测。";
 "home.access.current_bundle_id" = "当前 Bundle ID";
@@ -2037,7 +2043,7 @@
 "config.resume.none" = "没有等待恢复的中断迁移。";
 "config.store.tools.stored_only" = "导入的工具配置仅用于迁移与导出存储，不会应用到 Osmium 自身设置。";
 
-"home.access.partial.title" = "特权访问不完整";
+"home.access.partial.title" = "部分区域未确认可用";
 "home.access.partial.message" = "签名证书确实授予了访问权限，但并非每个系统区域都已确认完全可用。换 bundle ID 重装解决不了问题；下面列明了哪些可用、哪些不可用。";
 "home.access.partial.granted_format" = "已授权且可列目录：%@";
 "home.access.partial.reachable_format" = "已授权但列目录失败：%@";

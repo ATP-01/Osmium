@@ -225,11 +225,15 @@ struct WalletModuleView: View {
             parts.append(String(
                 format: NSLocalizedString("wallet.card.tail_format", comment: ""), tail))
         }
-        // Short ID only where it earns its place: same-name duplicates.
-        if cards.filter({ $0.displayName == card.displayName }).count > 1 {
+        // Human-readable ordinal only where it earns its place:
+        // same-name duplicates (the raw ID tail read as gibberish).
+        let duplicates = cards.filter { $0.displayName == card.displayName }
+        if duplicates.count > 1,
+           let index = duplicates.firstIndex(where: { $0.id == card.id }) {
             parts.append(String(
-                format: NSLocalizedString("wallet.card.id_format", comment: ""),
-                String(card.id.suffix(6))))
+                format: NSLocalizedString(
+                    "wallet.card.duplicate_format", comment: ""),
+                Int64(index + 1)))
         }
         if let modified = card.directoryModifiedAt {
             parts.append(String(

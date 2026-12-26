@@ -188,7 +188,9 @@ final class FileLocationsTests: XCTestCase {
         XCTAssertTrue(
             privilegedPaths.contains("/private/var/mobile/Containers/Data/Application")
         )
-        XCTAssertTrue(privilegedPaths.contains("/private/var/containers/Shared/SystemGroup"))
+        XCTAssertTrue(privilegedPaths.contains("/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"))
+        XCTAssertTrue(privilegedPaths.contains("/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles"))
+        XCTAssertFalse(privilegedPaths.contains("/private/var/containers/Shared/SystemGroup"))
         XCTAssertTrue(privilegedPaths.contains("/private/var/mobile/Library/Passes/Cards"))
         for path in privilegedPaths {
             XCTAssertTrue(path.hasPrefix("/"), path)
@@ -492,7 +494,7 @@ final class FileLocationsTests: XCTestCase {
         guard case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas) = partial.state else {
             return XCTFail("expected partial, got \(partial.state)")
         }
-        XCTAssertTrue(grantedAreas.contains("Library"))
+        XCTAssertTrue(grantedAreas.contains("SpringBoard"))
         XCTAssertEqual(reachableAreas, [])
         XCTAssertEqual(deniedAreas, ["Wallet Passes"])
         XCTAssertEqual(unverifiedAreas, [])
@@ -508,7 +510,7 @@ final class FileLocationsTests: XCTestCase {
             access: FileLocationsAccessSpy(
                 root: root,
                 failingTargetNames: ["passes"],
-                cancellingTargetNames: ["systemGroup"]
+                cancellingTargetNames: ["Preferences"]
             ),
             documentsRootURL: root
         )
@@ -516,11 +518,11 @@ final class FileLocationsTests: XCTestCase {
         guard case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas) = model.state else {
             return XCTFail("expected partial, got \(model.state)")
         }
-        XCTAssertTrue(grantedAreas.contains("Library"))
+        XCTAssertTrue(grantedAreas.contains("SpringBoard"))
         XCTAssertTrue(grantedAreas.contains("App Groups"))
         XCTAssertEqual(reachableAreas, [])
         XCTAssertEqual(deniedAreas, ["Wallet Passes"])
-        XCTAssertEqual(unverifiedAreas, ["MobileGestalt"])
+        XCTAssertEqual(unverifiedAreas, ["Preferences"])
     }
 
     @MainActor
@@ -598,13 +600,13 @@ final class FileLocationsTests: XCTestCase {
     @MainActor
     func testGrantedButNotListableIsReachableNotDenied() async throws {
         let root = try makeTemporaryDirectory()
-        // Device 2026-12-26: Library + MobileGestalt grants landed
-        // (r=1 w=1, MG race WIN) but listing the root was refused;
-        // the banner called both denied. They must read reachable.
+        // Grant landed but listing refused reads reachable, never
+        // denied. (Banner probes exploit-scope areas only since
+        // 0.3.4: Library root / MobileGestalt no longer gate it.)
         let model = PrivilegedAccessModel(
             access: FileLocationsAccessSpy(
                 root: root,
-                listFailingTargetNames: ["Library", "systemGroup"]
+                listFailingTargetNames: ["SpringBoard"]
             ),
             documentsRootURL: root
         )
@@ -615,11 +617,10 @@ final class FileLocationsTests: XCTestCase {
         ) = model.state else {
             return XCTFail("expected partial, got \(model.state)")
         }
-        XCTAssertTrue(reachableAreas.contains("Library"), "\(reachableAreas)")
-        XCTAssertTrue(reachableAreas.contains("MobileGestalt"), "\(reachableAreas)")
+        XCTAssertTrue(reachableAreas.contains("SpringBoard"), "\(reachableAreas)")
         XCTAssertEqual(deniedAreas, [])
         XCTAssertEqual(unverifiedAreas, [])
-        XCTAssertFalse(grantedAreas.contains("Library"))
+        XCTAssertFalse(grantedAreas.contains("SpringBoard"))
 
         // Aggregate: reachable alone is partial, never notGranted and
         // never all-green granted.
@@ -666,7 +667,7 @@ final class FileLocationsTests: XCTestCase {
             let model = PrivilegedAccessModel(
                 access: FileLocationsAccessSpy(
                     root: root,
-                    listFailingTargetNames: ["Library"],
+                    listFailingTargetNames: ["SpringBoard"],
                     listFailureError: listError
                 ),
                 documentsRootURL: root
@@ -681,7 +682,7 @@ final class FileLocationsTests: XCTestCase {
             XCTAssertEqual(reachableAreas, [], "\(listError)")
             XCTAssertEqual(deniedAreas, [], "\(listError)")
             XCTAssertTrue(
-                unverifiedAreas.contains("Library"), "\(listError)")
+                unverifiedAreas.contains("SpringBoard"), "\(listError)")
         }
     }
 
@@ -693,27 +694,22 @@ final class FileLocationsTests: XCTestCase {
         let transient = PrivilegedAccessModel(
             access: FileLocationsAccessSpy(
                 root: root,
-                listFailingTargetNames: ["Library"],
-                listFailureError: .timedOut,
-                // Root only: the MobileGestalt probe's directory
-                // also contains "Library"; isolate the Library
-                // root as the sole transient verdict.
-                listFailureRootOnly: true
+                listFailingTargetNames: ["SpringBoard"],
+                listFailureError: .timedOut
             ),
             documentsRootURL: root
         )
         await transient.check()
-        // Isolation proof: Library is the sole transient verdict,
-        // so the 60s expiry can only come from its transient TTL
-        // (a regressed root-only spy would also fail MG's list
-        // and still expire at 60s, masking the branch).
+        // Isolation proof: SpringBoard is the sole transient
+        // verdict, so the 60s expiry can only come from its
+        // transient TTL.
         guard case .partial(
             _, let reachableAreas, let deniedAreas,
             let unverifiedAreas
         ) = transient.state else {
             return XCTFail("expected partial, got \(transient.state)")
         }
-        XCTAssertEqual(unverifiedAreas, ["Library"])
+        XCTAssertEqual(unverifiedAreas, ["SpringBoard"])
         XCTAssertEqual(reachableAreas, [])
         XCTAssertEqual(deniedAreas, [])
         XCTAssertNotNil(transient.probeCache.bannerState(
@@ -726,7 +722,7 @@ final class FileLocationsTests: XCTestCase {
         let reachable = PrivilegedAccessModel(
             access: FileLocationsAccessSpy(
                 root: root,
-                listFailingTargetNames: ["Library", "systemGroup"]
+                listFailingTargetNames: ["SpringBoard"]
             ),
             documentsRootURL: root
         )
@@ -879,16 +875,16 @@ final class FileLocationsTests: XCTestCase {
             access: spy
         )
         await model.probeAll()
-        // Structural roots reported unavailable without acquisition.
-        guard case .unavailable = model.probes["system-group-containers"] ?? .notProbed else {
-            return XCTFail("system group root should be unavailable")
-        }
-        guard case .unavailable = model.probes["bundle-containers"] ?? .notProbed else {
-            return XCTFail("bundle root should be unavailable")
-        }
+        // Narrow System Group containers are probed individually;
+        // the refused SystemGroup/Bundle roots never are, and the
+        // installed-apps CSStore scan runs on open only.
+        XCTAssertNotNil(model.probes["mobilegestalt-container"])
+        XCTAssertNotNil(model.probes["configuration-profiles-container"])
+        XCTAssertNil(model.probes["installed-apps"])
         let acquisitions = await spy.acquisitions
-        XCTAssertFalse(acquisitions.contains { $0.contains("SystemGroup") && !$0.contains("systemgroup") },
-                       "SystemGroup root must not be probed: \(acquisitions)")
+        XCTAssertFalse(acquisitions.contains {
+            $0.contains("Shared/SystemGroup\"") || $0.contains("Bundle/Application\"")
+        }, "structural roots must not be probed: \(acquisitions)")
         let firstCount = await spy.acquisitionCount()
         await model.probeAll()
         let cachedCount = await spy.acquisitionCount()
@@ -1052,5 +1048,24 @@ final class HomeFilesMergeRouterTests: XCTestCase {
         router.push(.module(.storageAnalysis), in: .toolbox)
         router.openDocumentFile(item, in: .toolbox)
         XCTAssertEqual(router.toolboxPath.count, 1, "pop-to-existing, no duplicate editor")
+    }
+
+    @MainActor
+    func testInstalledAppsMappingOnlyVerifiedBundlePaths() {
+        let snapshot = LaunchServicesSnapshot(
+            storePath: nil, layoutLabel: "27.3",
+            displayNames: ["com.example.alpha": "Alpha"],
+            bundleNames: [:], containerToBundleID: [:],
+            bundlePaths: [
+                "com.example.alpha":
+                    "/private/var/containers/Bundle/Application/11111111-1111-1111-1111-111111111111/Alpha.app",
+                "com.example.dataonly":
+                    "/private/var/mobile/Containers/Data/Application/22222222-2222-2222-2222-222222222222",
+                "com.example.escape": "/private/var/mobile/Library/Evil.app"
+            ],
+            groupContainerToGroupID: [:], allContainerPaths: [])
+        let apps = InstalledAppsModel.apps(from: snapshot)
+        XCTAssertEqual(apps.map(\.bundleID), ["com.example.alpha"])
+        XCTAssertEqual(apps.first?.displayName, "Alpha")
     }
 }

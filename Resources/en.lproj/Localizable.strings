@@ -35,7 +35,7 @@
 "wallet.notice.no_readable_cards" = "No readable cards.";
 "wallet.notice.thumbnail_failed_format" = "Card-face thumbnails failed to load: %@";
 "wallet.error.cache_oversize" = "Wallet cache file is oversize or changed. Please scan again.";
-"wallet.card.id_format" = "ID …%@";
+"wallet.card.duplicate_format" = "Card %lld";
 "wallet.card.updated_format" = "Updated %@";
 "wallpapers.carplay.empty" = "You have not used CarPlay wallpapers yet, so there are no slots. Connect to a car and set a wallpaper once, and slots will appear here.";
 "audio.capture.realtime_unavailable_title" = "Real-time capture (currently unavailable)";
@@ -132,8 +132,14 @@
 "files.locations.preferences" = "Preferences";
 "files.locations.app_data_containers" = "App Data Containers";
 "files.locations.app_group_containers" = "App Group Containers";
-"files.locations.system_group_containers" = "System Group Containers";
-"files.locations.bundle_containers" = "App Bundle Containers";
+"files.locations.mobilegestalt_container" = "MobileGestalt Container";
+"files.locations.configuration_profiles_container" = "Configuration Profiles";
+"files.locations.installed_apps" = "Installed Apps";
+"files.locations.probe.tap_to_scan" = "Tap to scan";
+"files.installed_apps.scanning" = "Scanning installed apps…";
+"files.installed_apps.empty" = "No installed-apps list could be read.";
+"files.installed_apps.no_matches" = "No matching apps.";
+"files.installed_apps.unavailable_format" = "The LaunchServices database could not be read, so the app bundle list is unavailable. %@";
 "files.locations.passes_cards" = "Wallet Passes";
 "files.locations.own_app_group" = "Osmium App Group";
 "files.locations.reprobe" = "Re-probe";
@@ -154,7 +160,7 @@
 "files.privileged.create_in" = "Create in";
 
 "home.access.checking" = "Checking privileged access…";
-"home.access.granted" = "Privileged access granted (%@)";
+"home.access.granted" = "Core areas within the exploit scope are usable (%@)";
 "home.access.not_granted.title" = "Privileged access not granted";
 "home.access.not_granted.message" = "Osmium could not acquire system access. Reinstall/sign the app using the certificate's bundle ID as the app bundle ID, then check again.";
 "home.access.current_bundle_id" = "Current bundle ID";
@@ -2037,7 +2043,7 @@
 "config.resume.none" = "No interrupted migration is waiting to resume.";
 "config.store.tools.stored_only" = "Imported tool configurations are stored for migration and export only; they are not applied to Osmium's own settings.";
 
-"home.access.partial.title" = "Privileged access is partial";
+"home.access.partial.title" = "Some areas are not confirmed usable";
 "home.access.partial.message" = "The signing certificate does grant access, but not every system area is confirmed fully usable. Reinstalling with a different bundle ID is not the fix; the areas below say exactly what works and what does not.";
 "home.access.partial.granted_format" = "Granted and listable: %@";
 "home.access.partial.reachable_format" = "Granted but listing failed: %@";
