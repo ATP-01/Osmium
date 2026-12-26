@@ -43,9 +43,35 @@ public struct FailureAlertModifier: ViewModifier {
     var titleKey: LocalizedStringKey = "common.operation_failed"
     @State private var presented: String?
     @State private var queued: [String] = []
+    // Bumped when pending failures are cleared, so a presentation
+    // task scheduled for a cleared failure cannot present a newer
+    // failure ahead of its own dismissal delay.
+    @State private var queueGeneration = 0
+
+    private var alertPending: Bool {
+        presented != nil
+            || !(message?.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
 
     public func body(content: Content) -> some View {
         content
+            // Block content taps while a failure is pending
+            // presentation or presented: opening a sheet/dialog/
+            // importer inside the 600ms delay would let the alert
+            // present underneath it and stick the queue. This
+            // reaches only the content subtree — toolbar/nav/tab
+            // controls are hosted outside it, so hosts must gate
+            // their cover-opening toolbar actions on the same
+            // pending state. The alert itself presents outside
+            // the subtree, so its OK stays tappable.
+            .allowsHitTesting(!alertPending)
+            // Hit-testing alone does not stop VoiceOver / Full
+            // Keyboard Access activation, which could open a
+            // cover over the pending alert; disabled does. The
+            // alert presents outside this subtree, so its OK
+            // stays activatable.
+            .disabled(alertPending)
             .alert(
                 titleKey,
                 isPresented: Binding(
@@ -71,7 +97,10 @@ public struct FailureAlertModifier: ViewModifier {
                     // clear from dismissPresented runs with the next
                     // queued failure already presented, so the queue
                     // survives it.
-                    if presented == nil { queued.removeAll() }
+                    if presented == nil {
+                        queued.removeAll()
+                        queueGeneration += 1
+                    }
                     return
                 }
                 if presented != newValue, !queued.contains(newValue) {
@@ -81,9 +110,13 @@ public struct FailureAlertModifier: ViewModifier {
                 // sheet or importer is still dismissing, and an
                 // alert raised under it can be lost with the binding
                 // stuck non-nil.
+                let scheduled = newValue
+                let generation = queueGeneration
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(600))
-                    if presented == nil, !queued.isEmpty {
+                    if presented == nil,
+                        generation == queueGeneration,
+                        queued.first == scheduled {
                         presented = queued.removeFirst()
                     }
                 }
