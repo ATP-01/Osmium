@@ -104,11 +104,15 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
         // capping only while merging held every missing icon in
         // memory first, defeating the aggregate cap.
         let budget = 64 * 1024 * 1024 - retained
-        guard !missing.isEmpty, budget > 0 else { return result }
+        // Immutable snapshot: the authorized-root closure is
+        // concurrently-executing, so capturing the `var` itself is a
+        // Swift 6 compile error.
+        let missingSnapshot = missing
+        guard !missingSnapshot.isEmpty, budget > 0 else { return result }
         let fallback = try? await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot in
             var found: [(UUID, Data)] = []
             var charged = 0
-            for record in missing {
+            for record in missingSnapshot {
                 let remaining = budget - charged
                 guard remaining > 0 else { break }
                 let iconURL = webClipsRoot
