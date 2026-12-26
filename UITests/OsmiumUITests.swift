@@ -678,8 +678,36 @@ final class OsmiumUITests: XCTestCase {
         if ["statusAppearance", "mobileGestalt", "systemTweaks", "camera"].contains(detailKey) {
             let inspect = app.buttons["gestalt.inspect"].firstMatch
             if detailKey == "mobileGestalt" {
-                XCTAssertTrue(inspect.waitForExistence(timeout: 5))
-                XCTAssertTrue(inspect.isEnabled && inspect.isHittable)
+                XCTAssertTrue(inspect.waitForExistence(timeout: 10),
+                              "gestalt.inspect should exist; buttons: \(app.buttons.debugDescription)")
+                // Simulator load fails by design and the failure
+                // alert covers the page + disables cover-opening
+                // toolbar actions until dismissed (CI run3: the
+                // button existed but was never enabled/hittable
+                // behind the alert). Dismiss like a user, then
+                // wait for enabled+hittable on a fresh query.
+                let deadline = Date().addingTimeInterval(15)
+                var ready = false
+                while Date() < deadline {
+                    let alert = app.alerts.firstMatch
+                    if alert.exists {
+                        let ok = alert.buttons.allElementsBoundByIndex
+                            .first { $0.exists && $0.isHittable }
+                        ok?.tap()
+                        continue
+                    }
+                    let fresh = app.buttons["gestalt.inspect"].firstMatch
+                    if fresh.exists && fresh.isEnabled && fresh.isHittable {
+                        ready = true
+                        break
+                    }
+                    let probe = app.buttons["gestalt.inspect"].firstMatch
+                    let wait = XCTNSPredicateExpectation(
+                        predicate: NSPredicate(format: "isHittable == true"),
+                        object: probe)
+                    _ = XCTWaiter.wait(for: [wait], timeout: 1)
+                }
+                XCTAssertTrue(ready, "gestalt.inspect should become enabled and hittable after dismissing the failure alert")
             } else {
                 XCTAssertFalse(inspect.exists)
             }
