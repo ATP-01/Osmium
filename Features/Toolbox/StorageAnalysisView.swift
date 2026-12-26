@@ -114,7 +114,7 @@ public struct StorageAnalysisView: View {
                 Button {
                     Task { await load() }
                 } label: {
-                    Label("common.refresh", systemImage: "arrow.clockwise")
+                    Text("common.refresh")
                 }
                 .disabled(isLoading)
             }
