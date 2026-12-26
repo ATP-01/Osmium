@@ -150,8 +150,6 @@
 "draft.status.backend_not_connected" = "未接入设备后端";
 "draft.action.apply_to_device" = "应用到设备";
 "draft.action.reset" = "重置本地草稿";
-"draft.backend_unavailable.title" = "尚未接入设备后端";
-"draft.backend_unavailable.default_message" = "当前版本尚未接入设备系统访问后端，你的配置已保存为本地草稿，尚未写入设备。";
 
 /* Write Validation (Diagnostics) */
 "write_validation.title" = "安全写入验证";
@@ -2016,7 +2014,7 @@
 "config.store.tools.stored_only" = "导入的工具配置仅用于迁移与导出存储，不会应用到 Osmium 自身设置。";
 
 "home.access.partial.title" = "特权访问不完整";
-"home.access.partial.message" = "签名证书确实授予了访问权限，但并非每个系统区域都完全可用。换 bundle ID 重装解决不了问题；下面列明了哪些可用、哪些不可用。";
+"home.access.partial.message" = "签名证书确实授予了访问权限，但并非每个系统区域都已确认完全可用。换 bundle ID 重装解决不了问题；下面列明了哪些可用、哪些不可用。";
 "home.access.partial.granted_format" = "已授权且可列目录：%@";
 "home.access.partial.reachable_format" = "已授权但列目录失败：%@";
 "home.access.partial.denied_format" = "被拒：%@";
