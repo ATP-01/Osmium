@@ -9,14 +9,29 @@ struct WalletModuleView: View {
     let store: any WalletStoreProtocol
     let blobs: any BlobStoreProtocol
     @State private var cards: [WalletCard] = []
+    /// Decoded once after the batch; body never re-decodes per render.
+    @State private var thumbnailImages: [String: UIImage] = [:]
     @State private var issues: [WalletScanIssue] = []
     @State private var notice: String?
     @State private var scanning = false
+    @State private var rescanAfterBatch = false
     @State private var selecting = false
     @State private var selected: Set<String> = []
     @State private var editor: Selection?
     @State private var blockedJournals: [WalletTransactionJournal] = []
     @State private var resolvingJournalID: UUID?
+    @State private var resolveTask: Task<Void, Never>?
+    @State private var rescanAfterResolve = false
+    @State private var alertFailure: String?
+    @State private var thumbnailNotice: String?
+    @State private var recoveryNotice: String?
+    /// Tracked so leaving the page cancels button/sheet-started
+    /// scans too, not only the .task-started one (orphan lease).
+    @State private var scanTask: Task<Void, Never>?
+    /// Visibility, not task cancellation, decides whether a queued
+    /// rescan still has a page: switching back before a cancelled
+    /// scan unwinds must not strand the page on the spinner.
+    @State private var isVisible = false
 
     var body: some View {
         List {
@@ -30,12 +45,22 @@ struct WalletModuleView: View {
                     LabeledContent("本机卡片", value: "\(cards.count) 张")
                 }
                 Button {
-                    Task { await scan() }
+                    startScan()
                 } label: {
                     Label("重新扫描", systemImage: "arrow.clockwise")
                 }
                 .accessibilityIdentifier("wallet.scanButton")
-                .disabled(scanning || selecting)
+                .disabled(scanning || selecting || resolvingJournalID != nil)
+                if let recoveryNotice {
+                    Label(recoveryNotice, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote).foregroundStyle(.orange)
+                        .accessibilityIdentifier("wallet.recoveryNotice")
+                }
+                if let thumbnailNotice {
+                    Label(thumbnailNotice, systemImage: "photo.badge.exclamationmark")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("wallet.thumbnailNotice")
+                }
             }
 
             if !cards.isEmpty {
@@ -49,14 +74,15 @@ struct WalletModuleView: View {
                             }
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: selecting
-                                      ? (selected.contains(card.id) ? "checkmark.circle.fill" : "circle")
-                                      : "creditcard.fill")
-                                    .foregroundStyle(.purple)
+                                if selecting {
+                                    Image(systemName: selected.contains(card.id)
+                                          ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(.purple)
+                                }
+                                cardFaceThumbnail(card)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(card.displayName).foregroundStyle(.primary)
-                                    Text([card.organization, card.network, String(card.id.suffix(6))]
-                                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                                    Text(cardSubtitle(card))
                                         .font(.caption).foregroundStyle(.secondary)
                                     if let detail = status(card) {
                                         Text(detail).font(.footnote).foregroundStyle(.secondary)
@@ -71,7 +97,10 @@ struct WalletModuleView: View {
                         .buttonStyle(.plain)
                         // No-artwork cards still open (detail/backup state);
                         // only multi-select editing requires editable artwork.
-                        .disabled(selecting && !editable(card))
+                        // Rows wait out the thumbnail batch: opening the
+                        // editor mid-batch could strand a stale list when
+                        // the dismiss rescan collides with the batch.
+                        .disabled(scanning || resolvingJournalID != nil || (selecting && !editable(card)))
                         .accessibilityIdentifier("wallet.card.\(card.id)")
                         .accessibilityAddTraits(selected.contains(card.id) ? .isSelected : [])
                     }
@@ -90,13 +119,17 @@ struct WalletModuleView: View {
                             }
                             HStack {
                                 Button("保留当前状态") {
-                                    Task { await resolve(journal, choice: .keepExternal) }
+                                    guard resolvingJournalID == nil else { return }
+                                    resolvingJournalID = journal.id
+                                    resolveTask = Task { await resolve(journal, choice: .keepExternal) }
                                 }
-                                .disabled(resolvingJournalID != nil)
+                                .disabled(scanning || resolvingJournalID != nil)
                                 Button("恢复备份", role: .destructive) {
-                                    Task { await resolve(journal, choice: .forceRestoreBackup) }
+                                    guard resolvingJournalID == nil else { return }
+                                    resolvingJournalID = journal.id
+                                    resolveTask = Task { await resolve(journal, choice: .forceRestoreBackup) }
                                 }
-                                .disabled(resolvingJournalID != nil)
+                                .disabled(scanning || resolvingJournalID != nil)
                             }
                             .font(.footnote)
                         }
@@ -107,11 +140,12 @@ struct WalletModuleView: View {
             if !issues.isEmpty {
                 Section("未能读取的卡片") {
                     ForEach(issues, id: \.cardID) { issue in
-                        Text("\(issue.cardID)\n\(issue.reason)").font(.footnote)
+                        Text("\(String(issue.cardID.suffix(6)))\n\(issue.reason)").font(.footnote)
                     }
                 }
             }
         }
+        .failureAlert(message: $alertFailure)
         .accessibilityIdentifier("module.detail.wallet")
         .navigationTitle("module.d1.wallet")
         .navigationBarTitleDisplayMode(.inline)
@@ -122,6 +156,7 @@ struct WalletModuleView: View {
                         selected.removeAll()
                         selecting.toggle()
                     }
+                    .disabled(scanning || resolvingJournalID != nil || alertFailure != nil)
                     .accessibilityIdentifier("wallet.select")
                 }
             }
@@ -132,15 +167,76 @@ struct WalletModuleView: View {
                     editor = Selection(cards: cards.filter { selected.contains($0.id) })
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(selected.isEmpty)
+                .disabled(selected.isEmpty || alertFailure != nil)
                 .accessibilityIdentifier("wallet.editSelection")
                 .padding()
             }
         }
         .task { await scan() }
-        .sheet(item: $editor, onDismiss: { Task { await scan() } }) { selection in
+        .onAppear { isVisible = true }
+        .onDisappear {
+            isVisible = false
+            scanTask?.cancel()
+            scanTask = nil
+            rescanAfterBatch = false
+        }
+        .sheet(item: $editor, onDismiss: {
+            if scanning { rescanAfterBatch = true } else { startScan() }
+        }) { selection in
             WalletEditorView(model: WalletEditorModel(store: store, blobs: blobs, selection: selection.cards))
         }
+    }
+
+    /// Current card face, batch-read under one lease after the scan.
+    /// Absent thumbnail (no artwork, unreadable, changed mid-read, or
+    /// still loading) shows a plain placeholder — never a fake face.
+    @ViewBuilder
+    private func cardFaceThumbnail(_ card: WalletCard) -> some View {
+        if let image = thumbnailImages[card.id] {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 64, height: 41)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .accessibilityLabel(Text("wallet.face.current"))
+                .accessibilityIdentifier("wallet.thumb.\(card.id)")
+        } else {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.secondary.opacity(0.15))
+                .frame(width: 64, height: 41)
+                .overlay {
+                    Image(systemName: "creditcard")
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityLabel(Text(LocalizedStringKey(
+                        scanning ? "wallet.face.loading" : "wallet.face.unavailable")))
+                .accessibilityIdentifier(scanning
+                    ? "wallet.thumbLoading.\(card.id)"
+                    : "wallet.thumbPlaceholder.\(card.id)")
+        }
+    }
+
+    /// Duplicate cards (same bank/name) stay distinguishable: face
+    /// thumbnail + tail digits when the pass publishes them + short
+    /// ID + directory update date. Nothing fabricated when absent.
+    private func cardSubtitle(_ card: WalletCard) -> String {
+        var parts = [card.organization, card.network]
+        if let tail = card.tailDigits {
+            parts.append(String(
+                format: NSLocalizedString("wallet.card.tail_format", comment: ""), tail))
+        }
+        // Short ID only where it earns its place: same-name duplicates.
+        if cards.filter({ $0.displayName == card.displayName }).count > 1 {
+            parts.append(String(
+                format: NSLocalizedString("wallet.card.id_format", comment: ""),
+                String(card.id.suffix(6))))
+        }
+        if let modified = card.directoryModifiedAt {
+            parts.append(String(
+                format: NSLocalizedString("wallet.card.updated_format", comment: ""),
+                modified.formatted(date: .abbreviated, time: .shortened)))
+        }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func editable(_ card: WalletCard) -> Bool {
@@ -164,32 +260,101 @@ struct WalletModuleView: View {
 
     private func resolve(_ journal: WalletTransactionJournal, choice: ManualRecoveryChoice) async {
         resolvingJournalID = journal.id
-        defer { resolvingJournalID = nil }
+        defer {
+            resolvingJournalID = nil
+            resolveTask = nil
+            if rescanAfterResolve {
+                rescanAfterResolve = false
+                if isVisible { startScan() }
+            }
+        }
         do {
             _ = try await store.resolveBlockedTransaction(
                 transactionID: journal.id,
                 choice: choice
             )
-            await scan()
+            // The resolve write always completes; its trailing scan
+            // goes through startScan so it stays tracked/cancellable
+            // if the page is left mid-scan (no orphan lease).
+            if isVisible { startScan() }
+        } catch is CancellationError {
+            // Resolve is never cancelled by leaving the page (the
+            // write must complete); a cancellation here is still
+            // not a user-facing failure.
         } catch {
-            notice = walletMessage(error)
+            // Popup, not an off-screen notice a scan can overwrite.
+            alertFailure = walletMessage(error)
         }
     }
 
-    private func scan() async {
-        guard !scanning else { return }
+    private func startScan() {
+        // Claim synchronously: a second startScan in the same turn
+        // must queue a rescan, never overwrite scanTask and orphan
+        // the task actually running the scan.
+        guard claimScan() else { return }
+        scanTask = Task { await scanClaimed() }
+    }
+
+    /// Synchronous claim shared by startScan and the .task entry.
+    private func claimScan() -> Bool {
+        // No scan concurrent with a resolve write (reappear .task
+        // included): queue it for after the resolve instead.
+        guard resolvingJournalID == nil else {
+            rescanAfterResolve = true
+            return false
+        }
+        guard !scanning else {
+            // A resolve/sheet-dismiss landing mid-batch must not be
+            // silently dropped: queue one rescan after the batch.
+            rescanAfterBatch = true
+            return false
+        }
         scanning = true
-        defer { scanning = false }
+        return true
+    }
+
+    private func scan() async {
+        guard claimScan() else { return }
+        await scanClaimed()
+    }
+
+    private func scanClaimed() async {
+        defer {
+            scanning = false
+            if rescanAfterBatch {
+                rescanAfterBatch = false
+                // Page gone: no orphan scan+lease with no UI. Page
+                // back already (this scan was cancelled by an earlier
+                // disappear): the queued rescan is the new
+                // appearance's scan and must run.
+                if isVisible {
+                    startScan()
+                }
+            }
+        }
         selected.removeAll()
         selecting = false
         cards = []
+        thumbnailImages = [:]
+        thumbnailNotice = nil
+        recoveryNotice = nil
         issues = []
         notice = nil
         do {
             // Surface blocked transactions with a manual resolve entry
             // instead of only marking the card uneditable.
-            blockedJournals = (try? await store.scanAndRecoverInterruptedTransactions())?
-                .blockedForManualResolution ?? []
+            do {
+                blockedJournals = try await store
+                    .scanAndRecoverInterruptedTransactions()
+                    .blockedForManualResolution
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Never masquerade a recovery failure as "none blocked";
+                // independent channel so scan outcome cannot overwrite it.
+                blockedJournals = []
+                recoveryNotice = walletMessage(error)
+            }
             let scan = try await store.scanCards()
             issues = scan.issues
             switch scan.capability {
@@ -200,11 +365,28 @@ struct WalletModuleView: View {
                     notice = "当前环境无法访问真机 Wallet。"
                     return
                 }
+                try Task.checkCancellation()
                 cards = scan.cards
-                if cards.isEmpty { notice = "没有可读取的卡片。" }
+                if cards.isEmpty {
+                    notice = NSLocalizedString("wallet.notice.no_readable_cards", comment: "")
+                } else {
+                    let batch = await store.readPrimaryArtworkThumbnails(
+                        for: cards, maxDimension: 256
+                    )
+                    // Cancelled scan must not publish partial faces.
+                    try Task.checkCancellation()
+                    thumbnailImages = batch.thumbnails.compactMapValues { UIImage(data: $0) }
+                    thumbnailNotice = batch.failureMessage.map {
+                        String(format: NSLocalizedString("wallet.notice.thumbnail_failed_format", comment: ""), $0)
+                    }
+                }
             }
+        } catch is CancellationError {
+            // .task cancelled by leaving the page; no failure notice.
         } catch {
-            notice = walletMessage(error)
+            if !Task.isCancelled {
+                notice = walletMessage(error)
+            }
         }
     }
 }
