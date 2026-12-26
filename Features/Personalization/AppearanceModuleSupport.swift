@@ -150,6 +150,12 @@ struct AppearanceChromeModifier: ViewModifier {
     let canApply: Bool
     let failure: String?
     let message: String?
+    /// A failure alert is pending/presented on the host page:
+    /// toolbar is hosted outside the content subtree the alert
+    /// modifier blocks, so Discard/Apply/Reload must gate here —
+    /// acting inside the presentation window would clear the
+    /// failure or succeed, then the stale alert still pops.
+    var alertPending: Bool = false
     let applyTitle: String
     let onApply: () -> Void
     let onDiscard: () -> Void
@@ -175,12 +181,14 @@ struct AppearanceChromeModifier: ViewModifier {
                         ProgressView()
                     } else if dirty {
                         Button(appearanceString("appearance.action.discard")) { onDiscard() }
+                            .disabled(alertPending)
                             .accessibilityIdentifier("appearance.discard")
                         Button(applyTitle) { onApply() }
-                            .disabled(!canApply)
+                            .disabled(!canApply || alertPending)
                             .accessibilityIdentifier("appearance.apply")
                     } else {
                         Button(appearanceString("appearance.action.reload"), systemImage: "arrow.clockwise") { onReload() }
+                            .disabled(alertPending)
                             .accessibilityIdentifier("appearance.reload")
                     }
                 }
@@ -195,6 +203,7 @@ extension View {
         canApply: Bool,
         failure: String?,
         message: String?,
+        alertPending: Bool = false,
         applyTitle: String = appearanceString("appearance.action.apply"),
         onApply: @escaping () -> Void,
         onDiscard: @escaping () -> Void,
@@ -207,6 +216,7 @@ extension View {
                 canApply: canApply,
                 failure: failure,
                 message: message,
+                alertPending: alertPending,
                 applyTitle: applyTitle,
                 onApply: onApply,
                 onDiscard: onDiscard,

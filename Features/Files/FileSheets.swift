@@ -9,6 +9,7 @@ public struct NewTextFileSheet: View {
     @State private var fileName = ""
     @State private var content = ""
     @State private var errorMessage: String?
+    @State private var alertFailure: String?
     @State private var isCreating = false
 
     public init(
@@ -49,12 +50,14 @@ public struct NewTextFileSheet: View {
             }
             .navigationTitle("files.action.new_text_file")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isCreating || alertFailure != nil)
+            .failureAlert(message: $alertFailure)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common.cancel") {
                         dismiss()
                     }
-                    .disabled(isCreating)
+                    .disabled(isCreating || alertFailure != nil)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -62,7 +65,7 @@ public struct NewTextFileSheet: View {
                         Task { await submit() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(isCreating || fileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isCreating || alertFailure != nil || fileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("files.createFile.confirmButton")
                 }
             }
@@ -76,6 +79,7 @@ public struct NewTextFileSheet: View {
 
         if let error = await onCreate(fileName, content) {
             errorMessage = error
+            alertFailure = error
         } else {
             dismiss()
         }
@@ -89,6 +93,7 @@ public struct NewFolderSheet: View {
 
     @State private var folderName = ""
     @State private var errorMessage: String?
+    @State private var alertFailure: String?
     @State private var isCreating = false
 
     public init(
@@ -120,12 +125,14 @@ public struct NewFolderSheet: View {
             }
             .navigationTitle("files.action.new_folder")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isCreating || alertFailure != nil)
+            .failureAlert(message: $alertFailure)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common.cancel") {
                         dismiss()
                     }
-                    .disabled(isCreating)
+                    .disabled(isCreating || alertFailure != nil)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -133,7 +140,7 @@ public struct NewFolderSheet: View {
                         Task { await submit() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(isCreating || folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isCreating || alertFailure != nil || folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("files.createFolder.confirmButton")
                 }
             }
@@ -147,6 +154,7 @@ public struct NewFolderSheet: View {
 
         if let error = await onCreate(folderName) {
             errorMessage = error
+            alertFailure = error
         } else {
             dismiss()
         }
@@ -160,6 +168,7 @@ public struct RenameItemSheet: View {
 
     @State private var newName: String
     @State private var errorMessage: String?
+    @State private var alertFailure: String?
     @State private var isSaving = false
 
     public init(
@@ -191,12 +200,14 @@ public struct RenameItemSheet: View {
             }
             .navigationTitle("files.action.rename")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSaving || alertFailure != nil)
+            .failureAlert(message: $alertFailure)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common.cancel") {
                         dismiss()
                     }
-                    .disabled(isSaving)
+                    .disabled(isSaving || alertFailure != nil)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -204,7 +215,7 @@ public struct RenameItemSheet: View {
                         Task { await submit() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(isSaving || newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || alertFailure != nil || newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("files.rename.confirmButton")
                 }
             }
@@ -218,6 +229,7 @@ public struct RenameItemSheet: View {
 
         if let error = await onRename(newName) {
             errorMessage = error
+            alertFailure = error
         } else {
             dismiss()
         }
@@ -235,6 +247,7 @@ public struct FileDestinationPickerSheet: View {
     @State private var directories: [FileItem] = []
     @State private var selectedDestination: String
     @State private var errorMessage: String?
+    @State private var alertFailure: String?
     @State private var loadErrorMessage: String?
     @State private var isProcessing = false
 
@@ -320,12 +333,14 @@ public struct FileDestinationPickerSheet: View {
             .listStyle(.insetGrouped)
             .navigationTitle(titleKey)
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isProcessing || alertFailure != nil)
+            .failureAlert(message: $alertFailure)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common.cancel") {
                         dismiss()
                     }
-                    .disabled(isProcessing)
+                    .disabled(isProcessing || alertFailure != nil)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -333,7 +348,7 @@ public struct FileDestinationPickerSheet: View {
                         Task { await submit() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(isProcessing || isSameDirectoryMove)
+                    .disabled(isProcessing || alertFailure != nil || isSameDirectoryMove)
                 }
             }
             .task {
@@ -343,12 +358,14 @@ public struct FileDestinationPickerSheet: View {
     }
 
     private func loadDirectories() async {
+        loadErrorMessage = nil
         do {
             directories = try await service.listAllDirectories()
             loadErrorMessage = nil
         } catch {
             directories = []
             loadErrorMessage = error.localizedDescription
+            alertFailure = error.localizedDescription
         }
     }
 
@@ -383,6 +400,7 @@ public struct FileDestinationPickerSheet: View {
 
         if let error = await onConfirm(selectedDestination) {
             errorMessage = error
+            alertFailure = error
         } else {
             dismiss()
         }

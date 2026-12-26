@@ -83,7 +83,9 @@ final class IconThemeModel {
             pendingImage = nil
             pendingImageName = ""
         } catch {
-            failure = appearanceErrorText(error)
+            if !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
         }
     }
 
@@ -92,19 +94,23 @@ final class IconThemeModel {
     /// Reads one picked image into the page draft. Nothing is written to the device.
     func importSingleImage(_ result: Result<URL, Error>) {
         guard !busy else { return }
+        importFailure = nil
         do {
             let (name, data) = try appearanceReadPickedData(result, limit: Self.maxIconBytes)
             pendingImage = data
             pendingImageName = name
             importFailure = nil
         } catch {
-            importFailure = appearanceErrorText(error)
+            if !isUserCancelledError(error) {
+                importFailure = appearanceErrorText(error)
+            }
         }
     }
 
     /// Reads a multi-file PNG selection and stages every file whose name is a valid bundle ID.
     func importBatch(_ result: Result<[URL], Error>) {
         guard !busy else { return }
+        importFailure = nil
         do {
             let urls = try result.get()
             var payloads: [String: Data] = [:]
@@ -117,8 +123,10 @@ final class IconThemeModel {
             unmatchedNames = stageBatch(fileNames: names, payloads: payloads)
             importFailure = nil
         } catch {
-            unmatchedNames = []
-            importFailure = appearanceErrorText(error)
+            if !isUserCancelledError(error) {
+                unmatchedNames = []
+                importFailure = appearanceErrorText(error)
+            }
         }
     }
 
@@ -131,6 +139,7 @@ final class IconThemeModel {
 
     func stage(bundleID: String, title: String, iconPNG: Data) {
         guard !busy else { return }
+        failure = nil
         let cleanID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard IconLayoutEngine.validBundleID(cleanID) else {
@@ -251,6 +260,9 @@ final class IconThemeModel {
         let hideOriginal = draft.hideOriginal
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         var pendingPartial: String?
         var independentlyVerified: Set<String> = []
         do {
@@ -295,17 +307,20 @@ final class IconThemeModel {
                 pendingPartial = appearanceString("home_icons.icon.partial", receipt.applied.count, failedID, reason)
                 pendingFailure = pendingPartial
             }
+        } catch is CancellationError {
+            draft.items.removeAll { independentlyVerified.contains($0.bundleID) }
+            wasCancelled = true
         } catch {
             draft.items.removeAll { independentlyVerified.contains($0.bundleID) }
             pendingFailure = appearanceErrorText(error)
         }
 
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         partialFailure = pendingPartial
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
@@ -323,6 +338,9 @@ final class IconThemeModel {
         partialFailure = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             try await services.iconTheme.restore(record)
             let remaining = try await services.iconTheme.loadRecords()
@@ -330,14 +348,16 @@ final class IconThemeModel {
                 throw AppearanceVerifyFailure.recordStillPresent
             }
             pendingMessage = appearanceString("home_icons.icon.restored", record.bundleID)
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
@@ -355,6 +375,9 @@ final class IconThemeModel {
         partialFailure = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             try await services.iconTheme.restoreAll(mode: mode)
             let remaining = try await services.iconTheme.loadRecords()
@@ -362,14 +385,16 @@ final class IconThemeModel {
                 throw AppearanceVerifyFailure.recordStillPresent
             }
             pendingMessage = appearanceString("home_icons.icon.restored_all")
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
@@ -378,7 +403,7 @@ final class IconThemeModel {
 
     /// Refreshes the read-only state after a device write. A reload failure never overwrites
     /// the outcome of the write itself.
-    private func reloadAfterWrite() async {
+    private func reloadAfterWrite(suppressFailure: Bool = false) async {
         guard let services else { return }
         do {
             let scanned = try await services.iconTheme.scanHomeScreenApps()
@@ -395,7 +420,9 @@ final class IconThemeModel {
             thumbnails = thumbs
             loaded = true
         } catch {
-            if failure == nil { failure = appearanceErrorText(error) }
+            if !suppressFailure, failure == nil, !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
         }
     }
 }

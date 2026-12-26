@@ -21,8 +21,8 @@ public struct SettingsTabView: View {
     }
 
     private var appVersionString: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "3"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.2"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
         return "\(short) (\(build))"
     }
 
@@ -171,6 +171,16 @@ public struct SettingsTabView: View {
                     )
                 }
                 .accessibilityIdentifier("settings.row.taskCenter")
+
+                NavigationLink(value: AppRoute.systemLog) {
+                    ModuleRow(
+                        "settings.log.title",
+                        subtitle: "settings.log.subtitle",
+                        systemImage: "doc.text.magnifyingglass",
+                        tint: .gray
+                    )
+                }
+                .accessibilityIdentifier("settings.row.systemLog")
 
                 NavigationLink(value: AppRoute.versionLibrary(assetID: nil)) {
                     ModuleRow(

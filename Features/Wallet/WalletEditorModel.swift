@@ -101,6 +101,7 @@ final class WalletEditorModel {
         busy = true
         defer { busy = false }
         errorMessage = nil
+        historyError = nil
         do {
             var loaded: [Item] = []
             for selected in selection {
@@ -125,8 +126,12 @@ final class WalletEditorModel {
                        backup.pinnedOriginal, card.identity.matchesCoreIdentity(backup.cardIdentity) {
                         original = backup
                     }
+                } catch is CancellationError {
+                    // Navigation cancelled the load; not a failure.
                 } catch { historyError = walletMessage(error) }
             }
+        } catch is CancellationError {
+            // Navigation cancelled the work; not a failure.
         } catch { errorMessage = walletMessage(error) }
     }
 
@@ -144,6 +149,8 @@ final class WalletEditorModel {
             previews = rendered
             draft = .replace(source)
             restoreCache = false
+        } catch is CancellationError {
+            // Navigation cancelled the work; not a failure.
         } catch { errorMessage = walletMessage(error) }
     }
 
@@ -164,6 +171,8 @@ final class WalletEditorModel {
             let png = try await WalletPreview.thumbnail(data, format: item.resource.format)
             previews = [item.id: png]
             draft = .restore(original.id)
+        } catch is CancellationError {
+            // Navigation cancelled the work; not a failure.
         } catch { errorMessage = walletMessage(error) }
     }
 

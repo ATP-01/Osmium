@@ -140,7 +140,7 @@ public final class AppDirectoryViewModel {
 
     /// Real catalog discovery. Requires an authorized root provider.
     public func scan(measureSizes: Bool) async {
-        guard !isScanning else { return }
+        guard !isScanning, !isLoadingDetail else { return }
         isScanning = true
         errorMessage = nil
         let token = AppCancellationToken()
@@ -172,7 +172,7 @@ public final class AppDirectoryViewModel {
 
     /// Loads per-instance identity, container usage and backup history. Read-only.
     public func loadDetail(for entry: AppCatalogEntry) async {
-        guard !isLoadingDetail else { return }
+        guard !isLoadingDetail, !isScanning else { return }
         isLoadingDetail = true
         errorMessage = nil
         defer { isLoadingDetail = false }
@@ -223,6 +223,12 @@ public final class AppDirectoryViewModel {
     }
 
     private func apply(error: Error) {
+        // User-cancelled is not a failure; never surface it inline.
+        if error is CancellationError
+            || (error as? AppEngineError) == .cancelled {
+            errorMessage = nil
+            return
+        }
         errorMessage = AppEngineMessage.text(error)
     }
 
@@ -730,6 +736,15 @@ public final class DataBackupViewModel {
         hasActiveJournal = (try? await service.hasActiveRestoreJournal()) ?? false
     }
 
+    /// Clears the previous error/outcome when the source picker is
+    /// presented, matching the other backup actions: a repeat
+    /// identical picker failure then re-alerts instead of being
+    /// swallowed as an unchanged value.
+    public func beginSourceSelection() {
+        errorMessage = nil
+        outcome = nil
+    }
+
     /// Surfaces a document-picker failure as a real error instead of a placeholder alert.
     public func setImportFailure(_ message: String) {
         errorMessage = message
@@ -758,11 +773,15 @@ public final class DataBackupViewModel {
 
     private func apply(error: Error, asFailure: Bool = false) {
         let message = AppEngineMessage.text(error)
-        errorMessage = message
-        if let engineError = error as? AppEngineError, case .cancelled = engineError {
+        if error is CancellationError
+            || (error as? AppEngineError) == .cancelled {
+            // User-cancelled is not a failure: outcome row only, no
+            // errorMessage (which would also fire the failure popup).
+            errorMessage = nil
             outcome = .cancelled
             return
         }
+        errorMessage = message
         if asFailure {
             outcome = .failure(message)
         }
@@ -975,8 +994,12 @@ public final class CleanerViewModel {
             }
             applyCrashLogGrant(paths: grantInfo.0, reason: grantInfo.1)
         } catch {
-            crashLogAvailability = .unavailable(AppEngineMessage.text(error))
-            draft.includeCrashLogs = false
+            // A cancelled probe says nothing about availability;
+            // leave the toggle and prior state untouched.
+            if !(error is CancellationError) {
+                crashLogAvailability = .unavailable(AppEngineMessage.text(error))
+                draft.includeCrashLogs = false
+            }
         }
     }
 
@@ -1137,11 +1160,15 @@ public final class CleanerViewModel {
 
     private func apply(error: Error, asFailure: Bool = false) {
         let message = AppEngineMessage.text(error)
-        errorMessage = message
-        if let engineError = error as? AppEngineError, case .cancelled = engineError {
+        if error is CancellationError
+            || (error as? AppEngineError) == .cancelled {
+            // User-cancelled is not a failure: outcome row only, no
+            // errorMessage (which would also fire the failure popup).
+            errorMessage = nil
             outcome = .cancelled
             return
         }
+        errorMessage = message
         if asFailure {
             outcome = .failure(message)
         }

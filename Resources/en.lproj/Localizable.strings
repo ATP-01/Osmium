@@ -14,6 +14,7 @@
 "common.delete" = "Delete";
 "common.done" = "Done";
 "common.error" = "Error";
+"common.operation_failed" = "Operation Failed";
 "common.ok" = "OK";
 "common.refresh" = "Refresh";
 "common.revert" = "Revert";
@@ -128,6 +129,7 @@
 "files.locations.probe.partial" = "Partially available";
 "files.locations.probe.unverified" = "Not verified yet";
 "files.locations.probe.root_unavailable" = "This root cannot be granted as a whole; narrower locations remain available through their own features.";
+"files.locations.probe.granted_not_listable_format" = "Access was granted, but listing this root failed: %@";
 "files.locations.unavailable.title" = "Privileged access not granted";
 "files.locations.unavailable.message" = "Every privileged directory probe failed, so Osmium currently has no system access. On a certificate install this usually means the bundle ID does not match the certificate's application-identifier. Reinstall with the certificate's bundle ID, then re-probe.";
 "files.privileged.header" = "Privileged Directory";
@@ -148,8 +150,6 @@
 "draft.status.backend_not_connected" = "Backend Not Connected";
 "draft.action.apply_to_device" = "Apply to Device";
 "draft.action.reset" = "Reset Local Draft";
-"draft.backend_unavailable.title" = "Device Backend Unavailable";
-"draft.backend_unavailable.default_message" = "Device access backend is not connected in this build. Your changes are saved locally as a draft only.";
 
 /* Write Validation (Diagnostics) */
 "write_validation.title" = "Safe Write Validation";
@@ -270,6 +270,21 @@
 "settings.files.confirm_delete" = "Confirm Before Deleting";
 "settings.language" = "Language";
 "settings.advanced.task_log" = "Task Log";
+"settings.log.title" = "Log";
+"settings.log.subtitle" = "System access diagnostics log";
+"settings.log.copy" = "Copy Full Log";
+"settings.log.copied" = "Copied";
+"settings.log.share" = "Share Log File";
+"settings.log.refresh" = "Refresh";
+"settings.log.clear" = "Clear Log";
+"settings.log.clear.confirm.title" = "Clear the log?";
+"settings.log.clear.confirm.message" = "The current log contents will be deleted. New entries will be recorded from now on.";
+"settings.log.empty.title" = "No Log Yet";
+"settings.log.empty.message" = "The diagnostics log is empty. It fills in as system access operations run.";
+"settings.log.truncated_format" = "Showing the last %ld of %ld lines. Copy or share includes the full log.";
+"settings.log.copy.too_large" = "The log is too large to copy. Use Share Log File instead.";
+"settings.log.copy.failed" = "The log file could not be read.";
+"settings.log.clear.failed" = "The log could not be cleared.";
 "settings.advanced.version_index" = "Version & Backup Index";
 "settings.version" = "Version";
 "settings.bundle_id" = "Bundle ID";
@@ -1999,8 +2014,9 @@
 "config.store.tools.stored_only" = "Imported tool configurations are stored for migration and export only; they are not applied to Osmium's own settings.";
 
 "home.access.partial.title" = "Privileged access is partial";
-"home.access.partial.message" = "Some system areas are reachable and some are not, so the signing certificate does grant access. Reinstalling with a different bundle ID is not the fix; the denied areas below are what is missing.";
-"home.access.partial.granted_format" = "Reachable: %@";
+"home.access.partial.message" = "The signing certificate does grant access, but not every system area is confirmed fully usable. Reinstalling with a different bundle ID is not the fix; the areas below say exactly what works and what does not.";
+"home.access.partial.granted_format" = "Granted and listable: %@";
+"home.access.partial.reachable_format" = "Granted but listing failed: %@";
 "home.access.partial.denied_format" = "Denied: %@";
 "home.access.partial.unverified_format" = "Not verified yet: %@";
 "home.access.unverified.title" = "Privileged access not verified yet";

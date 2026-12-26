@@ -104,15 +104,28 @@ private struct StatusPage: View {
         }
         .navigationTitle(tweakString("tweaks.status_bar"))
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+            editor.failure = nil
             do {
                 let (_, data) = try importedData(result, limit: StatusBarPreset.maxSerializedBytes)
                 let list = try JSONDecoder().decode([StatusBarPreset].self, from: data)
                 let sanitized = try StatusBarPreset.validateList(list, format: engine.activeFormat, sanitizeForImport: true)
                 try stage(sanitized)
-            } catch { editor.failure = tweakErrorText(error) }
+            } catch {
+                if !isUserCancelledError(error) {
+                    editor.failure = tweakErrorText(error)
+                }
+            }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "StatusBar") {
-            if case .failure(let error) = $0 { editor.failure = tweakErrorText(error) }
+            switch $0 {
+            case .success:
+                // No stale inline failure after a good export.
+                editor.failure = nil
+            case .failure(let error):
+                if !isUserCancelledError(error) {
+                    editor.failure = tweakErrorText(error)
+                }
+            }
         }
     }
 
@@ -139,9 +152,17 @@ private struct StatusPage: View {
                 } catch { editor.failure = tweakErrorText(error) }
             }
             .disabled(name.isEmpty)
-            Button(tweakString("tweaks.import_json_presets")) { importing = true }
+            Button(tweakString("tweaks.import_json_presets")) {
+                // Clear at presentation so a repeat identical
+                // import failure re-alerts.
+                editor.failure = nil
+                importing = true
+            }
                 .accessibilityIdentifier("status.import")
             Button(tweakString("tweaks.export_all_presets")) {
+                // Clear at presentation so a repeat identical
+                // export failure re-alerts.
+                editor.failure = nil
                 do {
                     document = try PresetDocument(editor.draft.presets)
                     exporting = true

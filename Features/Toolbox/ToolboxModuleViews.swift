@@ -99,6 +99,7 @@ struct CleanerOutcomeRow: View {
 public struct AppDirectoryModuleView: View {
     private let container: AppContainer
     @State private var model: AppDirectoryViewModel
+    @State private var alertFailure: String?
 
     public init(container: AppContainer) {
         self.container = container
@@ -230,6 +231,9 @@ public struct AppDirectoryModuleView: View {
                             AppDirectoryEntryRow(entry: entry)
                         }
                         .buttonStyle(.plain)
+                        // Detail sheet over a running scan would cover
+                        // the scan-failure alert and stick its queue.
+                        .disabled(model.isScanning || model.isLoadingDetail)
                         .accessibilityIdentifier("apps.entry.\(entry.id)")
                     }
                 }
@@ -246,6 +250,14 @@ public struct AppDirectoryModuleView: View {
         )) { detail in
             AppInstanceDetailSheet(detail: detail)
         }
+        // Scan/detail failures alert like every other surface;
+        // scan and detail loads clear errorMessage first, so a
+        // repeat identical failure re-alerts. No auto-scan on
+        // entry, and scan stays disabled without authorization.
+        .onChange(of: model.errorMessage) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .failureAlert(message: $alertFailure)
     }
 }
 
@@ -481,6 +493,7 @@ public struct DataBackupModuleView: View {
     private let container: AppContainer
     @State private var model: DataBackupViewModel
     @State private var isImporting = false
+    @State private var alertFailure: String?
 
     public init(container: AppContainer) {
         self.container = container
@@ -516,6 +529,7 @@ public struct DataBackupModuleView: View {
 
             Section("backup.section.source") {
                 Button {
+                    model.beginSourceSelection()
                     isImporting = true
                 } label: {
                     Label("backup.action.choose_source", systemImage: "folder.badge.plus")
@@ -625,6 +639,11 @@ public struct DataBackupModuleView: View {
                     ShareLink(item: export.archiveURL) {
                         Label("backup.action.share_archive", systemImage: "square.and.arrow.up")
                     }
+                    // Opening the share sheet while an op runs lets
+                    // its failure alert present underneath the sheet
+                    // and stick the queue; gate like every other
+                    // cover-opener on this page.
+                    .disabled(model.isWorking || model.isApplying)
                     .accessibilityIdentifier("backup.shareArchive")
                 }
             }
@@ -882,7 +901,7 @@ public struct DataBackupModuleView: View {
                     )) {
                         Task { await model.apply() }
                     }
-                    .disabled(!model.canApply)
+                    .disabled(!model.canApply || alertFailure != nil)
                     .accessibilityIdentifier("backup.apply")
                 }
             }
@@ -897,12 +916,26 @@ public struct DataBackupModuleView: View {
                 guard let url = urls.first else { return }
                 Task { await model.chooseSource(url) }
             case .failure(let error):
-                model.setImportFailure(AppEngineMessage.text(error))
+                if !isUserCancelledError(error) {
+                    model.setImportFailure(AppEngineMessage.text(error))
+                }
             }
         }
         .task {
             await model.refreshJournalState()
         }
+        .onChange(of: model.errorMessage) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .onChange(of: model.outcome) { _, outcome in
+            switch outcome {
+            case .partial(let message), .failure(let message):
+                alertFailure = message
+            case .info, .verified, .cancelled, nil:
+                break
+            }
+        }
+        .failureAlert(message: $alertFailure)
         .onDisappear {
             model.releaseSourceAccess()
         }
@@ -939,6 +972,7 @@ public struct CleanerModuleView: View {
     @State private var localTempSummary: String?
     @State private var localTempError: String?
     @State private var showCleanConfirmation = false
+    @State private var alertFailure: String?
 
     public init(container: AppContainer) {
         self.container = container
@@ -1207,7 +1241,9 @@ public struct CleanerModuleView: View {
                     )) {
                         showCleanConfirmation = true
                     }
-                    .disabled(!model.canApply)
+                    .disabled(!model.canApply || isCleaningLocalTemp
+                        || model.isScanning || model.isApplying
+                        || alertFailure != nil)
                     .accessibilityIdentifier("cleaner.apply")
                 }
             }
@@ -1233,6 +1269,23 @@ public struct CleanerModuleView: View {
         .task {
             await refreshTempSize()
         }
+        .onChange(of: model.errorMessage) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        // Partial clean/scan failures live only in outcome (writing
+        // them to errorMessage too would duplicate the inline row).
+        .onChange(of: model.outcome) { _, outcome in
+            switch outcome {
+            case .partial(let message), .failure(let message):
+                alertFailure = message
+            case .info, .verified, .cancelled, nil:
+                break
+            }
+        }
+        .onChange(of: localTempError) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .failureAlert(message: $alertFailure)
     }
 
     private func refreshTempSize() async {

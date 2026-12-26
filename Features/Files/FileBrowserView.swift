@@ -18,6 +18,27 @@ public struct FileBrowserView: View {
     @State private var pendingDeleteItems: [FileItem] = []
     @State private var showDeleteConfirmation = false
     @State private var sharePayload: SharePayload?
+    @State private var alertFailure: String?
+    /// Failure that landed while a sheet/dialog covered the page:
+    /// presenting under it can lose the alert with the modifier's
+    /// queue stuck, so it waits for the cover to dismiss.
+    @State private var pendingAlertFailures: [String] = []
+
+    private var coverPresented: Bool {
+        showNewTextFileSheet || showNewFolderSheet
+            || renamingItem != nil || transferRequest != nil
+            || sharePayload != nil || showDeleteConfirmation
+    }
+
+    private func mirrorFailure(_ failure: String) {
+        if coverPresented {
+            if !pendingAlertFailures.contains(failure) {
+                pendingAlertFailures.append(failure)
+            }
+        } else {
+            alertFailure = failure
+        }
+    }
 
     private struct TransferRequest: Identifiable {
         let id = UUID()
@@ -106,6 +127,46 @@ public struct FileBrowserView: View {
         .refreshable {
             await viewModel.reload()
         }
+        .onChange(of: viewModel.errorMessage) { _, failure in
+            // Only search-as-you-type reload failures stay inline
+            // (a popup would dismiss the keyboard mid-typing);
+            // delete/share/sort/write failures alert by source,
+            // not by whether search text happens to be present.
+            if let failure, !viewModel.errorIsSearchReload {
+                mirrorFailure(failure)
+            }
+            // errorMessage -> nil is NOT recovery proof: reload
+            // clears it at start and on unrelated success. A
+            // failure queued under a cover was never reported,
+            // so it still alerts after dismissal.
+        }
+        .onChange(of: coverPresented) { _, presented in
+            if presented, let failure = alertFailure {
+                // An already-open context/Add menu can open a cover
+                // inside the alert's 600ms presentation delay (menus
+                // are separate presentations the modifier's content
+                // gating cannot reach): park the failure under the
+                // cover instead of presenting underneath it.
+                if !pendingAlertFailures.contains(failure) {
+                    pendingAlertFailures.append(failure)
+                }
+                alertFailure = nil
+            }
+            if !presented, let pending = pendingAlertFailures.first {
+                pendingAlertFailures.removeFirst()
+                alertFailure = pending
+            }
+        }
+        .onChange(of: alertFailure) { _, failure in
+            // Previous under-cover failure dismissed: surface the
+            // next queued one (none lost to a single-slot overwrite).
+            if failure == nil, !coverPresented,
+                let pending = pendingAlertFailures.first {
+                pendingAlertFailures.removeFirst()
+                alertFailure = pending
+            }
+        }
+        .failureAlert(message: $alertFailure)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if viewModel.isSelecting {
@@ -134,6 +195,7 @@ public struct FileBrowserView: View {
                         } label: {
                             Label("files.action.new_text_file", systemImage: "doc.badge.plus")
                         }
+                        .disabled(alertFailure != nil)
                         .accessibilityIdentifier("files.action.newTextFile")
 
                         Button {
@@ -141,10 +203,12 @@ public struct FileBrowserView: View {
                         } label: {
                             Label("files.action.new_folder", systemImage: "folder.badge.plus")
                         }
+                        .disabled(alertFailure != nil)
                         .accessibilityIdentifier("files.action.newFolder")
                     } label: {
                         Label("common.create", systemImage: "plus")
                     }
+                    .disabled(alertFailure != nil)
                     .accessibilityIdentifier("files.toolbar.add")
                 }
             }
@@ -152,6 +216,7 @@ public struct FileBrowserView: View {
         .safeAreaInset(edge: .bottom) {
             if viewModel.isSelecting {
                 selectionActionBar
+                    .disabled(alertFailure != nil)
             }
         }
         .task(id: viewModel.directoryRelativePath) {
@@ -159,7 +224,7 @@ public struct FileBrowserView: View {
             await viewModel.reload()
         }
         .onChange(of: viewModel.searchText) { _, _ in
-            Task { await viewModel.reload() }
+            Task { await viewModel.reload(fromSearch: true) }
         }
         .onChange(of: viewModel.searchScope) { _, _ in
             Task { await viewModel.reload() }
@@ -442,24 +507,28 @@ public struct FileBrowserView: View {
             } label: {
                 Label("files.action.rename", systemImage: "pencil.line")
             }
+            .disabled(alertFailure != nil)
 
             Button {
                 transferRequest = TransferRequest(operation: .copy, paths: [item.relativePath])
             } label: {
                 Label("files.action.copy_to", systemImage: "doc.on.doc")
             }
+            .disabled(alertFailure != nil)
 
             Button {
                 transferRequest = TransferRequest(operation: .move, paths: [item.relativePath])
             } label: {
                 Label("files.action.move_to", systemImage: "folder")
             }
+            .disabled(alertFailure != nil)
 
             Button {
                 sharePayload = SharePayload(urls: [item.url])
             } label: {
                 Label("files.action.share", systemImage: "square.and.arrow.up")
             }
+            .disabled(alertFailure != nil)
 
             Divider()
 
@@ -468,6 +537,7 @@ public struct FileBrowserView: View {
             } label: {
                 Label("common.delete", systemImage: "trash")
             }
+            .disabled(alertFailure != nil)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if !viewModel.isSelecting {
@@ -529,6 +599,7 @@ public struct FileBrowserView: View {
         } label: {
             Label("files.sort.by", systemImage: "arrow.up.arrow.down")
         }
+        .disabled(alertFailure != nil)
         .accessibilityIdentifier("files.toolbar.sort")
     }
 
@@ -569,10 +640,15 @@ public struct FileBrowserView: View {
                         sharePayload = SharePayload(urls: urls)
                     } else {
                         // Never silently share a subset of the selection.
-                        viewModel.errorMessage = String(
+                        let message = String(
                             format: NSLocalizedString("files.share.unresolved", comment: ""),
                             paths.count - urls.count
                         )
+                        viewModel.publishShareFailure(message)
+                        // Direct mirror: a repeat tap with the same
+                        // unresolved count leaves errorMessage
+                        // unchanged, so onChange would not re-alert.
+                        mirrorFailure(message)
                     }
                 }
 

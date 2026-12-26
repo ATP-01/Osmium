@@ -9,6 +9,7 @@ public struct PrivilegedDirectoryView: View {
 
     @State private var model: PrivilegedDirectoryModel
     @State private var creationKind: CreationKind?
+    @State private var alertFailure: String?
 
     private enum CreationKind: String, Identifiable {
         case folder
@@ -66,13 +67,17 @@ public struct PrivilegedDirectoryView: View {
                 } label: {
                     Label("common.create", systemImage: "plus")
                 }
-                .disabled(model.writable != true || model.errorMessage != nil || model.isLoading)
+                .disabled(model.writable != true || model.errorMessage != nil || model.isLoading || alertFailure != nil)
                 .accessibilityIdentifier("files.privileged.createMenu")
             }
         }
         .refreshable {
             await model.load()
         }
+        .onChange(of: model.errorMessage) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .failureAlert(message: $alertFailure)
         .task(id: model.path) {
             await model.load()
         }
@@ -299,6 +304,7 @@ private struct PrivilegedCreationSheet: View {
     @State private var name = ""
     @State private var content = ""
     @State private var errorMessage: String?
+    @State private var alertFailure: String?
     @State private var isCreating = false
 
     var body: some View {
@@ -357,7 +363,7 @@ private struct PrivilegedCreationSheet: View {
                     Button("common.cancel") {
                         dismiss()
                     }
-                    .disabled(isCreating)
+                    .disabled(isCreating || alertFailure != nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("common.create") {
@@ -365,12 +371,14 @@ private struct PrivilegedCreationSheet: View {
                     }
                     .fontWeight(.semibold)
                     .disabled(
-                        isCreating
+                        isCreating || alertFailure != nil
                             || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
                     .accessibilityIdentifier("files.privileged.create.confirmButton")
                 }
             }
+            .interactiveDismissDisabled(isCreating || alertFailure != nil)
+            .failureAlert(message: $alertFailure)
         }
     }
 
@@ -380,6 +388,7 @@ private struct PrivilegedCreationSheet: View {
         defer { isCreating = false }
         if let error = await onCreate(name, content) {
             errorMessage = error
+            alertFailure = error
         } else {
             dismiss()
         }

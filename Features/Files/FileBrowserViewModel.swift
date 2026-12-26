@@ -12,6 +12,11 @@ public final class FileBrowserViewModel {
     public private(set) var items: [FileItem] = []
     public private(set) var isLoading = false
     public var errorMessage: String?
+    /// True only when `errorMessage` came from a search-as-you-type
+    /// reload: those stay inline (a popup dismisses the keyboard
+    /// mid-typing), while delete/share/sort/write failures alert
+    /// even with search text present.
+    public private(set) var errorIsSearchReload = false
     public var statusMessage: String?
 
     public var searchText: String = ""
@@ -77,9 +82,12 @@ public final class FileBrowserViewModel {
         items.filter { selectedPaths.contains($0.relativePath) }
     }
 
-    public func reload() async {
+    public func reload(suppressError: Bool = false, fromSearch: Bool = false) async {
         reloadGeneration += 1
         let generation = reloadGeneration
+        // Clear the stale failure first so an identical repeat
+        // failure is a value change the popup mirror can see.
+        if !isSearching { errorMessage = nil; errorIsSearchReload = false }
         isLoading = true
         defer {
             if generation == reloadGeneration {
@@ -111,9 +119,19 @@ public final class FileBrowserViewModel {
             let validPaths = Set(items.map(\.relativePath))
             selectedPaths = selectedPaths.intersection(validPaths)
             errorMessage = nil
+            errorIsSearchReload = false
+        } catch is CancellationError {
+            // Navigated away mid-reload: not a failure verdict.
+            return
         } catch {
             guard generation == reloadGeneration else { return }
-            errorMessage = error.localizedDescription
+            // Suppressed when a preceding write failure is about to
+            // be published: two popups, the first orphaned from the
+            // inline error, help nobody.
+            if !suppressError {
+                errorMessage = error.localizedDescription
+                errorIsSearchReload = fromSearch
+            }
         }
     }
 
@@ -187,14 +205,18 @@ public final class FileBrowserViewModel {
                 isSelecting = false
             }
             errorMessage = nil
+            errorIsSearchReload = false
             await reload()
             await onStorageChanged()
+        } catch is CancellationError {
+            await reload(suppressError: true)
         } catch {
             let message = error.localizedDescription
-            await reload()
+            await reload(suppressError: true)
             // reload() clears errorMessage on success; restore the
             // delete failure so it is not silently swallowed.
             errorMessage = message
+            errorIsSearchReload = false
         }
     }
 
@@ -212,12 +234,20 @@ public final class FileBrowserViewModel {
             }
             exitSelectionMode()
             errorMessage = nil
+            errorIsSearchReload = false
             await reload()
             await onStorageChanged()
             return nil
         } catch {
             return error.localizedDescription
         }
+    }
+
+    /// Share is an explicit tap: its failure alerts even while
+    /// searching, unlike search-reload failures.
+    public func publishShareFailure(_ message: String) {
+        errorMessage = message
+        errorIsSearchReload = false
     }
 
     public func shareURLs(for paths: [String]) -> [URL] {

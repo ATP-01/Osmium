@@ -47,21 +47,33 @@ public struct PrivilegedAccessBanner: View {
                     .accessibilityLabel(Text("files.locations.reprobe"))
                 }
                 .accessibilityIdentifier("home.access.granted")
-            case .partial(let grantedAreas, let deniedAreas, let unverifiedAreas):
+            case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas):
                 VStack(alignment: .leading, spacing: 8) {
                     Label("home.access.partial.title", systemImage: "lock.fill")
                         .font(.headline)
                         .foregroundStyle(.orange)
                     Text("home.access.partial.message")
                         .font(.subheadline)
-                    Text(
-                        String(
-                            format: NSLocalizedString("home.access.partial.granted_format", comment: ""),
-                            grantedAreas.joined(separator: ", ")
+                    if !grantedAreas.isEmpty {
+                        Text(
+                            String(
+                                format: NSLocalizedString("home.access.partial.granted_format", comment: ""),
+                                grantedAreas.joined(separator: ", ")
+                            )
                         )
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    if !reachableAreas.isEmpty {
+                        Text(
+                            String(
+                                format: NSLocalizedString("home.access.partial.reachable_format", comment: ""),
+                                reachableAreas.joined(separator: ", ")
+                            )
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
                     if !deniedAreas.isEmpty {
                         Text(
                             String(
