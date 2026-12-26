@@ -744,27 +744,119 @@ final class OsmiumUITests: XCTestCase {
         // the wait ends as soon as the transition settles.
         // Fresh query per poll; no NSPredicate block capturing the
         // @MainActor app (Swift 6 isolation risk, stage 11).
+        // CI run2: the back button stayed non-hittable for the
+        // full 15s. Two real causes beyond transitions: (1) a
+        // failure alert (0.3.2/0.3.3 popups fire on simulator
+        // access failures) covers the page and makes everything
+        // under it non-hittable; (2) boundBy:0 is not guaranteed
+        // to be the back button when a page adds leading toolbar
+        // items. So: dismiss any alert first (a user would),
+        // pick the leading hittable nav button by position/label
+        // from a fresh query, and fall back to the interactive
+        // pop edge-swipe + a coordinate tap on the leading nav
+        // area before giving up. Callers still assert the parent
+        // list becomes hittable, so this does not weaken checks.
+        func freshBackButton() -> XCUIElement? {
+            let buttons = app.navigationBars.buttons.allElementsBoundByIndex
+                .filter { $0.exists && $0.isHittable }
+            if let labelled = buttons.first(where: {
+                $0.label.contains("Back") || $0.label.contains("返回")
+            }) {
+                return labelled
+            }
+            return buttons
+                .filter { $0.frame.minX < 120 }
+                .min { $0.frame.minX < $1.frame.minX }
+        }
+        func dismissAlertIfPresent() -> Bool {
+            let alert = app.alerts.firstMatch
+            guard alert.exists else { return false }
+            let buttons = alert.buttons.allElementsBoundByIndex
+                .filter { $0.exists && $0.isHittable }
+            guard let ok = buttons.first(where: {
+                ["OK", "确定", "好", "Close", "关闭"].contains($0.label)
+            }) ?? buttons.first else { return false }
+            ok.tap()
+            return true
+        }
+
         let deadline = Date().addingTimeInterval(15)
-        var target: XCUIElement?
         while Date() < deadline {
-            let button = app.navigationBars.buttons.element(boundBy: 0)
-            if button.exists && button.isHittable {
-                target = button
-                break
+            if dismissAlertIfPresent() {
+                continue
+            }
+            if let button = freshBackButton() {
+                button.tap()
+                return
             }
             // Predicate completion only wakes the loop; the exact
             // element tapped is re-queried and re-verified, never
             // trusted from a stale/outgoing snapshot (stage 13).
+            let probe = app.navigationBars.buttons.element(boundBy: 0)
             let wait = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "isHittable == true"),
-                object: button)
+                object: probe)
             _ = XCTWaiter.wait(for: [wait], timeout: 1)
         }
-        guard let button = target, button.exists, button.isHittable else {
-            XCTFail("Back button should become hittable")
+
+        // Fallbacks: interactive-pop edge swipe, then a
+        // coordinate tap where the back button lives. After each,
+        // success = a fresh back button for THIS page is gone or
+        // the parent became reachable (caller asserts the rest).
+        // A parent page can have its own back button, so "a back
+        // button exists" does not prove the pop failed; compare
+        // the nav-bar signature instead, or the fallback would
+        // pop a second level.
+        func pageSignature() -> String {
+            let bar = app.navigationBars.firstMatch
+            let back = app.navigationBars.buttons.element(boundBy: 0)
+            return "\(bar.identifier)|\(bar.label)|\(back.label)"
+        }
+        func waitForSignatureChange(from initial: String) -> Bool {
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline {
+                if pageSignature() != initial {
+                    return true
+                }
+                let probe = app.navigationBars.firstMatch
+                let wait = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "exists == true"),
+                    object: probe)
+                _ = XCTWaiter.wait(for: [wait], timeout: 0.5)
+            }
+            return pageSignature() != initial
+        }
+        let initialSignature = pageSignature()
+        let window = app.windows.firstMatch
+        if window.exists {
+            let start = window.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+            let end = window.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            if waitForSignatureChange(from: initialSignature) {
+                return
+            }
+            if dismissAlertIfPresent(), let button = freshBackButton() {
+                button.tap()
+                return
+            }
+        }
+        let navBar = app.navigationBars.firstMatch
+        if navBar.exists {
+            navBar.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.06, dy: 0.5)).tap()
+            if waitForSignatureChange(from: initialSignature) {
+                return
+            }
+        }
+        if let button = freshBackButton() {
+            button.tap()
             return
         }
-        button.tap()
+        XCTFail(
+            "Back button should become hittable; nav buttons: "
+                + app.navigationBars.buttons.debugDescription)
     }
 
     @MainActor
