@@ -67,7 +67,7 @@ public struct PrivilegedDirectoryView: View {
                 } label: {
                     Label("common.create", systemImage: "plus")
                 }
-                .disabled(model.writable != true || model.errorMessage != nil || model.isLoading)
+                .disabled(model.writable != true || model.errorMessage != nil || model.isLoading || alertFailure != nil)
                 .accessibilityIdentifier("files.privileged.createMenu")
             }
         }
@@ -363,7 +363,7 @@ private struct PrivilegedCreationSheet: View {
                     Button("common.cancel") {
                         dismiss()
                     }
-                    .disabled(isCreating)
+                    .disabled(isCreating || alertFailure != nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("common.create") {
@@ -371,12 +371,13 @@ private struct PrivilegedCreationSheet: View {
                     }
                     .fontWeight(.semibold)
                     .disabled(
-                        isCreating
+                        isCreating || alertFailure != nil
                             || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
                     .accessibilityIdentifier("files.privileged.create.confirmButton")
                 }
             }
+            .interactiveDismissDisabled(isCreating || alertFailure != nil)
             .failureAlert(message: $alertFailure)
         }
     }

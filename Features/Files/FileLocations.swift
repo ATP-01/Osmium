@@ -194,7 +194,6 @@ final class PrivilegedProbeCache: @unchecked Sendable {
     private let lock = NSLock()
     private var banner: (state: PrivilegedAccessModel.State, at: Date, ttl: TimeInterval)?
     private var locations: (probes: [String: FileLocationProbe], at: Date, ttl: TimeInterval)?
-    private var grantedAreas: (areas: [String], at: Date)?
     private var generation = 0
     /// Shared single-flight: Home banner and Files models join the
     /// same in-flight probe instead of interleaving two rounds.
@@ -227,21 +226,6 @@ final class PrivilegedProbeCache: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if let expected, expected != generation { return }
         locations = (probes, date, ttl)
-    }
-
-    /// Freshly granted areas only (retained areas never refresh the
-    /// timestamp), retained at most one probe TTL.
-    var lastGrantedAreas: [String] {
-        lock.lock(); defer { lock.unlock() }
-        guard let grantedAreas,
-              Date().timeIntervalSince(grantedAreas.at) < Self.ttl else { return [] }
-        return grantedAreas.areas
-    }
-
-    func storeGrantedAreas(_ areas: [String], generation expected: Int? = nil) {
-        lock.lock(); defer { lock.unlock() }
-        if let expected, expected != generation { return }
-        grantedAreas = areas.isEmpty ? nil : (areas, Date())
     }
 
     func clearBannerTask(id: UUID) {
@@ -287,7 +271,6 @@ final class PrivilegedProbeCache: @unchecked Sendable {
         generation += 1
         banner = nil
         locations = nil
-        grantedAreas = nil
     }
 }
 
@@ -1087,35 +1070,11 @@ final class PrivilegedAccessModel {
                 if firstFailure == nil { firstFailure = error.localizedDescription }
             }
         }
-        // Retain previously granted areas whose recheck failed only
-        // transiently (daemon timeout / -2 / -6 / MG race -44): a
-        // loaded daemon must not flip partial to not-granted.
-        // Retention only bridges a partial verdict: with no fresh
-        // grant at all, previously granted areas stay unverified
-        // instead of resurrecting a full-green banner indefinitely.
-        // Retained areas stay unverified (never fabricate all-green,
-        // never refresh their own timestamp): they only keep the
-        // verdict partial instead of flipping to not-granted.
-        // Reachable (grant landed, listing refused) is fresh proven
-        // access exactly like granted for retention purposes.
-        let freshGranted = granted + reachable
-        let retained = freshGranted.isEmpty ? [] : probeCache.lastGrantedAreas
-        var retainedAreas: [String] = []
-        for area in retained
-        where transient.contains(area) && !freshGranted.contains(area) {
-            retainedAreas.append(area)
-            denied.removeAll { $0 == area }
-            // Area stays in unverified only (never listed as both
-            // granted and unverified); retention keeps the verdict
-            // partial via aggregate's retained input.
-        }
-        probeCache.storeGrantedAreas(freshGranted, generation: generation)
         state = Self.aggregate(
             granted: granted,
             reachable: reachable,
             denied: denied,
             unverified: unverified,
-            retained: retainedAreas,
             routeName: routeName ?? routes.route.displayName,
             firstFailure: firstFailure ?? ""
         )
@@ -1201,7 +1160,6 @@ final class PrivilegedAccessModel {
         reachable: [String] = [],
         denied: [String],
         unverified: [String],
-        retained: [String] = [],
         routeName: String,
         firstFailure: String
     ) -> State {
@@ -1211,9 +1169,8 @@ final class PrivilegedAccessModel {
             && reachable.isEmpty {
             return .granted(routeName: routeName)
         }
-        // `retained` alone is not partial evidence: in the real
-        // chain it only exists alongside a fresh grant/reachable,
-        // and retained-only inputs are unverified, never partial.
+        // Partial needs fresh proven access (granted or reachable)
+        // in this round; stale grants never resurrect a verdict.
         if !granted.isEmpty || !reachable.isEmpty {
             return .partial(
                 grantedAreas: granted,

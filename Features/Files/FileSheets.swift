@@ -50,13 +50,14 @@ public struct NewTextFileSheet: View {
             }
             .navigationTitle("files.action.new_text_file")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isCreating || alertFailure != nil)
             .failureAlert(message: $alertFailure)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common.cancel") {
                         dismiss()
                     }
-                    .disabled(isCreating)
+                    .disabled(isCreating || alertFailure != nil)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -64,7 +65,7 @@ public struct NewTextFileSheet: View {
                         Task { await submit() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(isCreating || fileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isCreating || alertFailure != nil || fileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("files.createFile.confirmButton")
                 }
             }
@@ -124,13 +125,14 @@ public struct NewFolderSheet: View {
             }
             .navigationTitle("files.action.new_folder")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isCreating || alertFailure != nil)
             .failureAlert(message: $alertFailure)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common.cancel") {
                         dismiss()
                     }
-                    .disabled(isCreating)
+                    .disabled(isCreating || alertFailure != nil)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -138,7 +140,7 @@ public struct NewFolderSheet: View {
                         Task { await submit() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(isCreating || folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isCreating || alertFailure != nil || folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("files.createFolder.confirmButton")
                 }
             }
@@ -198,13 +200,14 @@ public struct RenameItemSheet: View {
             }
             .navigationTitle("files.action.rename")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isSaving || alertFailure != nil)
             .failureAlert(message: $alertFailure)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common.cancel") {
                         dismiss()
                     }
-                    .disabled(isSaving)
+                    .disabled(isSaving || alertFailure != nil)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -212,7 +215,7 @@ public struct RenameItemSheet: View {
                         Task { await submit() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(isSaving || newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || alertFailure != nil || newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("files.rename.confirmButton")
                 }
             }
@@ -330,13 +333,14 @@ public struct FileDestinationPickerSheet: View {
             .listStyle(.insetGrouped)
             .navigationTitle(titleKey)
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isProcessing || alertFailure != nil)
             .failureAlert(message: $alertFailure)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common.cancel") {
                         dismiss()
                     }
-                    .disabled(isProcessing)
+                    .disabled(isProcessing || alertFailure != nil)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -344,7 +348,7 @@ public struct FileDestinationPickerSheet: View {
                         Task { await submit() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(isProcessing || isSameDirectoryMove)
+                    .disabled(isProcessing || alertFailure != nil || isSameDirectoryMove)
                 }
             }
             .task {
