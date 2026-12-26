@@ -14,6 +14,7 @@
 "common.delete" = "删除";
 "common.done" = "完成";
 "common.error" = "错误";
+"common.operation_failed" = "操作失败";
 "common.ok" = "好";
 "common.refresh" = "刷新";
 "common.revert" = "撤销更改";
@@ -129,6 +130,7 @@
 "files.locations.probe.partial" = "部分可用";
 "files.locations.probe.unverified" = "尚未验证";
 "files.locations.probe.root_unavailable" = "该根目录无法整体授权；更窄的位置仍可通过各自功能访问。";
+"files.locations.probe.granted_not_listable_format" = "访问已授权，但列出该根目录失败：%@";
 "files.locations.unavailable.title" = "特权访问未授予";
 "files.locations.unavailable.message" = "全部特权目录探测均失败，Osmium 目前没有系统访问权限。证书安装时这通常意味着 Bundle ID 与证书的 application-identifier 不一致。请用证书的 Bundle ID 重新安装后重新探测。";
 "files.privileged.header" = "特权目录";
@@ -270,6 +272,21 @@
 "settings.files.confirm_delete" = "删除前二次确认";
 "settings.language" = "语言";
 "settings.advanced.task_log" = "任务日志";
+"settings.log.title" = "日志";
+"settings.log.subtitle" = "系统访问诊断日志";
+"settings.log.copy" = "拷贝完整日志";
+"settings.log.copied" = "已拷贝";
+"settings.log.share" = "分享日志文件";
+"settings.log.refresh" = "刷新";
+"settings.log.clear" = "清空日志";
+"settings.log.clear.confirm.title" = "清空日志？";
+"settings.log.clear.confirm.message" = "当前日志内容将被删除，之后的操作会重新记录。";
+"settings.log.empty.title" = "暂无日志";
+"settings.log.empty.message" = "诊断日志为空，系统访问操作运行时会自动记录。";
+"settings.log.truncated_format" = "仅显示最后 %ld 行（共 %ld 行），拷贝或分享包含完整日志。";
+"settings.log.copy.too_large" = "日志太大，无法拷贝，请改用分享日志文件。";
+"settings.log.copy.failed" = "无法读取日志文件。";
+"settings.log.clear.failed" = "无法清空日志。";
 "settings.advanced.version_index" = "版本与备份索引";
 "settings.version" = "版本";
 "settings.bundle_id" = "Bundle ID";
@@ -1999,8 +2016,9 @@
 "config.store.tools.stored_only" = "导入的工具配置仅用于迁移与导出存储，不会应用到 Osmium 自身设置。";
 
 "home.access.partial.title" = "特权访问不完整";
-"home.access.partial.message" = "部分系统区域可达、部分不可达，说明签名证书确实授予了访问权限。换 bundle ID 重装解决不了问题；缺失的是下面列出的被拒区域。";
-"home.access.partial.granted_format" = "可达：%@";
+"home.access.partial.message" = "签名证书确实授予了访问权限，但并非每个系统区域都完全可用。换 bundle ID 重装解决不了问题；下面列明了哪些可用、哪些不可用。";
+"home.access.partial.granted_format" = "已授权且可列目录：%@";
+"home.access.partial.reachable_format" = "已授权但列目录失败：%@";
 "home.access.partial.denied_format" = "被拒：%@";
 "home.access.partial.unverified_format" = "尚未验证：%@";
 "home.access.unverified.title" = "特权访问尚未验证完成";
