@@ -185,4 +185,29 @@ final class CarPlaySlotRollbackTests: XCTestCase {
         XCTAssertTrue(darkSlot.hasBackup)
         XCTAssertFalse(lightSlot.hasBackup)
     }
+
+    /// 0.3.3: never-used CarPlay (cache folder absent) is a normal
+    /// empty state, not an error.
+    func testListSlotsMissingCacheFolderReturnsEmpty() async throws {
+        try FileManager.default.removeItem(at: env.carPlayCacheDir)
+        let engine = CarPlaySlotEngine(
+            authorizer: env.authorizer,
+            storageDirectory: env.carPlayStorageDir,
+            persistence: env.persistence,
+            useSystemCodec: false
+        )
+        let slots = try await engine.listSlots()
+        XCTAssertTrue(slots.isEmpty)
+
+        // Only listing treats absence as empty; reading a slot
+        // still fails honestly instead of faking success.
+        do {
+            _ = try await engine.renderPreviewPNG(
+                imageData: Data([0x89, 0x50, 0x4E, 0x47]),
+                for: "CARWallpaperDark.cpbitmap")
+            XCTFail("Preview of a missing cache must throw")
+        } catch AppearanceError.carPlayCacheNotFound {
+            // expected
+        }
+    }
 }

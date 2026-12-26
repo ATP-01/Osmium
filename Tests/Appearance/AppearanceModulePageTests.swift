@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import Foundation
+import UIKit
 import XCTest
 @testable import Osmium
 
@@ -528,5 +529,161 @@ final class AppearanceModulePageTests: XCTestCase {
             originalLight
         )
         XCTAssertNil(model.draft.imageData)
+    }
+
+    /// 0.3.3: 相册 and 文件 imports land through the same validation.
+    @MainActor
+    func testIconImportDataPathSharedValidation() throws {
+        let model = IconThemeModel(services: nil)
+        let png = try AppearanceTestEnv.makeSolidPNG(width: 64, height: 64, r: 10, g: 20, b: 30)
+        model.importSingleImageData(name: "Photo Library Image", data: png)
+        XCTAssertEqual(model.pendingImage, png)
+        XCTAssertEqual(model.pendingImageName, "Photo Library Image")
+        XCTAssertNil(model.importFailure)
+
+        model.importSingleImageData(name: "empty", data: Data())
+        XCTAssertNotNil(model.importFailure)
+        XCTAssertEqual(model.pendingImage, png, "Failed import must not clobber the pending image")
+
+        let oversized = Data(count: IconThemeModel.maxIconBytes + 1)
+        model.importSingleImageData(name: "huge", data: oversized)
+        XCTAssertNotNil(model.importFailure)
+        XCTAssertEqual(model.pendingImage, png)
+
+        // Cancellation never surfaces as an import failure and does
+        // not replace the previous failure text.
+        let failureBeforeCancel = model.importFailure
+        model.importPhotoFailed(CancellationError())
+        XCTAssertEqual(model.importFailure, failureBeforeCancel)
+
+        // Non-PNG bytes (photo library HEIC/JPEG) are transcoded to
+        // PNG before staging; the engine writes pending bytes as
+        // icon.png verbatim.
+        let jpeg = try XCTUnwrap(UIImage(data: png)?.jpegData(compressionQuality: 0.9))
+        model.importSingleImageData(name: "Photo Library Image", data: jpeg)
+        let staged = try XCTUnwrap(model.pendingImage)
+        XCTAssertTrue(
+            staged.starts(with: [0x89, 0x50, 0x4E, 0x47]),
+            "Staged icon must be PNG bytes")
+        XCTAssertNil(model.importFailure)
+
+        // Dimension bomb: header declares huge pixels in a tiny
+        // file; rejected before thumbnail decode (stage 3).
+        var bomb = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        bomb.append(Data([0, 0, 0, 13]))
+        bomb.append(Data("IHDR".utf8))
+        bomb.append(Data([0x00, 0x01, 0x86, 0xA0, 0x00, 0x01, 0x86, 0xA0,
+                          8, 6, 0, 0, 0, 0, 0, 0, 0]))
+        XCTAssertNil(IconThemeModel.normalizedIconPNG(bomb))
+
+        // Undecodable bytes fail honestly and keep the staged icon.
+        model.importSingleImageData(name: "junk", data: Data("not an image".utf8))
+        XCTAssertNotNil(model.importFailure)
+        XCTAssertEqual(model.pendingImage, staged)
+
+        // Batch path shares the honesty: junk named .png is
+        // reported unmatched, never staged verbatim.
+        let unmatched = model.stageBatch(
+            fileNames: ["com.apple.camera.png"],
+            payloads: ["com.apple.camera.png": Data("not an image".utf8)]
+        )
+        XCTAssertEqual(unmatched, ["com.apple.camera.png"])
+        XCTAssertTrue(model.draft.items.isEmpty)
+
+        // Corrupt PNG (valid header, truncated body) must not pass
+        // through verbatim as a fake-success icon.png (stage 4).
+        let truncated = png.prefix(png.count / 2)
+        XCTAssertNil(IconThemeModel.normalizedIconPNG(Data(truncated)))
+    }
+
+    /// Stage 4: one bad file in a batch lands in unmatched; the
+    /// good files stage and no total-failure popup covers them.
+    @MainActor
+    func testIconBatchImportPartialFailureIsUnmatchedNotTotal() async throws {
+        let model = IconThemeModel(services: nil)
+        let png = try AppearanceTestEnv.makeSolidPNG(width: 64, height: 64, r: 1, g: 2, b: 3)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osmium-batch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let good = dir.appendingPathComponent("com.apple.camera.png")
+        let bad = dir.appendingPathComponent("com.apple.mobilesafari.png")
+        try png.write(to: good)
+        try Data(count: IconThemeModel.maxIconBytes + 1).write(to: bad)
+
+        await model.importBatch(.success([good, bad]))
+
+        // Stage 16 contract: partial failure still surfaces a popup
+        // naming the unmatched file (good file stages regardless).
+        XCTAssertNotNil(model.importFailure)
+        XCTAssertTrue(model.importFailure?.contains("com.apple.mobilesafari.png") ?? false)
+        XCTAssertEqual(model.unmatchedNames, ["com.apple.mobilesafari.png"])
+        XCTAssertEqual(model.draft.items.map(\.bundleID), ["com.apple.camera"])
+    }
+
+    /// Stage 7: duplicate bundle IDs in one batch must not
+    /// silently overwrite; repeat sync stage failure bumps the
+    /// re-alert token even when the text is identical.
+    @MainActor
+    func testIconBatchDuplicateAndStageRealertToken() async throws {
+        let model = IconThemeModel(services: nil)
+        let png = try AppearanceTestEnv.makeSolidPNG(width: 64, height: 64, r: 1, g: 2, b: 3)
+        let unmatched = model.stageBatch(
+            fileNames: ["com.apple.camera.png", "com.apple.camera.png"],
+            payloads: ["com.apple.camera.png": png]
+        )
+        XCTAssertEqual(unmatched, ["com.apple.camera.png"])
+        XCTAssertEqual(model.draft.items.count, 1)
+
+        // Stage 8: the duplicate guard must span the streamed
+        // production batch, not reset per file. Same-named files
+        // from different folders: first wins, second unmatched.
+        let dirA = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osmium-dup-a-\(UUID().uuidString)", isDirectory: true)
+        let dirB = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osmium-dup-b-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+        let first = dirA.appendingPathComponent("com.apple.mobilesafari.png")
+        let second = dirB.appendingPathComponent("com.apple.mobilesafari.png")
+        let otherPNG = try AppearanceTestEnv.makeSolidPNG(
+            width: 64, height: 64, r: 200, g: 30, b: 30)
+        try png.write(to: first)
+        try otherPNG.write(to: second)
+        await model.importBatch(.success([first, second]))
+        XCTAssertEqual(model.unmatchedNames, ["com.apple.mobilesafari.png"])
+        XCTAssertEqual(
+            model.draft.items.first { $0.bundleID == "com.apple.mobilesafari" }?.iconPNG,
+            IconThemeModel.normalizedIconPNG(png))
+
+        model.stage(bundleID: "foo", title: "X", iconPNG: png)
+        let firstFailure = model.failure
+        let firstToken = model.failureToken
+        XCTAssertNotNil(firstFailure)
+        model.stage(bundleID: "foo", title: "X", iconPNG: png)
+        XCTAssertEqual(model.failure, firstFailure)
+        XCTAssertGreaterThan(model.failureToken, firstToken)
+    }
+    /// Stage 9: staged (transcoded) bytes count toward the batch
+    /// cap, not just input bytes.
+    @MainActor
+    func testIconBatchStagedBytesCap() throws {
+        let model = IconThemeModel(services: nil)
+        let png = try AppearanceTestEnv.makeSolidPNG(width: 64, height: 64, r: 9, g: 9, b: 9)
+        var stagedIDs: Set<String> = []
+        var stagedBytes = 0
+        let first = model.stageBatch(
+            fileNames: ["com.apple.camera.png"],
+            payloads: ["com.apple.camera.png": png],
+            stagedIDs: &stagedIDs, stagedBytes: &stagedBytes,
+            byteLimit: stagedBytes + 1)
+        XCTAssertEqual(first, ["com.apple.camera.png"])
+        XCTAssertTrue(model.draft.items.isEmpty)
+        XCTAssertEqual(stagedBytes, 0)
+        XCTAssertTrue(stagedIDs.isEmpty, "ID not claimed when byte cap rejects")
     }
 }
