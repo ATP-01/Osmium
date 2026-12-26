@@ -14,6 +14,67 @@
 import Foundation
 
 public final class WalletStore: WalletStoreProtocol, Sendable {
+    /// Collapses digit runs of 7+ (space/dash separators allowed)
+    /// to bullets so pass-derived display text cannot carry a
+    /// full card number past the tail-digits guard.
+    static func redactLongDigitRuns(_ text: String) -> String {
+        // Span = digit groups joined by separators made only of
+        // whitespace/dash/x/bullet chars, any length (stage 20:
+        // a <=4 cap let "4111     1111 ..." survive). Other
+        // letters break the span. Trailing separators are NOT
+        // part of the span, so "Card 1234 ... 3456 end" keeps
+        // its space (stage 19).
+        let characters = Array(text)
+        var result = ""
+        var index = 0
+        while index < characters.count {
+            guard characters[index].isNumber else {
+                result.append(characters[index])
+                index += 1
+                continue
+            }
+            var end = index
+            var digits = 0
+            while true {
+                while end < characters.count, characters[end].isNumber {
+                    digits += 1
+                    end += 1
+                }
+                // Look ahead: separator then another digit? Either
+                // separator-only chars of any length, or any short
+                // (<=4) non-digit run (letter separators, stage 19).
+                var probe = end
+                while probe < characters.count,
+                      characters[probe].isWhitespace
+                        || "-–—xX*•·".contains(characters[probe]) {
+                    probe += 1
+                }
+                if !(probe < characters.count && characters[probe].isNumber) {
+                    probe = end
+                    while probe < characters.count,
+                          !characters[probe].isNumber,
+                          probe - end < 4 {
+                        probe += 1
+                    }
+                }
+                if probe < characters.count,
+                   characters[probe].isNumber,
+                   probe > end {
+                    end = probe
+                    continue
+                }
+                break
+            }
+            if digits >= 7 {
+                result += "\u{2022}\u{2022}\u{2022}\u{2022}"
+            } else {
+                result += String(characters[index..<end])
+            }
+            index = end
+        }
+        return result
+    }
+
     private let rootAccess: any WalletPassesRootAccess
     private let fileAccess: any WalletFileAccessAdapter
     private let codec: any WalletArtworkCodecProtocol
@@ -107,6 +168,7 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
             var issues: [WalletScanIssue] = []
 
             for name in names where name.hasSuffix(".pkpass") {
+                try Task.checkCancellation()
                 let cardID = String(name.dropLast(".pkpass".count))
                 do {
                     try WalletArtworkRules.validateCardID(cardID)
@@ -117,6 +179,8 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                         isBlocked: blockedSet.contains(cardID)
                     )
                     cards.append(card)
+                } catch is CancellationError {
+                    throw CancellationError()
                 } catch {
                     issues.append(WalletScanIssue(cardID: cardID, reason: error.localizedDescription))
                 }
@@ -163,10 +227,72 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
         }
         return try await withRootLease(forWrite: false) { lease in
             let url = artworkURL(cardID: cardID, fileName: fileName, cardsRoot: lease.cardsRootURL)
-            guard let data = try await fileAccess.readRegularFile(at: url, within: lease.cardsRootURL) else {
+            guard let data = try await fileAccess.readRegularFile(
+                at: url, within: lease.cardsRootURL, maxBytes: 32 * 1024 * 1024
+            ) else {
                 throw WalletError.cardNotFound(cardID: "\(cardID)/\(fileName)")
             }
             return data
+        }
+    }
+
+    public func readPrimaryArtworkThumbnails(
+        for cards: [WalletCard],
+        maxDimension: Int
+    ) async -> WalletThumbnailBatch {
+        let targets: [(card: WalletCard, resource: WalletArtworkResource)] = cards.compactMap { card in
+            guard let fileName = card.primaryArtworkFileName,
+                  let resource = card.artworkResources.first(where: { $0.fileName == fileName }),
+                  resource.bytes > 0, resource.bytes <= 32 * 1024 * 1024
+            else { return nil }
+            return (card, resource)
+        }
+        guard !targets.isEmpty, maxDimension > 0 else { return WalletThumbnailBatch() }
+        do {
+            let thumbnails = try await withRootLease(forWrite: false) { lease in
+                var thumbnails: [String: Data] = [:]
+                // Aggregate budget: per-file caps alone let a huge
+                // pass collection hold the lease (and the list)
+                // unboundedly; cards past the budget keep honest
+                // placeholders (stage 13).
+                var budget = 256 * 1024 * 1024
+                var outputBytes = 0
+                for target in targets.prefix(256) {
+                    if Task.isCancelled { break }
+                    guard target.resource.bytes <= budget else { continue }
+                    let url = artworkURL(
+                        cardID: target.card.id,
+                        fileName: target.resource.fileName,
+                        cardsRoot: lease.cardsRootURL
+                    )
+                    guard let data = try? await fileAccess.readRegularFile(
+                        at: url, within: lease.cardsRootURL,
+                        maxBytes: 32 * 1024 * 1024
+                    ),
+                    // A face that changed since the scan is not shown
+                    // half-read; rescan picks up the new digest.
+                    TextDiffEngine.sha256Hex(data) == target.resource.sha256,
+                    let thumbnail = codec.renderThumbnail(
+                        artworkData: data,
+                        format: target.resource.format,
+                        maxDimension: maxDimension
+                    )
+                    else { continue }
+                    // Charge actual bytes read + retained output
+                    // (stage 19), not just the scan-time size.
+                    budget -= data.count
+                    outputBytes += thumbnail.count
+                    guard outputBytes <= 64 * 1024 * 1024 else { break }
+                    thumbnails[target.card.id] = thumbnail
+                }
+                return thumbnails
+            }
+            return WalletThumbnailBatch(thumbnails: thumbnails)
+        } catch {
+            // Whole-batch failure is reported, not swallowed into
+            // placeholders indistinguishable from missing artwork.
+            NSLog("wallet thumbnail batch failed")
+            return WalletThumbnailBatch(failureMessage: error.localizedDescription)
         }
     }
 
@@ -393,8 +519,17 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
         }
 
         return try await coordinator.withAssetLock(for: initial.assetID) { [self] in
-            try await self.withRootLease(forWrite: true) { lease in
-                var journal = initial
+            // Re-read inside the lock: a concurrent resolve that
+            // finished first must not be re-executed on the stale
+            // pre-lock snapshot (stage 11).
+            guard let fresh = try await self.journalStore.journal(id: transactionID) else {
+                throw WalletError.transactionNotFound(transactionID)
+            }
+            guard fresh.needsManualResolution else {
+                throw WalletError.transactionNotBlocked(transactionID)
+            }
+            return try await self.withRootLease(forWrite: true) { lease in
+                var journal = fresh
                 let cardID = journal.cardIdentity.cardID
                 let liveCard = try await self.loadCard(
                     cardID: cardID,
@@ -1792,29 +1927,66 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
         }
 
         let passJSONURL = passDirURL.appendingPathComponent("pass.json", isDirectory: false)
-        guard let passJSONData = try await fileAccess.readRegularFile(at: passJSONURL, within: lease.cardsRootURL) else {
-            throw WalletError.invalidPassBundle(cardID: cardID, reason: "Missing pass.json.")
+        // Bounded reads on the automatic scan path: an oversized
+        // file must not load fully before thumbnail caps apply.
+        guard let passJSONData = try await fileAccess.readRegularFile(
+            at: passJSONURL, within: lease.cardsRootURL, maxBytes: 4 * 1024 * 1024) else {
+            throw WalletError.invalidPassBundle(
+                cardID: cardID, reason: "Missing or oversized pass.json.")
         }
         guard let jsonObject = try? JSONSerialization.jsonObject(with: passJSONData) as? [String: Any] else {
             throw WalletError.invalidPassBundle(cardID: cardID, reason: "Malformed pass.json.")
         }
 
-        let organization = jsonObject["organizationName"] as? String ?? ""
-        let logoText = jsonObject["logoText"] as? String ?? ""
-        let descriptionText = jsonObject["description"] as? String ?? ""
+        // Cap display text: a malformed pass must not hang layout.
+        // Redact long digit runs in every pass-derived display
+        // string: a full PAN smuggled into logoText/description
+        // must not display verbatim past the tail-digits guard
+        // (stage 15). Runs of 7+ digits (allowing space/dash
+        // separators) collapse to bullets.
+        let organization = Self.redactLongDigitRuns(
+            String((jsonObject["organizationName"] as? String ?? "").prefix(128)))
+        let logoText = Self.redactLongDigitRuns(
+            String((jsonObject["logoText"] as? String ?? "").prefix(128)))
+        let descriptionText = Self.redactLongDigitRuns(
+            String((jsonObject["description"] as? String ?? "").prefix(256)))
         let passTypeIdentifier = jsonObject["passTypeIdentifier"] as? String ?? ""
         let serialNumber = jsonObject["serialNumber"] as? String ?? ""
         var network = ""
+        var tailDigits: String?
         if let payment = jsonObject["paymentInformation"] as? [String: Any] {
-            network = payment["network"] as? String ?? ""
+            // Network is a brand name, never a number: redact any
+            // long digit run so a malformed pass cannot smuggle a
+            // full PAN past the tail-digits guard.
+            let rawNetwork = payment["network"] as? String ?? ""
+            network = rawNetwork.filter(\.isNumber).count >= 5
+                ? "" : String(rawNetwork.prefix(32))
+            // Only a published suffix, validated to 2-4 digits; never
+            // derive or expose anything longer.
+            for key in ["primaryAccountNumberSuffix", "accountNumberSuffix",
+                        "lastFourDigits", "cardNumberSuffix"] {
+                if let raw = payment[key] as? String {
+                    let digits = raw.filter(\.isNumber)
+                    if digits.count == raw.count, (2...4).contains(digits.count) {
+                        tailDigits = digits
+                        break
+                    }
+                }
+            }
         }
-        if network.isEmpty, let nfc = jsonObject["nfc"] as? [String: Any] {
-            network = nfc["message"] as? String ?? ""
-        }
+        // Never fall back to nfc.message for display: it is an NFC
+        // payload, not a network name, and may carry account
+        // identifiers (stage 9 privacy).
         let title = !logoText.isEmpty ? logoText : (!descriptionText.isEmpty ? descriptionText : organization)
 
         let manifestURL = passDirURL.appendingPathComponent("manifest.json", isDirectory: false)
-        let bundleManifestData = try await fileAccess.readRegularFile(at: manifestURL, within: lease.cardsRootURL)
+        let manifestStat = try await fileAccess.statItem(at: manifestURL, within: lease.cardsRootURL)
+        if manifestStat.existed, manifestStat.size > 4 * 1024 * 1024 {
+            throw WalletError.invalidPassBundle(
+                cardID: cardID, reason: "Oversized manifest.json.")
+        }
+        let bundleManifestData = try await fileAccess.readRegularFile(
+            at: manifestURL, within: lease.cardsRootURL, maxBytes: 4 * 1024 * 1024)
 
         let identity = WalletCardIdentity(
             deviceID: lease.deviceID,
@@ -1836,7 +2008,12 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
             guard fileStat.existed, fileStat.isRegularFile, !fileStat.isSymbolicLink else {
                 throw WalletError.nonRegularFileDetected(path: fileURL.path)
             }
-            guard let data = try await fileAccess.readRegularFile(at: fileURL, within: lease.cardsRootURL) else {
+            if fileStat.size > 32 * 1024 * 1024 {
+                throw WalletError.invalidPassBundle(
+                    cardID: cardID, reason: "Oversized artwork \(fileName).")
+            }
+            guard let data = try await fileAccess.readRegularFile(
+                at: fileURL, within: lease.cardsRootURL, maxBytes: 32 * 1024 * 1024) else {
                 continue
             }
             let dims = try? codec.inspectDimensions(data: data, format: descriptor.format)
@@ -1905,14 +2082,20 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
                         guard leafStat.isRegularFile && !leafStat.isSymbolicLink else {
                             throw WalletError.nonRegularFileDetected(path: leafURL.path)
                         }
-                        let raw = try await fileAccess.readRegularFile(at: leafURL, within: lease.cardsRootURL) ?? Data()
+                        // Oversized leaf: record stat bytes with no
+                        // digest (never hash an empty stand-in).
+                        let raw = leafStat.size > 32 * 1024 * 1024
+                            ? nil
+                            : try await fileAccess.readRegularFile(
+                                at: leafURL, within: lease.cardsRootURL,
+                                maxBytes: 32 * 1024 * 1024)
                         caches.append(
                             WalletCacheResource(
                                 target: target,
                                 directoryExisted: true,
                                 fileExisted: true,
-                                sha256: TextDiffEngine.sha256Hex(raw),
-                                bytes: Int64(raw.count),
+                                sha256: raw.map { TextDiffEngine.sha256Hex($0) },
+                                bytes: leafStat.size,
                                 posixPermissions: leafStat.posixPermissions
                             )
                         )
@@ -1970,7 +2153,9 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
             appliedAt: runtimeState?.appliedAt,
             cacheRegeneratedAt: runtimeState?.cacheRegeneratedAt,
             displayRefreshState: effectiveRefreshState,
-            isBlockedForRecovery: isBlocked
+            isBlockedForRecovery: isBlocked,
+            tailDigits: tailDigits,
+            directoryModifiedAt: dirStat.modificationDate
         )
     }
 
@@ -1988,7 +2173,8 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
 
         for artwork in card.artworkResources.sorted(by: { $0.fileName < $1.fileName }) {
             let url = artworkURL(cardID: card.id, fileName: artwork.fileName, cardsRoot: lease.cardsRootURL)
-            guard let data = try await fileAccess.readRegularFile(at: url, within: lease.cardsRootURL) else {
+            guard let data = try await fileAccess.readRegularFile(
+                at: url, within: lease.cardsRootURL, maxBytes: 32 * 1024 * 1024) else {
                 throw WalletError.baselineMismatch(
                     cardID: card.id,
                     expectedDigest: artwork.sha256,
@@ -2033,7 +2219,16 @@ public final class WalletStore: WalletStoreProtocol, Sendable {
         for cache in card.cacheResources {
             if cache.directoryExisted && cache.fileExisted {
                 let url = cacheLeafURL(cardID: card.id, target: cache.target, cardsRoot: lease.cardsRootURL)
-                let data = try await fileAccess.readRegularFile(at: url, within: lease.cardsRootURL) ?? Data()
+                // Bounded like scan: an oversize leaf must fail
+                // honestly, never jetsam the backup or be recorded
+                // as an empty existed file (stage 14).
+                guard cache.bytes <= 32 * 1024 * 1024,
+                      let data = try await fileAccess.readRegularFile(
+                          at: url, within: lease.cardsRootURL,
+                          maxBytes: 32 * 1024 * 1024)
+                else {
+                    throw WalletError.ioFailed(NSLocalizedString("wallet.error.cache_oversize", comment: ""))
+                }
                 let blob = try await blobStore.store(data: data)
                 manifestEntries.append(
                     WalletBackupManifestEntry(
