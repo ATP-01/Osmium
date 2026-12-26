@@ -220,6 +220,8 @@ public struct FileLocationsView: View {
     @ViewBuilder
     private func probeLine(for location: FileLocation) -> some View {
         switch model.probes[location.id] ?? .notProbed {
+        case .notProbed where location.id == "installed-apps":
+            badge("files.locations.probe.tap_to_scan", tone: .neutral)
         case .notProbed where model.isProbing:
             // Queued behind the banner round: probing, not idle.
             HStack(spacing: 6) {
@@ -308,9 +310,11 @@ public struct FileLocationsView: View {
         switch location.access {
         case .documents:
             router.push(.fileDirectory(relativePath: ""), in: .home)
-        case .privateDirectory, .passes, .appGroup:
+        case .installedApps:
+            router.push(.installedApps, in: .home)
+        case .privateDirectory, .passes, .appGroup, .systemGroup:
             router.push(
-                .privilegedDirectory(access: location.access, path: location.displayPath),
+                .privilegedDirectory(access: location.access, path: location.openPath),
                 in: .home
             )
         }

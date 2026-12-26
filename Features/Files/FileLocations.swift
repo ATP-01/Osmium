@@ -13,13 +13,20 @@ public enum FileLocationAccess: Hashable, Sendable {
     case passes(rootPath: String)
     /// An App Group container the sandbox itself serves.
     case appGroup(identifier: String, rootPath: String)
+    /// One named System Group container, granted individually by
+    /// identifier (the SystemGroup root itself is never granted).
+    case systemGroup(identifier: String, rootPath: String)
+    /// Installed-apps list (LaunchServices CSStore scan); tapping an
+    /// app opens its own bundle container, granted individually.
+    case installedApps(rootPath: String)
 
     public var rootPath: String? {
         switch self {
         case .documents:
             return nil
         case .privateDirectory(let rootPath), .passes(let rootPath),
-             .appGroup(_, let rootPath):
+             .appGroup(_, let rootPath), .systemGroup(_, let rootPath),
+             .installedApps(let rootPath):
             return rootPath
         }
     }
@@ -40,6 +47,10 @@ struct FileLocation: Identifiable, Hashable, Sendable {
     /// Absolute path displayed on the row. For Documents this is the real
     /// sandbox path; for an unresolved App Group it is the group identifier.
     let displayPath: String
+    /// Directory actually opened/probed when the container root
+    /// itself is not listable (MobileGestalt root listing is
+    /// refused on device; Library/Caches is the usable subtree).
+    let openPath: String
     let access: FileLocationAccess
 
     init(
@@ -47,12 +58,14 @@ struct FileLocation: Identifiable, Hashable, Sendable {
         titleKey: String,
         systemImage: String,
         displayPath: String,
+        openPath: String? = nil,
         access: FileLocationAccess
     ) {
         self.id = id
         self.titleKey = titleKey
         self.systemImage = systemImage
         self.displayPath = displayPath
+        self.openPath = openPath ?? displayPath
         self.access = access
     }
 }
@@ -107,17 +120,39 @@ enum FileLocationCatalog {
                 systemImage: "square.stack.3d.up.fill",
                 path: "/private/var/mobile/Containers/Shared/AppGroup"
             ),
-            privileged(
-                id: "system-group-containers",
-                titleKey: "files.locations.system_group_containers",
+            // The SystemGroup and Bundle roots are structurally
+            // refused as a whole; list the narrower containers the
+            // exploit actually grants instead of dead cards.
+            FileLocation(
+                id: "mobilegestalt-container",
+                titleKey: "files.locations.mobilegestalt_container",
                 systemImage: "gearshape.2.fill",
-                path: "/private/var/containers/Shared/SystemGroup"
+                displayPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache",
+                openPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches",
+                access: .systemGroup(
+                    identifier: "systemgroup.com.apple.mobilegestaltcache",
+                    rootPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"
+                )
             ),
-            privileged(
-                id: "bundle-containers",
-                titleKey: "files.locations.bundle_containers",
+            FileLocation(
+                id: "configuration-profiles-container",
+                titleKey: "files.locations.configuration_profiles_container",
+                systemImage: "doc.badge.gearshape.fill",
+                displayPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles",
+                openPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles",
+                access: .systemGroup(
+                    identifier: "systemgroup.com.apple.configurationprofiles",
+                    rootPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles"
+                )
+            ),
+            FileLocation(
+                id: "installed-apps",
+                titleKey: "files.locations.installed_apps",
                 systemImage: "shippingbox.fill",
-                path: "/private/var/containers/Bundle/Application"
+                displayPath: "/private/var/containers/Bundle/Application",
+                access: .installedApps(
+                    rootPath: "/private/var/containers/Bundle/Application"
+                )
             ),
             FileLocation(
                 id: "passes-cards",
@@ -352,12 +387,28 @@ final class FileLocationsModel {
         // opens.
         let privileged = locations.filter { location in
             if case .appGroup = location.access { return false }
+            // Installed apps scan on open, never in the probe round.
+            if case .installedApps = location.access { return false }
+            // System Group extras are best-effort: a transient
+            // MobileGestalt -44 (unverified) must not suppress the
+            // certificate-mismatch banner for 300s.
+            if case .systemGroup = location.access { return false }
             // Structural roots are always unavailable; counting them
             // would fake a certificate mismatch on transient failure.
             if Self.structurallyUnavailableIDs.contains(location.id) { return false }
             return location.access.isPrivileged
         }
         guard !privileged.isEmpty else { return false }
+        // System Group success proves the certificate works, even
+        // though its transient failure proves nothing (above).
+        let systemGroupWorks = locations.contains { location in
+            guard case .systemGroup = location.access else { return false }
+            switch probes[location.id] ?? .notProbed {
+            case .available, .partial: return true
+            default: return false
+            }
+        }
+        guard !systemGroupWorks else { return false }
         return privileged.allSatisfy { location in
             if case .unavailable = probes[location.id] ?? .notProbed { return true }
             return false
@@ -374,9 +425,7 @@ final class FileLocationsModel {
     /// once per probe round without an acquisition. Narrower known
     /// subtargets (MobileGestalt cache container, app containers via
     /// Data/Application) remain reachable through their own features.
-    static let structurallyUnavailableIDs: Set<String> = [
-        "system-group-containers", "bundle-containers"
-    ]
+    static let structurallyUnavailableIDs: Set<String> = []
 
     func probeAll(force: Bool = false) async {
         // Same-model re-entry (double-tap before the button
@@ -388,7 +437,8 @@ final class FileLocationsModel {
                 // Old-route verdicts must not pose as current while
                 // the recheck is queued behind the running round.
                 for location in locations
-                where !Self.structurallyUnavailableIDs.contains(location.id) {
+                where !Self.structurallyUnavailableIDs.contains(location.id)
+                    && location.id != "installed-apps" {
                     probes[location.id] = .probing
                 }
             }
@@ -411,7 +461,8 @@ final class FileLocationsModel {
             // another model's round) must not present old-route
             // verdicts as current (stage 13).
             for location in locations
-            where !Self.structurallyUnavailableIDs.contains(location.id) {
+            where !Self.structurallyUnavailableIDs.contains(location.id)
+                && location.id != "installed-apps" {
                 probes[location.id] = .probing
             }
             let claim = probeCache.claimLocationsTask {
@@ -457,7 +508,8 @@ final class FileLocationsModel {
     private func performProbeAll(generation: Int) async {
         // No stale verdict presented as current during re-probe.
         for location in locations
-        where !Self.structurallyUnavailableIDs.contains(location.id) {
+        where !Self.structurallyUnavailableIDs.contains(location.id)
+            && location.id != "installed-apps" {
             probes[location.id] = .probing
         }
         for location in locations {
@@ -468,6 +520,10 @@ final class FileLocationsModel {
                 )
                 continue
             }
+            // CSStore scan runs on open only; probing it every
+            // round would hammer the daemon for a list nobody
+            // asked to see yet.
+            if location.id == "installed-apps" { continue }
             probes[location.id] = .probing
             probes[location.id] = await probe(location)
         }
@@ -477,9 +533,15 @@ final class FileLocationsModel {
         // appearance and joiners claimed a second full round). A
         // Library partial derived from an unverified probe is still
         // transient evidence, so it must not pin the full TTL.
+        // System Group probes are best-effort extras; their
+        // transient failure must not shorten the whole round's
+        // cache and re-probe everything every minute.
         let hasUnverified = fallbackFromUnverified
-            || probes.values.contains {
-                if case .unverified = $0 { return true }
+            || probes.contains { id, probe in
+                guard id != "mobilegestalt-container",
+                      id != "configuration-profiles-container"
+                else { return false }
+                if case .unverified = probe { return true }
                 return false
             }
         probeCache.storeLocations(
@@ -520,8 +582,10 @@ final class FileLocationsModel {
         switch location.access {
         case .documents:
             return probeDocuments()
-        case .privateDirectory, .passes, .appGroup:
+        case .privateDirectory, .passes, .appGroup, .systemGroup:
             return await probePrivileged(location)
+        case .installedApps:
+            return .notProbed
         }
     }
 
@@ -544,7 +608,7 @@ final class FileLocationsModel {
         do {
             let lease = try await PrivilegedDirectoryAccess.acquire(
                 access: location.access,
-                path: location.displayPath,
+                path: location.openPath,
                 using: access,
                 route: routes.route
             )
@@ -658,10 +722,16 @@ enum PrivilegedDirectoryAccess {
         path: String,
         route: AccessRoute
     ) throws -> (target: AccessTarget, directory: [String], route: AccessRoute) {
+        // Normalize /var spelling FIRST: structural-root and Wallet
+        // checks below compare against /private/var literals, so a
+        // /var-spelled path bypassed them entirely.
+        let path = path.hasPrefix("/var/") ? "/private" + path : path
         switch locationAccess {
         case .documents:
             throw SystemAccessError.invalidPath
-        case .privateDirectory(let rootPath):
+        case .privateDirectory(let rawRoot):
+            let rootPath = rawRoot.hasPrefix("/var/")
+                ? "/private" + rawRoot : rawRoot
             try validate(path: path, inside: rootPath)
             // Grant the ancestor root, not the exact leaf: an extension
             // consumed for a leaf directory does not cover siblings the
@@ -692,7 +762,10 @@ enum PrivilegedDirectoryAccess {
                 }
             }
             if let ancestor = ancestorRoot(for: path) {
-                let components = try relativeComponents(path: path, inside: ancestor)
+                let canonical = path.hasPrefix("/var/")
+                    ? "/private" + path : path
+                let components = try relativeComponents(
+                    path: canonical, inside: ancestor)
                 return (.privateDirectory(ancestor), components, route)
             }
             return (.privateDirectory(path), [], route)
@@ -704,6 +777,13 @@ enum PrivilegedDirectoryAccess {
         case .appGroup(let identifier, let rootPath):
             let components = try relativeComponents(path: path, inside: rootPath)
             return (.appGroup(identifier), components, .auto)
+        case .systemGroup(let identifier, let rootPath):
+            let components = try relativeComponents(path: path, inside: rootPath)
+            return (.systemGroup(identifier), components, route)
+        case .installedApps:
+            // The list itself has no directory grant; each app's
+            // bundle container is opened as its own location.
+            throw SystemAccessError.invalidPath
         }
     }
 
@@ -737,12 +817,29 @@ enum PrivilegedDirectoryAccess {
         isInsideDocuments: Bool,
         operation: @MainActor () async throws -> T
     ) async throws -> T {
-        let parent = url.deletingLastPathComponent().path
+        let rawParent = url.deletingLastPathComponent().path
+        let parent = rawParent.hasPrefix("/var/")
+            ? "/private" + rawParent : rawParent
         guard !isInsideDocuments, ancestorRoot(for: parent) != nil else {
             return try await operation()
         }
+        // System Group files save through the same named-container
+        // target they were opened with, not a private-directory
+        // grant of the exact path.
+        let systemGroupPrefix =
+            "/private/var/containers/Shared/SystemGroup/"
+        let locationAccess: FileLocationAccess
+        if parent.hasPrefix(systemGroupPrefix) {
+            let identifier = parent.dropFirst(systemGroupPrefix.count)
+                .split(separator: "/").first.map(String.init) ?? ""
+            locationAccess = .systemGroup(
+                identifier: identifier,
+                rootPath: systemGroupPrefix + identifier)
+        } else {
+            locationAccess = .privateDirectory(rootPath: parent)
+        }
         let lease = try await acquire(
-            access: .privateDirectory(rootPath: parent),
+            access: locationAccess,
             path: parent,
             using: AuthorizedSystemAccess(),
             route: SystemAccessRouteStore.shared.route
@@ -764,7 +861,9 @@ enum PrivilegedDirectoryAccess {
         _ = try relativeComponents(path: path, inside: rootPath)
     }
 
-    static func relativeComponents(path: String, inside rootPath: String) throws -> [String] {
+    static func relativeComponents(path rawPath: String, inside rawRoot: String) throws -> [String] {
+        let path = rawPath.hasPrefix("/var/") ? "/private" + rawPath : rawPath
+        let rootPath = rawRoot.hasPrefix("/var/") ? "/private" + rawRoot : rawRoot
         guard path.hasPrefix("/"), rootPath.hasPrefix("/"),
               !path.contains("\0"), !rootPath.contains("\0")
         else { throw SystemAccessError.invalidPath }
@@ -1118,7 +1217,6 @@ final class PrivilegedAccessModel {
 
     private enum ProbeKind {
         case location(FileLocationAccess, path: String)
-        case target(AccessTarget, directory: [String])
     }
 
     private func performCheck(generation: Int) async {
@@ -1130,16 +1228,21 @@ final class PrivilegedAccessModel {
         // not the SystemGroup ancestor root: on device the ancestor
         // root gets no scope at all while the cache container itself
         // is reachable, so the root probe reported a false denial.
+        // Exploit-scope areas only (Yuhao 2026-12-26): the Library
+        // root listing and the MobileGestalt container are not
+        // what the exploit grants as a whole, so gating the banner
+        // on them called a complete grant "incomplete". SpringBoard
+        // and Preferences are the Library subtrees engines use.
         let probes: [(name: String, kind: ProbeKind)] = [
-            ("Library", .location(
-                .privateDirectory(rootPath: "/private/var/mobile/Library"),
-                path: "/private/var/mobile/Library")),
+            ("SpringBoard", .location(
+                .privateDirectory(rootPath: "/private/var/mobile/Library/SpringBoard"),
+                path: "/private/var/mobile/Library/SpringBoard")),
+            ("Preferences", .location(
+                .privateDirectory(rootPath: "/private/var/mobile/Library/Preferences"),
+                path: "/private/var/mobile/Library/Preferences")),
             ("App Groups", .location(
                 .privateDirectory(rootPath: "/private/var/mobile/Containers/Shared/AppGroup"),
                 path: "/private/var/mobile/Containers/Shared/AppGroup")),
-            ("MobileGestalt", .target(
-                .systemGroup("systemgroup.com.apple.mobilegestaltcache"),
-                directory: ["Library", "Caches"])),
             ("Wallet Passes", .location(
                 .passes(rootPath: "/private/var/mobile/Library/Passes/Cards"),
                 path: "/private/var/mobile/Library/Passes/Cards")),
@@ -1235,30 +1338,6 @@ final class PrivilegedAccessModel {
                 using: access,
                 route: routes.route
             )
-        case .target(let target, let directory):
-            // MobileGestalt race fails transiently (-44) under load;
-            // retry once — acquisitions are serialized and the MG
-            // lease is cached, so the retry is cheap when it succeeds.
-            do {
-                return try await access.acquire(
-                    target,
-                    directory: directory,
-                    actions: [.list, .read],
-                    route: routes.route,
-                    timeout: .seconds(12),
-                    lifetime: .seconds(60)
-                )
-            } catch {
-                guard Self.isTransient(error) else { throw error }
-                return try await access.acquire(
-                    target,
-                    directory: directory,
-                    actions: [.list, .read],
-                    route: routes.route,
-                    timeout: .seconds(12),
-                    lifetime: .seconds(60)
-                )
-            }
         }
     }
 

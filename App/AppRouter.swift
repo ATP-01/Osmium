@@ -58,6 +58,7 @@ public enum ModuleDestination: String, CaseIterable, Hashable, Sendable {
 public enum AppRoute: Hashable, Sendable {
     case fileDirectory(relativePath: String)
     case privilegedDirectory(access: FileLocationAccess, path: String)
+    case installedApps
     case fileEditor(relativePath: String)
     case fileViewer(location: EditorFileLocation, mode: EditorOpenMode)
     case fileInspector(relativePath: String)
