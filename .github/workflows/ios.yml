@@ -23,50 +23,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
+  # Unit tests, UI tests, and the Release IPA build run in parallel on
+  # separate runners (0.3.3). The final build-and-test job aggregates
+  # them under the historical check name, so branch protection rules
+  # referencing build-and-test keep working unchanged. NOTE: the IPA
+  # artifact now exists even on red runs — delivery must gate on the
+  # build-and-test aggregator being green, never on artifact presence.
+  unit-tests:
     runs-on: macos-15
     timeout-minutes: 60
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Select Xcode 16.4
-        run: |
-          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
-          xcodebuild -version
-          swift --version
-
-      - name: Install XcodeGen
-        run: |
-          brew install xcodegen
-          xcodegen --version
-
-      - name: Restore native device console
-        id: gxconsole-cache
-        uses: actions/cache@v4
-        with:
-          path: Native/DeviceConsole/build/GXDeviceConsole.xcframework
-          key: gxconsole-${{ runner.os }}-${{ hashFiles('Native/DeviceConsole/build-xcframework.sh', 'Native/DeviceConsole/Cargo.toml', 'Native/DeviceConsole/Cargo.lock', 'Native/DeviceConsole/src/**', 'Native/DeviceConsole/vendor/**') }}
-
-      - name: Build native device console
-        if: steps.gxconsole-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-          command -v cmake >/dev/null || brew install cmake
-          command -v nasm >/dev/null || brew install nasm
-          cd Native/DeviceConsole
-          bash ./build-xcframework.sh
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Run Unit and UI Tests on iPhone Simulator
+      - name: iOS setup
+        uses: ./.github/actions/ios-setup
+      - name: Run Unit Tests on iPhone Simulator
         run: |
           set -euo pipefail
           SIM_UDID=$(python3 - <<'PY'
@@ -88,28 +59,101 @@ jobs:
           echo "Using iPhone Simulator UDID: $SIM_UDID"
           xcrun simctl boot "$SIM_UDID" || true
           xcrun simctl bootstatus "$SIM_UDID" -b
-          rm -rf build/OsmiumTests.xcresult build/UITestScreenshots
+          rm -rf build/OsmiumUnitTests.xcresult
           xcodebuild test \
             -project Osmium.xcodeproj \
             -scheme Osmium \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -derivedDataPath build/DerivedDataSim \
-            -resultBundlePath build/OsmiumTests.xcresult \
+            -resultBundlePath build/OsmiumUnitTests.xcresult \
+            -only-testing:OsmiumTests \
             CODE_SIGNING_ALLOWED=NO
+      - name: Upload unit test results bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OsmiumUnitTests-xcresult
+          path: build/OsmiumUnitTests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
 
+  ui-tests:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: iOS setup
+        uses: ./.github/actions/ios-setup
+      - name: Run UI Tests on iPhone Simulator
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      candidates.append((runtime, dev["name"], dev["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone simulator found.")
+          candidates.sort(reverse=True)
+          print(candidates[0][2])
+          PY
+          )
+          echo "Using iPhone Simulator UDID: $SIM_UDID"
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          rm -rf build/OsmiumUITests.xcresult build/UITestScreenshots
+          xcodebuild test \
+            -project Osmium.xcodeproj \
+            -scheme Osmium \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath build/DerivedDataSim \
+            -resultBundlePath build/OsmiumUITests.xcresult \
+            -only-testing:OsmiumUITests \
+            CODE_SIGNING_ALLOWED=NO
       - name: Export UI Test screenshots from xcresult
         if: always()
         run: |
           set -euo pipefail
-          if [ -d build/OsmiumTests.xcresult ]; then
+          if [ -d build/OsmiumUITests.xcresult ]; then
             mkdir -p build/UITestScreenshots
             xcrun xcresulttool export attachments \
-              --path build/OsmiumTests.xcresult \
+              --path build/OsmiumUITests.xcresult \
               --output-path build/UITestScreenshots || true
             ls -la build/UITestScreenshots || true
           fi
+      - name: Upload UI Test screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OsmiumUITests-screenshots
+          path: build/UITestScreenshots
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload UI test results bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OsmiumUITests-xcresult
+          path: build/OsmiumUITests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
 
+  build-ipa:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: iOS setup
+        uses: ./.github/actions/ios-setup
       - name: Build unsigned Release iphoneos app
         run: |
           set -euo pipefail
@@ -122,7 +166,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
-
       - name: Package unsigned Osmium.ipa
         run: |
           set -euo pipefail
@@ -135,7 +178,6 @@ jobs:
           cp -R "$APP_PATH" build/ipa/Payload/Osmium.app
           (cd build/ipa && zip -qr ../Osmium.ipa Payload)
           ls -lh build/Osmium.ipa
-
       - name: Upload Osmium.ipa artifact
         uses: actions/upload-artifact@v4
         with:
@@ -144,20 +186,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload UI Test screenshots
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: OsmiumUITests-screenshots
-          path: build/UITestScreenshots
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Upload test results bundle
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: OsmiumTests-xcresult
-          path: build/OsmiumTests.xcresult
-          if-no-files-found: ignore
-          retention-days: 7
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [unit-tests, ui-tests, build-ipa]
+    if: ${{ always() }}
+    steps:
+      - name: Require all parallel jobs to pass
+        run: |
+          echo "unit-tests: ${{ needs.unit-tests.result }}"
+          echo "ui-tests: ${{ needs.ui-tests.result }}"
+          echo "build-ipa: ${{ needs.build-ipa.result }}"
+          test "${{ needs.unit-tests.result }}" = "success"
+          test "${{ needs.ui-tests.result }}" = "success"
+          test "${{ needs.build-ipa.result }}" = "success"
