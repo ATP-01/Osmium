@@ -60,6 +60,33 @@ public actor JSONBlobStore: BlobStoreProtocol {
         return data
     }
 
+    public func read(digest: String, maxBytes: Int) async throws -> Data {
+        let blobURL = blobFileURL(for: digest)
+        let fm = FileManager()
+        guard fm.fileExists(atPath: blobURL.path) else {
+            throw OsmiumError.blobMissing(digest)
+        }
+        // Stream with cap: a corrupt/replaced blob must hit the
+        // limit, not jetsam (stage 15).
+        let handle = try FileHandle(forReadingFrom: blobURL)
+        defer { try? handle.close() }
+        var data = Data()
+        while data.count <= maxBytes {
+            guard let chunk = try handle.read(
+                upToCount: maxBytes + 1 - data.count), !chunk.isEmpty
+            else { break }
+            data.append(chunk)
+        }
+        guard data.count <= maxBytes else {
+            throw OsmiumError.blobIntegrityFailed(expected: digest, actual: "oversize")
+        }
+        let actual = TextDiffEngine.sha256Hex(data)
+        guard actual == digest else {
+            throw OsmiumError.blobIntegrityFailed(expected: digest, actual: actual)
+        }
+        return data
+    }
+
     public func verify(digest: String) async throws -> Bool {
         let blobURL = blobFileURL(for: digest)
         let fm = FileManager()
