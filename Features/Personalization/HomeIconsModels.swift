@@ -157,10 +157,11 @@ final class HomeLayoutModel {
         failure = nil
         message = nil
         do {
-            let scanned = try await services.layout.scanPages()
+            // Snapshots first: layout UI is gone, a scanPages
+            // failure must not hide snapshot restore.
             let snaps = try await services.layout.listSnapshots()
-            pages = scanned
             snapshots = snaps
+            pages = (try? await services.layout.scanPages()) ?? pages
             hasOriginalBaseline = await services.layout.hasOriginalBaseline()
             loaded = true
             baseline = HomeLayoutDraft()
@@ -596,8 +597,8 @@ final class HomeLayoutModel {
     private func reloadAfterWrite(suppressFailure: Bool = false) async {
         guard let services else { return }
         do {
-            pages = try await services.layout.scanPages()
             snapshots = try await services.layout.listSnapshots()
+            pages = (try? await services.layout.scanPages()) ?? pages
             hasOriginalBaseline = await services.layout.hasOriginalBaseline()
             loaded = true
         } catch {

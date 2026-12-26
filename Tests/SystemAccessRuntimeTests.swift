@@ -73,14 +73,21 @@ final class SystemAccessRuntimeTests: XCTestCase {
         let store = SystemAccessRouteStore(defaults: defaults, key: key, resetBackend: { _ in })
         XCTAssertEqual(store.route, .auto)
 
+        // Dead routes migrate to hotd0g at set() too: picker and
+        // backend can never disagree.
         store.set(.worseQuery)
-        XCTAssertEqual(store.route, .worseQuery)
-        XCTAssertEqual(defaults.string(forKey: key), AccessRoute.worseQuery.rawValue)
+        XCTAssertEqual(store.route, .hotd0g)
+        XCTAssertEqual(defaults.string(forKey: key), AccessRoute.hotd0g.rawValue)
         store.set(.appGroup)
-        XCTAssertEqual(store.route, .worseQuery)
+        XCTAssertEqual(store.route, .hotd0g)
 
+        // A stored unavailable route migrates to hotd0g on load
+        // (and the migrated value is persisted), instead of
+        // stranding the picker on a route it no longer offers.
+        defaults.set(AccessRoute.containerManager.rawValue, forKey: key)
         let restored = SystemAccessRouteStore(defaults: defaults, key: key, resetBackend: { _ in })
-        XCTAssertEqual(restored.route, .worseQuery)
+        XCTAssertEqual(restored.route, .hotd0g)
+        XCTAssertEqual(defaults.string(forKey: key), AccessRoute.hotd0g.rawValue)
     }
 
     func testPrivateDirectoriesResolveWithoutSandboxSubstitution() throws {
@@ -195,7 +202,7 @@ final class SystemAccessRuntimeTests: XCTestCase {
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let routes = SystemAccessRouteStore(defaults: defaults, key: "route", resetBackend: { _ in })
-        routes.set(.worseQuery)
+        routes.set(.hotd0g)
         let access = AppearanceAccessSpy(root: temporaryRoot)
         let container = URL(
             fileURLWithPath: "/private/var/mobile/Containers/Data/Application/\(UUID().uuidString)",
@@ -260,12 +267,12 @@ final class SystemAccessRuntimeTests: XCTestCase {
             }
             XCTAssertEqual(actualPath, expectedPath)
             XCTAssertEqual(acquisition.actions, Set(AccessAction.allCases))
-            XCTAssertEqual(acquisition.route, .worseQuery)
+            XCTAssertEqual(acquisition.route, .hotd0g)
         }
 
         let resolverCalls = await resolver.calls
         XCTAssertEqual(resolverCalls.map(\.identifier), ["com.apple.PosterBoard", "com.apple.CarPlayWallpaper"])
-        XCTAssertEqual(resolverCalls.map(\.route), [.worseQuery, .worseQuery])
+        XCTAssertEqual(resolverCalls.map(\.route), [.hotd0g, .hotd0g])
 
         let leases = await access.leases
         for lease in leases {

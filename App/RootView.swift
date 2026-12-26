@@ -278,14 +278,10 @@ private struct TabNavigationHost: View {
                     dialerEngine: container.mediaServices.dialerKeypadEngine
                 )
             )
-        case .appDirectory:
-            AppDirectoryModuleView(container: container)
         case .dataBackup:
             DataBackupModuleView(container: container)
         case .cleaner:
             CleanerModuleView(container: container)
-        case .storageAnalysis:
-            StorageAnalysisView(container: container, router: router)
         case .mobileGestalt:
             MobileGestaltModuleView(services: container.systemTweaks)
         case .systemTweaks:

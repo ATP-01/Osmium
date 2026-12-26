@@ -122,8 +122,6 @@
 "files.kind.folder" = "文件夹";
 "files.kind.file" = "文件";
 
-"files.locations.title" = "位置";
-"files.locations.subtitle" = "Osmium 能打开的全部目录，包括特权系统目录。访问状态为真实探测结果；只有成功列出目录后才会显示可读。";
 "files.locations.section.sandbox" = "应用沙盒";
 "files.locations.section.privileged" = "特权目录";
 "files.locations.footer" = "特权访问取决于签名证书。若所有特权目录都不可用，请用与证书 application-identifier 一致的 Bundle ID 重新安装 Osmium。";
@@ -264,6 +262,9 @@
 "recovery.status.clean" = "正常";
 "recovery.status.recovered" = "已自动恢复";
 "recovery.status.blocked" = "需人工处理";
+"recovery.status.not_scanned" = "未扫描";
+"recovery.status.failed" = "检查失败";
+"diagnostics.recovery_scan_failed" = "恢复扫描未完成，事务完整性未经验证。";
 "recovery.sheet.title" = "检测到外部修改";
 "recovery.sheet.conflict" = "摘要比对";
 "recovery.sheet.before_sha" = "预期写入前";
@@ -310,16 +311,11 @@
 "settings.advanced.version_index" = "版本与备份索引";
 "settings.version" = "版本";
 "settings.bundle_id" = "Bundle ID";
-"settings.license" = "许可证";
 
-"module.c1.apps" = "应用目录";
-"module.c1.apps.subtitle" = "本机与 LiveContainer 应用筛选偏好";
 "module.c2.data_backup" = "数据与备份";
-"module.c2.data_backup.subtitle" = "备份策略与本地版本历史";
+"module.c2.data_backup.subtitle" = "选择应用，备份或恢复其数据";
 "module.c3.cleaner" = "缓存清理";
-"module.c3.cleaner.subtitle" = "清理本应用临时文件与设备清理选项";
-"module.c4.storage_analysis" = "存储分析";
-"module.c4.storage_analysis.subtitle" = "设备可用容量、目录占用与大文件";
+"module.c3.cleaner.subtitle" = "扫描并清理其他应用的缓存";
 "module.d1.wallet" = "Wallet 卡面";
 "module.d1.wallet.subtitle" = "预览、批量更换卡面与恢复原图";
 "module.d2.mobilegestalt" = "MobileGestalt";
@@ -624,12 +620,12 @@
 "cleaner.section.device_scope" = "设备缓存扫描";
 "cleaner.section.results" = "缓存候选项";
 "cleaner.section.selection" = "选择";
-"cleaner.action.scan" = "扫描应用缓存";
+"cleaner.action.scan" = "扫描";
 "cleaner.action.rescan" = "重新扫描";
 "cleaner.action.cancel" = "取消";
 "cleaner.action.select_all" = "全选可选项";
 "cleaner.action.clear_selection" = "清空选择";
-"cleaner.action.apply" = "应用";
+"cleaner.action.apply" = "清理";
 "cleaner.confirm.message_format" = "将永久删除所选 %lld 个缓存条目的内容（约 %@）。扫描后修改的项目会被保留。";
 "cleaner.confirm.delete" = "删除";
 "cleaner.confirm.title" = "删除所选缓存？";
@@ -900,6 +896,7 @@
 "diagnostics.log.clear" = "清空";
 "diagnostics.log.empty" = "没有会话日志。";
 "diagnostics.log.footer" = "日志最多保留 1,200 行及 512 KB。配对码、令牌、标识符和私密路径在存储或导出前脱敏。";
+"diagnostics.log.display_truncated" = "仅显示日志的最新部分；复制和分享包含完整日志。";
 "diagnostics.log.confirm_clear" = "清空当前会话日志？";
 "diagnostics.log.copied" = "已复制脱敏日志。";
 "diagnostics.log.copy_failed" = "剪贴板内容与脱敏日志不一致。";
@@ -997,8 +994,8 @@
 /* Settings Transfer Modules */
 "module.e5.theme_library" = "本地主题";
 "module.e5.theme_library.subtitle" = "安装、校验、导出与恢复 .wqtheme 主题包";
-"module.e6.config_transfer" = "配置迁移";
-"module.e6.config_transfer.subtitle" = "查看、预览、迁移与导出可移植设置";
+"module.e6.config_transfer" = "配置导出";
+"module.e6.config_transfer.subtitle" = "导出 Osmium 配置";
 
 "settings.section.transfer" = "主题与配置迁移";
 "settings.footer.preferences" = "修改在点击“应用”前只保留在本页。应用会写入并重读后再反馈成功。";
@@ -2053,3 +2050,12 @@
 "home.access.unverified.message" = "检测在所有区域给出结果前被中断，这不是对签名证书的判定。请重新检测。";
 
 "settings.recovery.blocked_format" = "%lld 个中断事务需要手动处理。";
+
+/* 0.3.5 */
+"cleaner.scanning" = "正在扫描应用缓存…";
+"home.respring.title" = "重启 SpringBoard";
+"home.respring.subtitle" = "主屏幕短暂黑屏后重新加载，不会注销或重启手机";
+"home.respring.confirm.title" = "重启 SpringBoard？";
+"home.respring.confirm.message" = "主屏幕会短暂黑屏并重新加载，未保存的内容可能丢失。";
+"home.respring.failed" = "重启失败：系统忽略了请求（当前安装可能缺少所需权限）。";
+"home.respring.unavailable" = "无法重启：当前安装访问不到系统重启服务。";

@@ -36,16 +36,6 @@ public struct AudioCaptureModuleView: View {
                 MediaAuthorizationBanner(state: model.authorization)
             }
 
-            Section {
-                MediaDraftSummaryRow(
-                    pendingCount: model.pendingDraftCount,
-                    canApply: model.canApply,
-                    isApplying: model.isApplying || importingFile,
-                    applyWillLightUp: true, // offline paste/import path can always light Apply
-                    onDiscard: { model.discardAllDrafts() }
-                )
-            }
-
             if let errorMessage = model.errorMessage {
                 Section("common.error") {
                     Text(errorMessage)

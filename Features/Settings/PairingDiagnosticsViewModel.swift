@@ -6,7 +6,7 @@ import Observation
 public final class PairingDiagnosticsViewModel {
     private let session: DevicePairingSession
     private let documentsRootURL: URL
-    private let runRecoveryScan: @MainActor () async -> Void
+    private let runRecoveryScan: @MainActor () async -> Bool
 
     public private(set) var state: DevicePairingState = .idle
     public private(set) var record: DevicePairingRecord?
@@ -16,6 +16,16 @@ public final class PairingDiagnosticsViewModel {
     public private(set) var sessionMessage: String?
     public private(set) var isPairingActionRunning = false
 
+    /// Whether the recovery (journal) scan actually ran in the
+    /// last local-check pass. Entry checks skip it, so the page
+    /// must not show a green "clean" it never verified.
+    public enum RecoveryScanState: Sendable, Equatable {
+        case notRun
+        case skipped
+        case completed
+        case failed
+    }
+    public private(set) var recoveryScanState: RecoveryScanState = .notRun
     public private(set) var documentsWritable: Bool?
     public private(set) var localCheckError: String?
     public private(set) var isChecking = false
@@ -27,7 +37,7 @@ public final class PairingDiagnosticsViewModel {
     public init(
         session: DevicePairingSession,
         documentsRootURL: URL,
-        runRecoveryScan: @escaping @MainActor () async -> Void = {}
+        runRecoveryScan: @escaping @MainActor () async -> Bool = { false }
     ) {
         self.session = session
         self.documentsRootURL = documentsRootURL
@@ -118,7 +128,7 @@ public final class PairingDiagnosticsViewModel {
         actionMessage = NSLocalizedString("diagnostics.pin_copied", comment: "")
     }
 
-    public func runLocalChecks() async {
+    public func runLocalChecks(includeRecoveryScan: Bool = true) async {
         guard !isChecking else { return }
         isChecking = true
         defer { isChecking = false }
@@ -140,7 +150,18 @@ public final class PairingDiagnosticsViewModel {
             documentsWritable = false
             localCheckError = error.localizedDescription
         }
-        await runRecoveryScan()
+        if includeRecoveryScan {
+            // Only a scan that really completed may read clean;
+            // a swallowed failure is a failed check, not success.
+            recoveryScanState = await runRecoveryScan()
+                ? .completed : .failed
+            if recoveryScanState == .failed, localCheckError == nil {
+                localCheckError = NSLocalizedString(
+                    "diagnostics.recovery_scan_failed", comment: "")
+            }
+        } else if recoveryScanState != .completed {
+            recoveryScanState = .skipped
+        }
         lastCheckDate = Date()
     }
 

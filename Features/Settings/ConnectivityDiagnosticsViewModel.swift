@@ -32,7 +32,14 @@ final class ConnectivityDiagnosticsViewModel {
     private(set) var didVerifyConfiguration = false
 
     private(set) var consoleSnapshot = ConnectivityConsoleSnapshot()
+    /// Display-capped tail (rendering only).
     private(set) var logText = ""
+    /// Full log for copy/share: export must never silently carry
+    /// the display truncation.
+    private(set) var fullLogText = ""
+    /// Single display cap shared by model and view.
+    static let logDisplayCap = 4_000
+    var isLogDisplayTruncated: Bool { fullLogText.count > logText.count }
     private(set) var logEntryCount = 0
     private(set) var hasUnseenAnomalyReport = false
     private(set) var anomalyReport: ConnectivityAnomalyReport?
@@ -302,7 +309,11 @@ final class ConnectivityDiagnosticsViewModel {
 
     func refreshLog() async {
         logEntryCount = await sessionLog.entryCount()
-        logText = await sessionLog.plainText()
+        // Cap what the page renders; keep the full text for
+        // copy/share so export is never silently truncated. The
+        // store itself is capped (1,200 lines / 512 KB).
+        fullLogText = await sessionLog.plainText()
+        logText = String(fullLogText.suffix(Self.logDisplayCap))
         hasUnseenAnomalyReport = await sessionLog.hasUnseenAnomalyReport()
         anomalyReport = await sessionLog.anomalyReport()
     }

@@ -327,6 +327,7 @@ public final class BackupImporter: Sendable {
         note: String? = nil,
         tolerateChangingSource: Bool = false,
         versionLedger: (any AppVersionLedgerProtocol)? = nil,
+        cancellation: AppCancellationToken? = nil,
         taskID: UUID = UUID()
     ) async throws -> (backupURL: URL, manifest: AppBackupManifest, versionRecord: VersionRecord?) {
         _ = try resolver.validateInstance(instance)
@@ -351,6 +352,9 @@ public final class BackupImporter: Sendable {
             var observedChanging = false
 
             for part in expectedParts {
+                if cancellation?.isCancelled == true {
+                    throw AppEngineError.cancelled
+                }
                 let srcPath = instance.isGroupContainer
                     ? instance.dataContainerPath
                     : (instance.dataContainerPath as NSString).appendingPathComponent(part)
@@ -378,7 +382,10 @@ public final class BackupImporter: Sendable {
                     observedChanging = true
                 }
 
-                let contentSig = try TreeSignatureEngine.treeContentSignature(at: dstPartURL.path, recordListing: true)
+                if cancellation?.isCancelled == true {
+                    throw AppEngineError.cancelled
+                }
+                let contentSig = try TreeSignatureEngine.treeContentSignature(at: dstPartURL.path, recordListing: true, cancellation: cancellation)
                 copiedParts.append(part)
                 partHashes[part] = contentSig.digest
                 allListings[part] = contentSig.listing

@@ -139,7 +139,7 @@ enum FileLocationCatalog {
                 titleKey: "files.locations.configuration_profiles_container",
                 systemImage: "doc.badge.gearshape.fill",
                 displayPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles",
-                openPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles",
+                openPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library",
                 access: .systemGroup(
                     identifier: "systemgroup.com.apple.configurationprofiles",
                     rootPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles"
@@ -664,7 +664,8 @@ enum PrivilegedDirectoryAccess {
         access locationAccess: FileLocationAccess,
         path: String,
         using access: any SystemAccess,
-        route: AccessRoute
+        route: AccessRoute,
+        allowTransientRetry: Bool = false
     ) async throws -> any AccessLease {
         let (target, directory, effectiveRoute) = try request(
             access: locationAccess,
@@ -693,7 +694,28 @@ enum PrivilegedDirectoryAccess {
                 switch accessError {
                 case .timedOut, .backendUnavailable, .expired, .closed:
                     throw error
-                case .acquisitionFailed(_, let code, _) where code == -2 || code == -6:
+                case .acquisitionFailed(_, let code, _)
+                    where code == -2:
+                    // Wallet leaf: daemon-not-answering (-2) is
+                    // transient load (device 2026-12-27, worked
+                    // before); one backed-off retry on a user tap
+                    // only (probes never retry), past the 5s
+                    // negative cache so it reaches the daemon.
+                    guard allowTransientRetry,
+                          case .passes = target else { throw error }
+                    try await Task.sleep(for: .seconds(6))
+                    return try await access.acquire(
+                        target,
+                        directory: directory,
+                        actions: [.list, .read, .write, .replace],
+                        route: effectiveRoute,
+                        timeout: .seconds(12),
+                        lifetime: .seconds(15 * 60)
+                    )
+                case .acquisitionFailed(_, let code, _)
+                    where code == -6 || code == -44:
+                    // Transient daemon-load codes: no leaf retry
+                    // (double daemon ask under load, probes too).
                     throw error
                 default:
                     break
@@ -1078,7 +1100,8 @@ final class PrivilegedDirectoryModel {
             access: locationAccess,
             path: path,
             using: access,
-            route: routes.route
+            route: routes.route,
+            allowTransientRetry: true
         )
         lease = acquired
         return acquired

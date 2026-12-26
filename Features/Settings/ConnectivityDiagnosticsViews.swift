@@ -230,6 +230,9 @@ struct AdvancedConnectivityDiagnosticsView: View {
         .disabled(model.isApplyingConfiguration || model.isRunningAllProbes)
     }
 
+    // Flat sections: a Section nested inside a Section in a Form
+    // is undefined SwiftUI layout and a crash suspect on device.
+    @ViewBuilder
     private var probeMatrixSection: some View {
         Section {
             if model.isRunningAllProbes {
@@ -243,17 +246,17 @@ struct AdvancedConnectivityDiagnosticsView: View {
                 .disabled(!model.runningProbeIDs.isEmpty || model.hasModifiedConfiguration)
                 .accessibilityIdentifier("diagnostics.runAllProbes")
             }
-            ForEach(ConnectivityProbeCategory.allCases) { category in
-                Section(NSLocalizedString(category.titleKey, comment: "")) {
-                    ForEach(model.matrix.descriptors(in: category)) { descriptor in
-                        probeRow(descriptor)
-                    }
-                }
-            }
         } header: {
             Text("diagnostics.probe.section")
         } footer: {
             Text("diagnostics.probe.footer")
+        }
+        ForEach(ConnectivityProbeCategory.allCases) { category in
+            Section(NSLocalizedString(category.titleKey, comment: "")) {
+                ForEach(model.matrix.descriptors(in: category)) { descriptor in
+                    probeRow(descriptor)
+                }
+            }
         }
     }
 
@@ -344,17 +347,17 @@ struct AdvancedConnectivityDiagnosticsView: View {
             }
             HStack {
                 Button("diagnostics.log.copy") {
-                    UIPasteboard.general.string = model.logText
-                    model.actionError = UIPasteboard.general.string == model.logText
+                    UIPasteboard.general.string = model.fullLogText
+                    model.actionError = UIPasteboard.general.string == model.fullLogText
                         ? nil
                         : NSLocalizedString("diagnostics.log.copy_failed", comment: "")
                     if model.actionError == nil {
                         model.actionMessage = NSLocalizedString("diagnostics.log.copied", comment: "")
                     }
                 }
-                .disabled(model.logText.isEmpty)
-                ShareLink("diagnostics.log.share", item: model.logText)
-                    .disabled(model.logText.isEmpty)
+                .disabled(model.fullLogText.isEmpty)
+                ShareLink("diagnostics.log.share", item: model.fullLogText)
+                    .disabled(model.fullLogText.isEmpty)
                 Button("diagnostics.log.clear", role: .destructive) {
                     showClearLogConfirmation = true
                 }
@@ -370,8 +373,14 @@ struct AdvancedConnectivityDiagnosticsView: View {
                     .font(.footnote)
                     .foregroundStyle(.red)
             }
+            if model.isLogDisplayTruncated {
+                Text("diagnostics.log.display_truncated")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("diagnostics.logTruncated")
+            }
             if !model.logText.isEmpty {
-                Text(String(model.logText.suffix(4_000)))
+                Text(model.logText)
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)

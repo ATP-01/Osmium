@@ -520,7 +520,7 @@ public final class CacheScanner: Sendable {
             var remainingSeen = Set<FileIdentityKey>()
             var remainingAllocated: UInt64 = 0
             for snapshot in entry.targetSnapshots where snapshot.existed {
-                let m = HardLinkDeduplicatingWalker.measureTree(at: snapshot.path, seenIdentities: &remainingSeen)
+                let m = HardLinkDeduplicatingWalker.measureTree(at: snapshot.path, seenIdentities: &remainingSeen, cancellation: cancellation)
                 remainingAllocated &+= m.allocatedBytes
             }
             remainingByEntry[entry.id] = remainingAllocated

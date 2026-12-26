@@ -94,399 +94,6 @@ struct CleanerOutcomeRow: View {
     }
 }
 
-// MARK: - App Directory
-
-public struct AppDirectoryModuleView: View {
-    private let container: AppContainer
-    @State private var model: AppDirectoryViewModel
-    @State private var alertFailure: String?
-
-    public init(container: AppContainer) {
-        self.container = container
-        _model = State(initialValue: AppDirectoryViewModel(service: container.appToolboxService))
-    }
-
-    public var body: some View {
-        List {
-            if model.requiresAuthorization {
-                Section {
-                    AppAuthorizationRequiredRow(messageKey: "apps.authorization_required", identifier: "apps.authorizationRequired")
-                }
-            } else if model.authorizationUnverified {
-                Section {
-                    AppAuthorizationRequiredRow(messageKey: "apps.authorization_unverified", identifier: "apps.authorizationUnverified")
-                }
-            }
-
-            Section("apps.section.discovery") {
-                LabeledContent("apps.backend_status") {
-                    StatusBadge(
-                        LocalizedStringKey(
-                            model.requiresAuthorization
-                                ? "apps.status.not_configured"
-                                : (model.authorizationUnverified ? "apps.status.unverified" : "apps.status.authorized")
-                        ),
-                        systemImage: model.authorizationUnverified || model.requiresAuthorization ? "lock.fill" : "checkmark.seal.fill",
-                        tone: model.authorizationUnverified || model.requiresAuthorization ? .warning : .positive
-                    )
-                }
-
-                Button {
-                    Task { await model.scan(measureSizes: false) }
-                } label: {
-                    Label("apps.action.scan", systemImage: "magnifyingglass")
-                }
-                .disabled(model.isScanning || model.requiresAuthorization)
-                .accessibilityIdentifier("apps.scan")
-
-                Button {
-                    Task { await model.scan(measureSizes: true) }
-                } label: {
-                    Label("apps.action.scan_with_sizes", systemImage: "internaldrive")
-                }
-                .disabled(model.isScanning || model.requiresAuthorization)
-                .accessibilityIdentifier("apps.scanWithSizes")
-
-                if model.isScanning {
-                    Button(role: .destructive) {
-                        model.cancelRunningWork()
-                    } label: {
-                        Label("apps.action.cancel", systemImage: "stop.circle")
-                    }
-                    .accessibilityIdentifier("apps.cancelScan")
-                }
-
-                if model.isScanning {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                }
-            }
-
-            if let errorMessage = model.errorMessage {
-                Section("common.error") {
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
-                        .accessibilityIdentifier("apps.error")
-                }
-            }
-
-            if let snapshot = model.snapshot {
-                Section("common.details") {
-                    LabeledContent("apps.summary.instances", value: "\(snapshot.entries.count)")
-                    LabeledContent("apps.summary.native", value: "\(model.nativeCount)")
-                    LabeledContent("apps.summary.livecontainer", value: "\(model.liveContainerCount)")
-                    LabeledContent(
-                        "apps.summary.backed_up",
-                        value: "\(snapshot.entries.filter(\.hasBackup).count)"
-                    )
-                    LabeledContent("apps.summary.scanned_at") {
-                        Text(snapshot.refreshedAt, format: .dateTime.month().day().hour().minute())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if model.isPartialScan {
-                    Section {
-                        Label("apps.partial_scan", systemImage: "exclamationmark.triangle")
-                            .font(.footnote)
-                            .foregroundStyle(StatusTone.warning.foregroundColor)
-                            .accessibilityIdentifier("apps.partialScan")
-                    }
-                }
-            }
-
-            Section("apps.section.preferences") {
-                Picker("apps.sort_by", selection: $model.sortOption) {
-                    Text("apps.sort.size_desc").tag(AppDirectoryViewModel.SortOption.sizeDescending)
-                    Text("apps.sort.name_asc").tag(AppDirectoryViewModel.SortOption.nameAscending)
-                }
-                .accessibilityIdentifier("apps.sort")
-
-                Picker("apps.source_filter", selection: $model.sourceFilter) {
-                    Text("apps.source.all").tag(AppDirectoryViewModel.SourceFilter.all)
-                    Text("apps.source.native").tag(AppDirectoryViewModel.SourceFilter.native)
-                    Text("apps.source.livecontainer").tag(AppDirectoryViewModel.SourceFilter.liveContainer)
-                }
-                .accessibilityIdentifier("apps.sourceFilter")
-
-                Toggle("apps.filter.only_backed_up", isOn: $model.onlyBackedUp)
-                    .accessibilityIdentifier("apps.onlyBackedUp")
-            }
-
-            Section("common.results") {
-                if model.snapshot == nil {
-                    Text("apps.empty")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else if model.entries.isEmpty {
-                    Text("apps.empty.filtered")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(model.entries) { entry in
-                        Button {
-                            Task { await model.loadDetail(for: entry) }
-                        } label: {
-                            AppDirectoryEntryRow(entry: entry)
-                        }
-                        .buttonStyle(.plain)
-                        // Detail sheet over a running scan would cover
-                        // the scan-failure alert and stick its queue.
-                        .disabled(model.isScanning || model.isLoadingDetail)
-                        .accessibilityIdentifier("apps.entry.\(entry.id)")
-                    }
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .searchable(text: $model.searchText, prompt: Text("apps.search.prompt"))
-        .accessibilityIdentifier("module.detail.appDirectory")
-        .navigationTitle("module.c1.apps")
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: Binding(
-            get: { model.detail },
-            set: { if $0 == nil { model.clearDetail() } }
-        )) { detail in
-            AppInstanceDetailSheet(detail: detail)
-        }
-        // Scan/detail failures alert like every other surface;
-        // scan and detail loads clear errorMessage first, so a
-        // repeat identical failure re-alerts. No auto-scan on
-        // entry, and scan stays disabled without authorization.
-        .onChange(of: model.errorMessage) { _, failure in
-            if let failure { alertFailure = failure }
-        }
-        .failureAlert(message: $alertFailure)
-    }
-}
-
-private struct AppDirectoryEntryRow: View {
-    let entry: AppCatalogEntry
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: entry.instance.origin.isLiveContainer ? "shippingbox.fill" : "app.dashed")
-                .font(.body.weight(.medium))
-                .foregroundStyle(entry.instance.origin.isLiveContainer ? Color.orange : Color.accentColor)
-                .frame(width: 28, height: 28)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(entry.instance.displayName)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                Text(entry.instance.bundleID)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-
-                HStack(spacing: 6) {
-                    StatusBadge(
-                        LocalizedStringKey(
-                            entry.instance.origin.isLiveContainer
-                                ? "apps.origin.livecontainer"
-                                : "apps.origin.native"
-                        ),
-                        tone: entry.instance.origin.isLiveContainer ? .warning : .neutral
-                    )
-                    if let lcName = entry.instance.origin.liveContainerName {
-                        Text(lcName)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(entry.sizeKnown
-                     ? AppSizeFormatter.text(entry.allocatedSizeBytes)
-                     : NSLocalizedString("apps.size.unknown", comment: ""))
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                StatusBadge(
-                    LocalizedStringKey(entry.hasBackup ? "apps.badge.backup" : "apps.badge.no_backup"),
-                    tone: entry.hasBackup ? .positive : .neutral
-                )
-            }
-        }
-        .frame(minHeight: 52)
-        .contentShape(Rectangle())
-    }
-}
-
-private struct AppInstanceDetailSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let detail: AppDirectoryViewModel.InstanceDetail
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("apps.detail.identity") {
-                    if let identity = detail.identity {
-                        Label("apps.detail.identity_ok", systemImage: "checkmark.seal.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(StatusTone.positive.foregroundColor)
-                        LabeledContent("apps.detail.device", value: "\(identity.device)")
-                        LabeledContent("apps.detail.inode", value: "\(identity.inode)")
-                    } else {
-                        Label("apps.detail.identity_failed", systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(StatusTone.warning.foregroundColor)
-                        if let identityError = detail.identityError {
-                            Text(identityError)
-                                .font(.footnote)
-                                .foregroundStyle(.red)
-                                .accessibilityIdentifier("apps.detail.identityError")
-                        }
-                    }
-
-                    LabeledContent("apps.origin.instance", value: detail.entry.instance.instanceID)
-                    LabeledContent("apps.origin.host", value: detail.entry.instance.hostID)
-                    LabeledContent("apps.detail.metadata_source", value: detail.entry.instance.metadataSource.rawValue)
-                    LabeledContent("apps.detail.container_path") {
-                        Text(detail.entry.instance.dataContainerPath)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                            .textSelection(.enabled)
-                    }
-                    if let bundlePath = detail.entry.instance.bundlePath {
-                        LabeledContent("apps.detail.bundle_path") {
-                            Text(bundlePath)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.trailing)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-
-                Section("apps.detail.protected_entries") {
-                    ForEach(detail.entry.instance.protectedEntryNames.sorted(), id: \.self) { name in
-                        Text(name).font(.caption.monospaced())
-                    }
-                    ForEach(detail.entry.instance.standardDataSubdirectories, id: \.self) { dir in
-                        LabeledContent("apps.detail.standard_dirs", value: dir)
-                            .font(.caption)
-                    }
-                }
-
-                if !detail.entry.instance.appGroupPaths.isEmpty {
-                    Section("apps.detail.groups") {
-                        ForEach(detail.entry.instance.appGroupPaths.keys.sorted(), id: \.self) { groupID in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(groupID).font(.caption.monospaced())
-                                if let path = detail.entry.instance.appGroupPaths[groupID] {
-                                    Text(path)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !detail.entry.instance.extensionPaths.isEmpty {
-                    Section("apps.detail.extensions") {
-                        ForEach(detail.entry.instance.extensionPaths, id: \.self) { path in
-                            Text(path).font(.caption.monospaced())
-                        }
-                    }
-                }
-
-                if detail.usage == nil, let usageError = detail.usageError {
-                    Section("apps.detail.usage") {
-                        Text(usageError)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .accessibilityIdentifier("apps.detail.usageError")
-                    }
-                }
-
-                if let usage = detail.usage {
-                    Section("apps.detail.usage") {
-                        LabeledContent("apps.size.allocated", value: AppSizeFormatter.text(usage.totalAllocatedBytes))
-                        LabeledContent("apps.size.logical", value: AppSizeFormatter.text(usage.totalLogicalBytes))
-                        LabeledContent("apps.detail.usage_files", value: "\(usage.totalFiles)")
-                        LabeledContent("apps.detail.usage_dirs", value: "\(usage.totalDirectories)")
-                        LabeledContent("apps.detail.usage_symlinks", value: "\(usage.totalSymlinks)")
-                        LabeledContent("apps.detail.usage_hardlinks", value: "\(usage.hardLinkDuplicatesSkipped)")
-                        LabeledContent("apps.detail.usage_inaccessible", value: "\(usage.inaccessibleCount)")
-                        if !usage.completed {
-                            Text("apps.detail.usage_incomplete")
-                                .font(.footnote)
-                                .foregroundStyle(StatusTone.warning.foregroundColor)
-                        }
-                    }
-
-                    if !usage.largestFiles.isEmpty {
-                        Section("apps.detail.largest") {
-                            ForEach(usage.largestFiles.prefix(10)) { item in
-                                HStack {
-                                    Text(item.name)
-                                        .font(.caption.monospaced())
-                                        .lineLimit(1)
-                                    Spacer(minLength: 8)
-                                    Text(AppSizeFormatter.text(item.allocatedBytes))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("apps.detail.backups") {
-                    if let historyError = detail.historyError {
-                        Text("\(NSLocalizedString("apps.detail.backups_error", comment: "")) \(historyError)")
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    } else if let state = detail.backupState, state.hasBackup {
-                        ForEach(state.records) { record in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(record.name).font(.subheadline.weight(.medium))
-                                Text(record.manifest.created, format: .dateTime)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("\(NSLocalizedString("apps.detail.backup_parts", comment: "")): \(record.manifest.parts.joined(separator: ", "))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                if let reason = record.manifest.reason {
-                                    Text("\(NSLocalizedString("apps.detail.backup_reason", comment: "")): \(reason)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(AppSizeFormatter.text(record.allocatedBytes))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .accessibilityIdentifier("apps.backup.\(record.id)")
-                        }
-                    } else {
-                        Text("apps.detail.backups_empty")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .navigationTitle("apps.detail.title")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("apps.detail.close") { dismiss() }
-                        .accessibilityIdentifier("apps.detail.close")
-                }
-            }
-        }
-    }
-}
-
 // MARK: - Data & Backups
 
 public struct DataBackupModuleView: View {
@@ -521,12 +128,34 @@ public struct DataBackupModuleView: View {
                 }
             }
 
+            if let autoLoadError = model.autoLoadError {
+                Section {
+                    Label(autoLoadError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(StatusTone.warning.foregroundColor)
+                        .accessibilityIdentifier("backup.autoLoadError")
+                }
+            }
+
             if let outcome = model.outcome {
                 Section("common.results") {
                     AppOutcomeRow(outcome: outcome)
                 }
             }
 
+            Section {
+                Picker("backup.operation", selection: Binding(
+                    get: { model.draft.operation },
+                    set: { model.setOperation($0) }
+                )) {
+                    Text("backup.operation.create").tag(DataBackupViewModel.WriteOperation.createBackup)
+                    Text("backup.operation.restore").tag(DataBackupViewModel.WriteOperation.restore)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("backup.operationPicker")
+            }
+
+            if model.draft.operation == .restore {
             Section("backup.section.source") {
                 Button {
                     model.beginSourceSelection()
@@ -648,6 +277,8 @@ public struct DataBackupModuleView: View {
                 }
             }
 
+            }
+
             Section("backup.section.target") {
                 Button {
                     Task { await model.loadInstances() }
@@ -687,20 +318,8 @@ public struct DataBackupModuleView: View {
             }
 
             Section("backup.section.policy") {
-                Picker("backup.operation", selection: Binding(
-                    get: { model.draft.operation },
-                    set: { model.setOperation($0) }
-                )) {
-                    Text("backup.operation.create").tag(DataBackupViewModel.WriteOperation.createBackup)
-                    Text("backup.operation.restore").tag(DataBackupViewModel.WriteOperation.restore)
-                }
-                .accessibilityIdentifier("backup.operationPicker")
-
                 TextField("backup.default_note", text: $model.draft.note)
                     .accessibilityIdentifier("backup.note")
-
-                Toggle("backup.tolerate_changing_source", isOn: $model.draft.tolerateChangingSource)
-                    .accessibilityIdentifier("backup.tolerateChangingSource")
 
                 if model.draft.operation == .restore {
                     Picker("backup.restore_mode", selection: $model.draft.mergeSemantics) {
@@ -712,20 +331,6 @@ public struct DataBackupModuleView: View {
 
                     Toggle("backup.keep_safety", isOn: $model.draft.keepSafetyBackupAfterSuccess)
                         .accessibilityIdentifier("backup.keepSafety")
-
-                    if model.availableGroups.isEmpty {
-                        Text("backup.groups.none")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(model.availableGroups, id: \.self) { groupID in
-                            Toggle(groupID, isOn: Binding(
-                                get: { model.draft.selectedGroups.contains(groupID) },
-                                set: { _ in model.toggleGroup(groupID) }
-                            ))
-                            .accessibilityIdentifier("backup.group.\(groupID)")
-                        }
-                    }
 
                     Button {
                         Task { await model.planRestore() }
@@ -785,8 +390,14 @@ public struct DataBackupModuleView: View {
                 } label: {
                     Label("backup.action.load_history", systemImage: "clock.arrow.circlepath")
                 }
-                .disabled(model.isWorking || model.isApplying || model.targetInstance == nil || model.requiresAuthorization)
+                // Sandbox read only: no privileged acquire, so no
+                // authorization gate on listing existing backups.
+                .disabled(model.isLoadingHistory || model.isApplying || model.targetInstance == nil)
                 .accessibilityIdentifier("backup.loadHistory")
+
+                if model.isLoadingHistory {
+                    ProgressView()
+                }
 
                 if let state = model.backupState {
                     if state.records.isEmpty {
@@ -818,7 +429,18 @@ public struct DataBackupModuleView: View {
                 }
             }
 
+            // Stay visible after a successful recovery (journal
+            // gone, result present) and when the journal probe
+            // itself failed; hiding then would erase the outcome.
+            if model.hasActiveJournal || model.recoveryResult != nil
+                || model.journalErrorMessage != nil {
             Section("backup.section.recovery") {
+                if let journalError = model.journalErrorMessage {
+                    Text(journalError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("backup.journalError")
+                }
                 LabeledContent("backup.journal.none") {
                     StatusBadge(
                         LocalizedStringKey(
@@ -852,16 +474,6 @@ public struct DataBackupModuleView: View {
                 }
             }
 
-            Section("backup.section.local_versions") {
-                NavigationLink(value: AppRoute.versionLibrary(assetID: nil)) {
-                    ModuleRow(
-                        "versions.title",
-                        systemImage: "clock.arrow.circlepath",
-                        tint: .green,
-                        trailingText: "\(container.versions.count)"
-                    )
-                }
-                .accessibilityIdentifier("backup.versionLibrary")
             }
 
             if model.hasModifiedConfiguration || model.plan != nil {
@@ -923,6 +535,14 @@ public struct DataBackupModuleView: View {
         }
         .task {
             await model.refreshJournalState()
+            if model.isAuthorized, model.instances.isEmpty {
+                await model.loadInstances(automatic: true)
+            }
+        }
+        .onChange(of: model.draft.targetInstanceID) { _, targetID in
+            if targetID != nil {
+                Task { await model.loadBackupHistory(automatic: true) }
+            }
         }
         .onChange(of: model.errorMessage) { _, failure in
             if let failure { alertFailure = failure }
@@ -1035,6 +655,15 @@ public struct CleanerModuleView: View {
                 }
             }
 
+            if let autoLoadError = model.autoLoadError {
+                Section {
+                    Label(autoLoadError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(StatusTone.warning.foregroundColor)
+                        .accessibilityIdentifier("cleaner.autoLoadError")
+                }
+            }
+
             if let outcome = model.outcome {
                 Section("common.results") {
                     CleanerOutcomeRow(outcome: outcome)
@@ -1043,7 +672,7 @@ public struct CleanerModuleView: View {
 
             Section("cleaner.section.device_scope") {
                 Toggle("cleaner.include_crash_logs", isOn: $model.draft.includeCrashLogs)
-                    .disabled(crashLogToggleDisabled)
+                    .disabled(crashLogToggleDisabled || model.isScanning || model.isApplying)
                     .accessibilityIdentifier("cleaner.includeCrashLogs")
                 if case .unavailable(let reason) = model.crashLogAvailability {
                     Text(String(
@@ -1054,37 +683,20 @@ public struct CleanerModuleView: View {
                     .foregroundStyle(StatusTone.warning.foregroundColor)
                     .accessibilityIdentifier("cleaner.crashLogsUnavailable")
                 }
-
-                Picker("cleaner.minimum_bytes", selection: $model.draft.minimumDisplayBytes) {
-                    Text("cleaner.minimum_bytes.none").tag(UInt64(0))
-                    Text("≥ 1 MB").tag(UInt64(1_048_576))
-                    Text("≥ 10 MB").tag(UInt64(10_485_760))
-                    Text("≥ 50 MB").tag(UInt64(52_428_800))
-                }
-                .accessibilityIdentifier("cleaner.minimumBytes")
-
-                Button {
-                    Task { await model.scan() }
-                } label: {
-                    Label(
-                        LocalizedStringKey(
-                            model.report == nil ? "cleaner.action.scan" : "cleaner.action.rescan"
-                        ),
-                        systemImage: "magnifyingglass"
-                    )
-                }
-                .disabled(model.isScanning || model.isApplying || model.requiresAuthorization)
-                .accessibilityIdentifier("cleaner.scan")
-
                 if model.isScanning {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                    Button(role: .destructive) {
-                        model.cancelRunningWork()
-                    } label: {
-                        Label("cleaner.action.cancel", systemImage: "stop.circle")
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("cleaner.scanning")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(role: .destructive) {
+                            model.cancelRunningWork()
+                        } label: {
+                            Text("cleaner.action.cancel")
+                        }
+                        .accessibilityIdentifier("cleaner.cancelScan")
                     }
-                    .accessibilityIdentifier("cleaner.cancelScan")
                 }
             }
 
@@ -1097,24 +709,13 @@ public struct CleanerModuleView: View {
                 }
             }
 
-            if !model.knownBundleIDs.isEmpty {
-                Section("cleaner.exclusions") {
-                    ForEach(model.knownBundleIDs, id: \.self) { bundleID in
-                        Toggle(bundleID, isOn: Binding(
-                            get: { !model.isBundleExcluded(bundleID) },
-                            set: { _ in model.toggleExcludedBundle(bundleID) }
-                        ))
-                        .accessibilityIdentifier("cleaner.exclude.\(bundleID)")
-                    }
-                }
-            }
-
             if let report = model.report {
                 Section("cleaner.scan.summary") {
-                    LabeledContent("cleaner.scan.summary", value: "\(report.checkedContainers)")
-                    LabeledContent("cleaner.scan.limited", value: "\(report.limitedContainers)")
-                    LabeledContent("cleaner.scan.excluded", value: "\(report.excludedCount)")
                     LabeledContent("cleaner.scan.reclaimable", value: AppSizeFormatter.text(report.totalReclaimableAllocatedBytes))
+                    LabeledContent("cleaner.scan.summary", value: "\(report.checkedContainers)")
+                    if report.limitedContainers > 0 {
+                        LabeledContent("cleaner.scan.limited", value: "\(report.limitedContainers)")
+                    }
                     if report.cancelled {
                         Text("cleaner.scan.cancelled")
                             .font(.footnote)
@@ -1131,7 +732,14 @@ public struct CleanerModuleView: View {
             }
 
             Section("cleaner.section.results") {
-                if model.report == nil {
+                if model.report == nil && model.isScanning {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("cleaner.scanning")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if model.report == nil {
                     Text("cleaner.empty")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -1153,27 +761,27 @@ public struct CleanerModuleView: View {
             }
 
             if !model.entries.isEmpty {
-                Section("cleaner.dryrun.title") {
-                    LabeledContent("cleaner.dryrun.entries", value: "\(model.selectedEntries.count)")
-                    LabeledContent("cleaner.dryrun.allocated", value: AppSizeFormatter.text(model.dryRunAllocatedBytes))
-                    LabeledContent("cleaner.dryrun.logical", value: AppSizeFormatter.text(model.dryRunLogicalBytes))
-                    Text("cleaner.dryrun.footer")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    Button {
-                        model.selectAllSelectable()
-                    } label: {
-                        Label("cleaner.action.select_all", systemImage: "checkmark.circle")
+                Section {
+                    LabeledContent(
+                        "cleaner.dryrun.entries",
+                        value: "\(model.selectedEntries.count) · \(AppSizeFormatter.text(model.dryRunAllocatedBytes))"
+                    )
+                    HStack {
+                        // Two buttons in one List row: without
+                        // .borderless the whole row is one tap
+                        // target and both actions fire together.
+                        Button("cleaner.action.select_all") {
+                            model.selectAllSelectable()
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("cleaner.selectAll")
+                        Spacer()
+                        Button("cleaner.action.clear_selection", role: .destructive) {
+                            model.clearSelection()
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("cleaner.clearSelection")
                     }
-                    .accessibilityIdentifier("cleaner.selectAll")
-
-                    Button(role: .destructive) {
-                        model.clearSelection()
-                    } label: {
-                        Label("cleaner.action.clear_selection", systemImage: "xmark.circle")
-                    }
-                    .accessibilityIdentifier("cleaner.clearSelection")
                 }
             }
 
@@ -1230,12 +838,15 @@ public struct CleanerModuleView: View {
         }
         .listStyle(.insetGrouped)
         .accessibilityIdentifier("module.detail.cleaner")
-        .task { await model.refreshCrashLogAvailability() }
+        // Structured: leaving cancels; route change re-runs.
+        .task(id: SystemAccessRouteStore.shared.route) {
+            await model.scanIfNeeded()
+        }
         .navigationTitle("module.c3.cleaner")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if model.hasPendingWrite || model.hasModifiedConfiguration {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if model.hasPendingWrite {
                     Button(LocalizedStringKey(
                         model.outcome?.isFailure == true ? "cleaner.action.retry_apply" : "cleaner.action.apply"
                     )) {
@@ -1246,6 +857,19 @@ public struct CleanerModuleView: View {
                         || alertFailure != nil)
                     .accessibilityIdentifier("cleaner.apply")
                 }
+                // Manual rescan, WQFiles-style text button. Auto-scan
+                // on entry covers the first pass (5-minute cache).
+                Button {
+                    Task { await model.scan() }
+                } label: {
+                    if model.isScanning {
+                        ProgressView()
+                    } else {
+                        Text("cleaner.action.scan")
+                    }
+                }
+                .disabled(model.isScanning || model.isApplying || model.requiresAuthorization)
+                .accessibilityIdentifier("cleaner.scan")
             }
         }
         .confirmationDialog(
