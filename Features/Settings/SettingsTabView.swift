@@ -21,8 +21,8 @@ public struct SettingsTabView: View {
     }
 
     private var appVersionString: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.2"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.3"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "5"
         return "\(short) (\(build))"
     }
 
@@ -225,12 +225,13 @@ public struct SettingsTabView: View {
 
                 // The scan outcome belongs on the page where it was
                 // tapped, not only on Home.
-                if let error = container.lastErrorMessage {
+                ForEach(container.displayErrorMessages, id: \.self) { error in
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
                         .foregroundStyle(.red)
                         .accessibilityIdentifier("settings.recoveryScanError")
-                } else if !container.blockedJournals.isEmpty {
+                }
+                if !container.blockedJournals.isEmpty {
                     Label(
                         String(
                             format: NSLocalizedString("settings.recovery.blocked_format", comment: ""),
