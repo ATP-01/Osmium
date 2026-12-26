@@ -1,6 +1,5 @@
 /* Tabs */
 "tab.home" = "Home";
-"tab.files" = "Files";
 "tab.personalization" = "Personalization";
 "tab.toolbox" = "Toolbox";
 "tab.settings" = "Settings";
@@ -17,6 +16,32 @@
 "common.operation_failed" = "Operation Failed";
 "common.ok" = "OK";
 "common.refresh" = "Refresh";
+"home_icons.import.dropped_busy" = "The page was busy, so that import was dropped. Please pick the image again.";
+"home_icons.import.busy_retry" = "The page is busy right now. Please try importing again in a moment.";
+"wallet.face.current" = "Current card face";
+"wallet.face.loading" = "Reading card face";
+"wallet.face.unavailable" = "Card face preview unavailable";
+"wallet.face.cannot_preview" = "Cannot preview this card face";
+"wallet.card.tail_format" = "Tail %@";
+"wallet.error.card_changed_rescan" = "Card changed. Please scan again.";
+"wallet.face.no_static_file" = "This card has no static card-face file.";
+"wallet.error.face_changed_reload" = "Card face changed while reading. Please reload.";
+"wallet.error.no_replaceable_face" = "This card has no replaceable card face.";
+"wallet.error.original_face_oversize" = "Original card face is too large to restore.";
+"wallet.face.before" = "Before";
+"wallet.face.main_format" = "Main %lld \u00d7 %lld \u00b7 %lld artwork files";
+"wallet.error.photo_read_failed" = "Could not read the photo.";
+"wallet.error.photo_too_large" = "Photo exceeds 32 MB. Please choose another.";
+"wallet.notice.no_readable_cards" = "No readable cards.";
+"wallet.notice.thumbnail_failed_format" = "Card-face thumbnails failed to load: %@";
+"wallet.error.cache_oversize" = "Wallet cache file is oversize or changed. Please scan again.";
+"wallet.card.id_format" = "ID …%@";
+"wallet.card.updated_format" = "Updated %@";
+"wallpapers.carplay.empty" = "You have not used CarPlay wallpapers yet, so there are no slots. Connect to a car and set a wallpaper once, and slots will appear here.";
+"audio.capture.realtime_unavailable_title" = "Real-time capture (currently unavailable)";
+"media.apply.hint_no_changes" = "No changes yet. Make a change and Apply (top right) will light up.";
+"appearance.apply.hint_blocked" = "Cannot apply yet: the page is still loading, access is unavailable, a selection is incomplete, or there is no target to apply to. Apply lights up once that is resolved.";
+"tweaks.apply.hint_blocked" = "Cannot apply yet: the page has not finished loading or access is unavailable.";
 "common.revert" = "Revert";
 "common.save" = "Save";
 "common.see_all" = "See All";
@@ -29,10 +54,6 @@
 
 /* Sidebar & Home */
 "sidebar.status" = "Status";
-"home.section.device_storage" = "Device & Storage";
-"home.section.quick_actions" = "Quick Actions";
-"home.section.active_tasks" = "Active Tasks";
-"home.section.recent_files" = "Recent Files";
 "home.device" = "Device";
 "home.system" = "System";
 "home.app_group" = "App Group";
@@ -40,11 +61,6 @@
 "home.available_space" = "Available Space";
 "home.documents_usage" = "Documents";
 "home.documents_summary_format" = "%d files · %d folders · %@";
-"home.action.browse_documents" = "Open File Manager";
-"home.action.browse_documents.subtitle" = "Browse, edit, and organize local Documents";
-"home.action.new_text_file" = "New Text File";
-"home.action.new_text_file.subtitle" = "Create and edit a text file in Documents";
-"home.action.storage_analysis.subtitle" = "Inspect disk capacity and workspace usage";
 
 /* Files */
 "files.section.items" = "Items";
@@ -1069,7 +1085,7 @@
 "config.import.bytes" = "Bytes";
 "config.section.options" = "Import Options";
 "config.footer.options" = "Options are page-local and only take effect when you tap Apply.";
-"config.option.status_bar_archive" = "Keep status bar archive flags";
+"config.option.status_bar_archive" = "Keep status bar settings flags";
 "config.option.replace_presets" = "Replace existing status presets";
 "config.option.restrict_facet" = "Restrict active Facet preferences";
 "config.migration_id" = "Migration ID (optional)";
@@ -1264,12 +1280,12 @@
 "tweaks.carrier_signal_and_icons" = "Carrier, signal, and icons";
 "tweaks.appearance" = "Appearance";
 "tweaks.status_bar_and_appearance" = "Status Bar and Appearance";
-"tweaks.status_bar_archive_ios_27_or_later" = "Status Bar Archive · iOS 27 or later";
+"tweaks.status_bar_archive_ios_27_or_later" = "Status bar settings · iOS 27 or later";
 "tweaks.classic_status_bar" = "Classic Status Bar";
-"tweaks.status.replace_warning" = "Only recognized fields are shown. Applying changes replaces the entire override file.";
-"tweaks.remove_current_override_file" = "Remove current override file";
-"tweaks.status.removal_warning" = "Restart the device after removal. Do not reload the Home Screen separately.";
-"tweaks.status.absent" = "There is no status bar override file on this device.";
+"tweaks.status.replace_warning" = "Only recognized fields are shown. Applying changes replaces the whole status bar setup.";
+"tweaks.remove_current_override_file" = "Restore system default status bar";
+"tweaks.status.removal_warning" = "Restart the device after restoring defaults. Do not reload the Home Screen separately.";
+"tweaks.status.absent" = "Everything is at system defaults.";
 "tweaks.delete" = "Delete";
 "tweaks.preset_name" = "Preset name";
 "tweaks.add_current_settings_as_a_preset" = "Add current settings as a preset";
@@ -1441,6 +1457,7 @@
 "editor.action.copied" = "Copied";
 "editor.action.copy_content_failed" = "This file is not copyable text (binary or too large). Copy the path instead.";
 "editor.action.copy_content_dirty" = "Copy Content (apply unsaved changes first)";
+"editor.dirty_navigation_blocked" = "This tab has unsaved edits. Apply or discard them before leaving the editor.";
 "editor.close.title" = "Unsaved Edits";
 "editor.close.message" = "This page has edits that have not been applied to the file.";
 "editor.close.discard" = "Discard & Close";
@@ -1749,9 +1766,15 @@
 "home_icons.icon.pick_app" = "Pick App";
 "home_icons.icon.pick_app.placeholder" = "Choose an installed app";
 "home_icons.action.import_image" = "Import Icon Image";
+"home_icons.import.source.title" = "Import Icon Image From";
+"home_icons.import.source.photos" = "Photo Library";
+"home_icons.import.source.files" = "Files";
+"home_icons.import.photo_name" = "Photo Library Image";
+"home_icons.import.batch_cancelled" = "Import cancelled: staged %lld of %lld, the rest were not processed.";
+"home_icons.import.batch_progress" = "Importing icons %lld/%lld\u2026";
 "home_icons.action.stage_icon" = "Stage Icon";
 "home_icons.action.import_batch" = "Import PNG Batch (Match By Bundle ID)";
-"home_icons.icon.unmatched" = "Not matched to a bundle ID: %@";
+"home_icons.icon.unmatched" = "Not imported (unmatched, oversized, duplicate, or unreadable): %@";
 "home_icons.icon.empty_draft" = "No staged icons. Import an image and stage it to build the draft.";
 "home_icons.icon.empty_records" = "No themed icons are currently applied.";
 "home_icons.icon.applied" = "%d icon(s) written and verified.";
@@ -1805,6 +1828,7 @@
 "wallpapers.carplay.action.restore_slot" = "Restore Slot";
 "wallpapers.carplay.action.restore_all" = "Restore All Slots";
 "wallpapers.carplay.need_image" = "Import an image before previewing or applying.";
+"wallpapers.carplay.invalid_image" = "That file is not a readable image.";
 "wallpapers.carplay.need_slot" = "Choose a target slot.";
 "wallpapers.carplay.slot.summary" = "%@, %d x %d, %@";
 "wallpapers.carplay.scanned" = "Scanned %d CarPlay slot(s).";
