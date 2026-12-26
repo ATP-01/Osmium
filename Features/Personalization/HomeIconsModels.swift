@@ -164,7 +164,9 @@ final class HomeLayoutModel {
             draft = baseline
             invalidatePool()
         } catch {
-            failure = appearanceErrorText(error)
+            if !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
         }
     }
 
@@ -210,7 +212,9 @@ final class HomeLayoutModel {
             return true
         } catch {
             pool = []
-            failure = appearanceErrorText(error)
+            if !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
             return false
         }
     }
@@ -230,6 +234,9 @@ final class HomeLayoutModel {
         }
         busy = true
         defer { busy = false }
+        // Clear first so an identical repeat failure re-alerts
+        // instead of coalescing into the previous value.
+        failure = nil
         guard await reloadPool() else { return }
         guard selectionProblem == nil else {
             failure = selectionProblem
@@ -263,6 +270,7 @@ final class HomeLayoutModel {
         }
         busy = true
         defer { busy = false }
+        failure = nil
         guard await reloadPool() else { return }
         if let problem = selectionProblem ?? conservationProblem {
             previewPages = []
@@ -275,7 +283,9 @@ final class HomeLayoutModel {
             failure = nil
         } catch {
             previewPages = []
-            failure = appearanceErrorText(error)
+            if !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
         }
     }
 
@@ -390,6 +400,9 @@ final class HomeLayoutModel {
         }
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             let plan = try makePlan()
             let receipt = try await services.layout.applyPlan(plan)
@@ -406,15 +419,18 @@ final class HomeLayoutModel {
                 receipt.appCount,
                 receipt.widgetCount
             )
+        } catch is CancellationError {
+            // The draft is intentionally left untouched so the user can retry or discard it.
+            wasCancelled = true
         } catch {
             // The draft is intentionally left untouched so the user can retry or discard it.
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             invalidatePool()
             message = pendingMessage
         }
@@ -428,6 +444,9 @@ final class HomeLayoutModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             let snapshot = try await services.layout.saveSnapshot(name: name)
             let list = try await services.layout.listSnapshots()
@@ -435,14 +454,16 @@ final class HomeLayoutModel {
                 throw AppearanceVerifyFailure.snapshotMissing
             }
             pendingMessage = appearanceString("home_icons.snapshot.saved", snapshot.name)
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
@@ -459,6 +480,9 @@ final class HomeLayoutModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             let receipt = try await services.layout.restoreSnapshot(id)
             let reread = try await services.rereadSpringBoardIconStateDigest()
@@ -469,14 +493,16 @@ final class HomeLayoutModel {
             baseline = HomeLayoutDraft()
             draft = baseline
             pendingMessage = appearanceString("home_icons.snapshot.restored")
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             invalidatePool()
             message = pendingMessage
         }
@@ -490,6 +516,9 @@ final class HomeLayoutModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             try await services.layout.deleteSnapshot(id)
             let list = try await services.layout.listSnapshots()
@@ -497,14 +526,16 @@ final class HomeLayoutModel {
                 throw AppearanceVerifyFailure.snapshotStillPresent
             }
             pendingMessage = appearanceString("home_icons.snapshot.deleted")
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
@@ -521,6 +552,9 @@ final class HomeLayoutModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             let receipt = try await services.layout.restoreOriginal()
             let reread = try await services.rereadSpringBoardIconStateDigest()
@@ -531,14 +565,16 @@ final class HomeLayoutModel {
             baseline = HomeLayoutDraft()
             draft = baseline
             pendingMessage = appearanceString("home_icons.restored_original")
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             invalidatePool()
             message = pendingMessage
         }
@@ -546,7 +582,7 @@ final class HomeLayoutModel {
 
     /// Re-reads the live pages and snapshot index. A reload failure never hides the outcome of
     /// the device write that preceded it.
-    private func reloadAfterWrite() async {
+    private func reloadAfterWrite(suppressFailure: Bool = false) async {
         guard let services else { return }
         do {
             pages = try await services.layout.scanPages()
@@ -554,7 +590,9 @@ final class HomeLayoutModel {
             hasOriginalBaseline = await services.layout.hasOriginalBaseline()
             loaded = true
         } catch {
-            if failure == nil { failure = appearanceErrorText(error) }
+            if !suppressFailure, failure == nil, !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
         }
     }
 

@@ -46,6 +46,7 @@ public struct HomeIconsModuleView: View {
                 snapshotsSection
                 IconThemeSection(
                     model: iconModel,
+                    externallyBusy: layoutModel.busy,
                     restoreMode: $iconRestoreMode,
                     onImportSingle: { importingSingle = true },
                     onImportBatch: { importingBatch = true },
@@ -65,6 +66,7 @@ public struct HomeIconsModuleView: View {
             canApply: canApply,
             failure: feedbackFailure,
             message: feedbackMessage,
+            alertPending: alertFailure != nil,
             onApply: {
                 Task {
                     if layoutModel.dirty {
@@ -437,6 +439,11 @@ public struct HomeIconsModuleView: View {
 
 private struct IconThemeSection: View {
     let model: IconThemeModel
+    /// Layout operation in flight: opening an importer/dialog now
+    /// would cover the layout-failure alert and stick its queue,
+    /// so presentation controls wait for both models.
+    let externallyBusy: Bool
+    private var busy: Bool { model.busy || externallyBusy }
     @Binding var restoreMode: IconThemeRestoreMode
     let onImportSingle: () -> Void
     let onImportBatch: () -> Void
@@ -464,7 +471,7 @@ private struct IconThemeSection: View {
                             Text(app.displayName).tag(app.bundleID)
                         }
                     }
-                    .disabled(model.busy)
+                    .disabled(busy)
                     .accessibilityIdentifier("homeIcons.icon.appPicker")
                 }
 
@@ -482,7 +489,7 @@ private struct IconThemeSection: View {
                     Text("home_icons.original.hide_in_place").tag(true)
                     Text("home_icons.original.keep_last_page").tag(false)
                 }
-                .disabled(model.busy)
+                .disabled(busy)
                 .accessibilityIdentifier("homeIcons.icon.hideOriginal")
 
                 Button {
@@ -490,7 +497,7 @@ private struct IconThemeSection: View {
                 } label: {
                     Label("home_icons.action.import_image", systemImage: "photo")
                 }
-                .disabled(model.busy)
+                .disabled(busy)
                 .accessibilityIdentifier("homeIcons.icon.import")
 
                 if let pendingImage = model.pendingImage {
@@ -514,7 +521,7 @@ private struct IconThemeSection: View {
                 } label: {
                     Label("home_icons.action.stage_icon", systemImage: "plus.circle")
                 }
-                .disabled(model.busy || model.pendingImage == nil || bundleID.isEmpty || displayName.isEmpty)
+                .disabled(busy || model.pendingImage == nil || bundleID.isEmpty || displayName.isEmpty)
                 .accessibilityIdentifier("homeIcons.icon.stage")
 
                 Button {
@@ -522,7 +529,7 @@ private struct IconThemeSection: View {
                 } label: {
                     Label("home_icons.action.import_batch", systemImage: "square.stack.3d.up")
                 }
-                .disabled(model.busy)
+                .disabled(busy)
                 .accessibilityIdentifier("homeIcons.icon.importBatch")
 
                 if !model.unmatchedNames.isEmpty {
@@ -560,7 +567,7 @@ private struct IconThemeSection: View {
                                     set: { model.rename(item, to: $0) }
                                 )
                             )
-                            .disabled(model.busy)
+                            .disabled(busy)
                             .accessibilityIdentifier("homeIcons.icon.draftTitle.\(item.bundleID)")
                             Text(item.bundleID).font(.caption).foregroundStyle(.secondary)
                         }
@@ -602,7 +609,7 @@ private struct IconThemeSection: View {
                             Label("common.revert", systemImage: "arrow.uturn.backward")
                         }
                         .buttonStyle(.borderless)
-                        .disabled(model.busy)
+                        .disabled(busy)
                         .accessibilityIdentifier("homeIcons.icon.restore.\(record.bundleID)")
                     }
                 }
@@ -611,7 +618,7 @@ private struct IconThemeSection: View {
                     Text("home_icons.icon.restore_mode.original").tag(IconThemeRestoreMode.originalLayout)
                     Text("home_icons.icon.restore_mode.preserve").tag(IconThemeRestoreMode.removeClipsPreservingCurrentLayout)
                 }
-                .disabled(model.busy)
+                .disabled(busy)
                 .accessibilityIdentifier("homeIcons.icon.restoreMode")
 
                 Button(role: .destructive) {
@@ -620,7 +627,7 @@ private struct IconThemeSection: View {
                     Label("home_icons.action.restore_all_icons", systemImage: "arrow.counterclockwise")
                 }
                 .disabled(
-                    model.busy || model.records.isEmpty
+                    busy || model.records.isEmpty
                         || (restoreMode == .originalLayout && !model.hasOriginalBackup)
                 )
                 .accessibilityIdentifier("homeIcons.icon.restoreAll")

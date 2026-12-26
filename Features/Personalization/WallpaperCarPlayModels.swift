@@ -55,19 +55,24 @@ final class WallpaperPackageModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             let before = Set(packs.map(\.id))
             let list = try await services.wallpapers.importWallpaperArchive(at: url, id: UUID())
             let added = list.filter { !before.contains($0.id) }
             pendingMessage = appearanceString("wallpapers.pack.imported", added.count)
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
@@ -84,6 +89,9 @@ final class WallpaperPackageModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             let receipt = try await services.wallpapers.applyWallpaper(id: pack.id)
             for relative in receipt.installedRelatives {
@@ -100,14 +108,16 @@ final class WallpaperPackageModel {
                 receipt.pack.name,
                 receipt.installedRelatives.count
             ) + " " + appearanceString("wallpapers.pack.provider_hint")
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
@@ -125,18 +135,23 @@ final class WallpaperPackageModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             try await services.wallpapers.deleteImportedWallpaper(id: pack.id)
             pendingMessage = appearanceString("wallpapers.pack.deleted_local", pack.name)
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
-        if pendingFailure == nil { previews[pack.id] = nil }
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
+        if pendingFailure == nil, !wasCancelled { previews[pack.id] = nil }
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
@@ -154,19 +169,24 @@ final class WallpaperPackageModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             _ = try await services.wallpapers.removeWallpaper(id: pack.id)
             pendingMessage = appearanceString("wallpapers.pack.uninstalled", pack.name)
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
         // The local package (and its preview) survives uninstall; only the
         // installed descriptors were removed.
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
@@ -183,24 +203,29 @@ final class WallpaperPackageModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             _ = try await services.wallpapers.restoreOriginalWallpapers()
             pendingMessage = appearanceString("wallpapers.restored_original")
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
 
     /// Re-reads the local wallpaper library. A reload failure never hides the outcome of the
     /// device write that preceded it.
-    private func reloadAfterWrite() async {
+    private func reloadAfterWrite(suppressFailure: Bool = false) async {
         guard let services else { return }
         do {
             let list = try await services.wallpapers.listWallpapers()
@@ -215,7 +240,9 @@ final class WallpaperPackageModel {
             previews = loadedPreviews
             loaded = true
         } catch {
-            if failure == nil { failure = appearanceErrorText(error) }
+            if !suppressFailure, failure == nil, !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
         }
     }
 }
@@ -319,7 +346,9 @@ final class WallpaperVideoModel {
                 try bounds.validateDuration(duration)
                 draft.clips.append(WallpaperVideoDraftItem(url: url, duration: duration))
             } catch {
-                pendingFailure = appearanceErrorText(error)
+                if !(error is CancellationError) {
+                    pendingFailure = appearanceErrorText(error)
+                }
                 deleteImportedClipFiles(Array(urls[index...]))
                 break
             }
@@ -362,7 +391,9 @@ final class WallpaperVideoModel {
         do {
             try WallpaperVideoEngine.validateBatch(specs, bounds: bounds)
         } catch {
-            failure = appearanceErrorText(error)
+            if !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
             return nil
         }
 
@@ -408,7 +439,9 @@ final class WallpaperVideoModel {
             message = appearanceString("wallpapers.video.generated", specs.count)
             return packID
         } catch {
-            failure = appearanceErrorText(error)
+            if !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
             return nil
         }
     }
@@ -450,6 +483,9 @@ final class WallpaperVideoModel {
         }
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             let receipt = try await services.wallpapers.applyWallpaper(id: packID)
             for relative in receipt.installedRelatives {
@@ -462,6 +498,8 @@ final class WallpaperVideoModel {
                 receipt.pack.name,
                 receipt.installedRelatives.count
             )
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
@@ -470,7 +508,7 @@ final class WallpaperVideoModel {
             // The clip draft is kept so the user can retry or discard it.
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             let clipURLs = draft.clips.map(\.url)
             draft = WallpaperVideoDraft()
             generatedPackID = nil
@@ -594,7 +632,7 @@ final class CarPlayModel {
         failure = nil
         message = nil
         await reloadAfterWrite()
-        if failure == nil {
+        if failure == nil, !Task.isCancelled {
             message = appearanceString("wallpapers.carplay.scanned", slots.count)
         }
     }
@@ -629,7 +667,9 @@ final class CarPlayModel {
                 order: draft.order
             )
         } catch {
-            failure = appearanceErrorText(error)
+            if !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
         }
     }
 
@@ -662,7 +702,9 @@ final class CarPlayModel {
             }
             previews = rendered
         } catch {
-            failure = appearanceErrorText(error)
+            if !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
         }
     }
 
@@ -688,6 +730,9 @@ final class CarPlayModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             let receipt: CarPlayBatchApplyReceipt
             if let pendingVerification {
@@ -719,15 +764,18 @@ final class CarPlayModel {
         } catch AppearanceError.unrecognizedCPBitmap(let code) {
             pendingVerification = nil
             pendingFailure = appearanceErrorText(AppearanceError.unrecognizedCPBitmap(code))
+        } catch is CancellationError {
+            // A committed batch is only reread after a transient verification failure.
+            wasCancelled = true
         } catch {
             // A committed batch is only reread after a transient verification failure.
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
             pendingVerification = nil
             draft.imageData = nil
@@ -748,6 +796,9 @@ final class CarPlayModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             try await services.carPlay.restore(slotFileName: fileName)
             let refreshed = try await services.carPlay.listSlots()
@@ -755,14 +806,16 @@ final class CarPlayModel {
                 throw AppearanceVerifyFailure.slotBackupStillPresent(fileName)
             }
             pendingMessage = appearanceString("wallpapers.carplay.restored_slot", fileName)
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
@@ -779,30 +832,37 @@ final class CarPlayModel {
         message = nil
         var pendingMessage: String?
         var pendingFailure: String?
+        // Cancellation is neither failure nor success: it must not
+        // alert, and must not run the success branch either.
+        var wasCancelled = false
         do {
             let count = try await services.carPlay.restoreAll()
             pendingMessage = appearanceString("wallpapers.carplay.restored_all", count)
+        } catch is CancellationError {
+            wasCancelled = true
         } catch {
             pendingFailure = appearanceErrorText(error)
         }
-        await reloadAfterWrite()
+        await reloadAfterWrite(suppressFailure: wasCancelled || pendingFailure != nil)
         if let pendingFailure {
             failure = pendingFailure
             message = nil
-        } else {
+        } else if !wasCancelled {
             message = pendingMessage
         }
     }
 
     /// Re-reads the CarPlay slot list after a device write. A reload failure never hides the
     /// outcome of the write itself.
-    private func reloadAfterWrite() async {
+    private func reloadAfterWrite(suppressFailure: Bool = false) async {
         guard let services else { return }
         do {
             slots = try await services.carPlay.listSlots()
             loaded = true
         } catch {
-            if failure == nil { failure = appearanceErrorText(error) }
+            if !suppressFailure, failure == nil, !(error is CancellationError) {
+                failure = appearanceErrorText(error)
+            }
         }
     }
 }

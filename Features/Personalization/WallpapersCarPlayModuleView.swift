@@ -19,6 +19,9 @@ public struct WallpapersCarPlayModuleView: View {
     @State private var confirmRestoreAllSlots = false
     @State private var pendingSlotRestore: String?
     @State private var alertFailure: String?
+    /// Importer copy phase before the model turns busy: controls
+    /// stay disabled so no dialog opens over the copy failure.
+    @State private var importCopying = false
 
     public init(services: AppearanceServices?) {
         _packageModel = State(initialValue: WallpaperPackageModel(services: services))
@@ -26,7 +29,7 @@ public struct WallpapersCarPlayModuleView: View {
         _carPlayModel = State(initialValue: CarPlayModel(services: services))
     }
 
-    private var busy: Bool { packageModel.busy || videoModel.busy || carPlayModel.busy }
+    private var busy: Bool { importCopying || packageModel.busy || videoModel.busy || carPlayModel.busy }
 
     private var dirty: Bool { videoModel.dirty || carPlayModel.dirty }
 
@@ -69,6 +72,7 @@ public struct WallpapersCarPlayModuleView: View {
             canApply: canApply,
             failure: feedbackFailure,
             message: feedbackMessage,
+            alertPending: alertFailure != nil,
             onApply: {
                 Task {
                     if videoModel.dirty {
@@ -127,7 +131,9 @@ public struct WallpapersCarPlayModuleView: View {
         .failureAlert(message: $alertFailure)
         .fileImporter(isPresented: $importingPack, allowedContentTypes: [.zip, .data]) { result in
             importFailure = nil
+            importCopying = true
             Task {
+                defer { importCopying = false }
                 guard let services = packageModel.services else { return }
                 do {
                     let directory = services.storageDirectory
@@ -149,7 +155,9 @@ public struct WallpapersCarPlayModuleView: View {
         }
         .fileImporter(isPresented: $importingVideo, allowedContentTypes: [.movie, .video], allowsMultipleSelection: true) { result in
             importFailure = nil
+            importCopying = true
             Task {
+                defer { importCopying = false }
                 guard let services = packageModel.services else { return }
                 do {
                     let directory = services.storageDirectory
