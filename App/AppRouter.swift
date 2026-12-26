@@ -67,6 +67,7 @@ public enum AppRoute: Hashable, Sendable {
     case writeValidationWorkspace
     case writeValidationFile(relativePath: String)
     case taskCenter
+    case systemLog
     case taskDetail(taskID: UUID)
     case versionLibrary(assetID: String?)
     case versionDetail(versionID: UUID)

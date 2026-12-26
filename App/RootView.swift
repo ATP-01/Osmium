@@ -213,6 +213,8 @@ private struct TabNavigationHost: View {
             WriteValidationEditorView(relativePath: relativePath, container: container, router: router)
         case .taskCenter:
             TaskCenterView(container: container, router: router)
+        case .systemLog:
+            SystemLogView(documentsRootURL: container.documentsRootURL)
         case .taskDetail(let taskID):
             TaskDetailView(taskID: taskID, container: container)
         case .versionLibrary(let assetID):

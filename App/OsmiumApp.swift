@@ -7,6 +7,9 @@ public struct OsmiumApp: App {
     @AppStorage("osmium.appearance") private var appearanceRaw: String = AppAppearance.system.rawValue
 
     public init() {
+        // Segment the cumulative bridge log by session before any
+        // probe writes into it.
+        SystemLogFile.appendSessionHeaderOnce()
         _container = State(initialValue: Self.makeContainer())
     }
 
