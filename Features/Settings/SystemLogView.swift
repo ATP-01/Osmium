@@ -95,7 +95,9 @@ enum SystemLogFile {
     /// False when the old log could not be removed or the fresh
     /// header could not be written: clear must never fake success.
     @discardableResult
-    static func clear(at url: URL) -> Bool {
+    static func clear(
+        at url: URL, isSessionLog: Bool = true
+    ) -> Bool {
         if FileManager.default.fileExists(atPath: url.path) {
             do {
                 try FileManager.default.removeItem(at: url)
@@ -103,7 +105,17 @@ enum SystemLogFile {
                 return false
             }
         }
-        return appendSessionHeader(to: url)
+        let written = appendSessionHeader(to: url)
+        if written, isSessionLog {
+            // The fresh segment already carries this session's
+            // header: latch so a later appendSessionHeaderOnce
+            // retry (launch appends having failed) does not drop a
+            // second header mid-segment.
+            headerLock.lock()
+            headerWritten = true
+            headerLock.unlock()
+        }
+        return written
     }
 
     struct TailScan: Sendable {
@@ -112,6 +124,9 @@ enum SystemLogFile {
         var totalLines: Int
         var renderedLines: Int
         var byteTruncated: Bool
+        /// Open/read failed on a file that exists: the text (if
+        /// any) is partial and must not pose as complete/missing.
+        var readFailed: Bool = false
     }
 
     /// Chunked scan: count every line but retain only the tail.
@@ -124,8 +139,10 @@ enum SystemLogFile {
         url: URL, lineCap: Int, byteCap: Int = 8_388_608
     ) -> TailScan {
         guard let handle = try? FileHandle(forReadingFrom: url) else {
-            return TailScan(exists: false, text: "", totalLines: 0,
-                            renderedLines: 0, byteTruncated: false)
+            let exists = FileManager.default.fileExists(atPath: url.path)
+            return TailScan(exists: exists, text: "", totalLines: 0,
+                            renderedLines: 0, byteTruncated: false,
+                            readFailed: exists)
         }
         defer { try? handle.close() }
         var newlineCount = 0
@@ -133,8 +150,22 @@ enum SystemLogFile {
         var tail = Data()
         var lastByte: UInt8?
         var byteTruncated = false
-        while let chunk = try? handle.read(upToCount: 262_144),
-            !chunk.isEmpty {
+        // True while `tail` begins mid-line (the byte cap dropped
+        // a partial line with no newline in the window): bytes up
+        // to the next newline are still that line's tail and must
+        // never render as a line of their own.
+        var tailStartsMidLine = false
+        var readFailed = false
+        while true {
+            let chunk: Data
+            do {
+                guard let next = try handle.read(upToCount: 262_144),
+                    !next.isEmpty else { break }
+                chunk = next
+            } catch {
+                readFailed = true
+                break
+            }
             if Task.isCancelled {
                 return TailScan(exists: false, text: "", totalLines: 0,
                                 renderedLines: 0, byteTruncated: false)
@@ -144,6 +175,12 @@ enum SystemLogFile {
             tailNewlines += chunkNewlines
             lastByte = chunk.last
             tail.append(chunk)
+            if tailStartsMidLine,
+                let newline = tail.firstIndex(of: 0x0A) {
+                tail.removeSubrange(tail.startIndex...newline)
+                tailNewlines -= 1
+                tailStartsMidLine = false
+            }
             if tailNewlines > lineCap + 512 {
                 var toDrop = tailNewlines - lineCap
                 var index = tail.startIndex
@@ -164,10 +201,35 @@ enum SystemLogFile {
                 // line prune above must not run on stale counts.
                 if let newline = slice.firstIndex(of: 0x0A) {
                     slice.removeSubrange(slice.startIndex...newline)
+                    tailStartsMidLine = false
+                } else {
+                    // No newline in the window: the slice is the
+                    // middle of one enormous line (possibly split
+                    // mid-scalar). Drop it instead of rendering a
+                    // partial line as "last 1 of 1"; the slice
+                    // never starts at file offset 0 here because
+                    // tail.count > byteCap.
+                    slice = Data()
+                    tailStartsMidLine = true
+                }
+                // Incremental recount: only the dropped prefix is
+                // scanned, so recounting is O(file) overall
+                // instead of rescanning the retained tail per
+                // chunk. (The suffix slice itself still copies
+                // up to byteCap per chunk in steady state.)
+                if slice.isEmpty {
+                    tailNewlines = 0
+                } else {
+                    let dropped = tail.prefix(tail.count - slice.count)
+                    tailNewlines -= dropped.filter { $0 == 0x0A }.count
                 }
                 tail = slice
-                tailNewlines = tail.filter { $0 == 0x0A }.count
             }
+        }
+        if tailStartsMidLine {
+            // The file ends inside the enormous line the byte cap
+            // dropped; its remaining tail is not a rendered line.
+            tail = Data()
         }
         let total = newlineCount
             + (lastByte != nil && lastByte != 0x0A ? 1 : 0)
@@ -178,7 +240,7 @@ enum SystemLogFile {
         return TailScan(
             exists: true, text: rendered.joined(separator: "\n"),
             totalLines: total, renderedLines: rendered.count,
-            byteTruncated: byteTruncated)
+            byteTruncated: byteTruncated, readFailed: readFailed)
     }
 }
 
@@ -192,11 +254,29 @@ struct SystemLogView: View {
     @State private var renderedLines = 0
     @State private var byteTruncated = false
     @State private var alertFailure: String?
+    /// Persistent per-source mirror of failures: dismissing the
+    /// popup must not erase the reason from the page, and one
+    /// action's success/recovery may only clear its own reason —
+    /// a single slot let a later failure be misattributed to (or
+    /// erased by) an earlier source's state branch.
+    @State private var inlineFailures: [InlineFailureSource: String] = [:]
+    @State private var inlineFailureOrder: [InlineFailureSource] = []
+
+    private var inlineFailure: String? {
+        inlineFailureOrder.last.flatMap { inlineFailures[$0] }
+    }
+    private var inlineFailureSource: InlineFailureSource? {
+        inlineFailureOrder.last
+    }
+    @State private var readFailed = false
     @State private var isLoading = true
     @State private var fileExists = false
     @State private var confirmClear = false
     @State private var copied = false
+    @State private var copiedGeneration = 0
     @State private var reloadGeneration = 0
+    @State private var isCopying = false
+    @State private var isReloading = false
     @State private var reloadTask: Task<Void, Never>?
 
     private static let renderedLineCap = 3000
@@ -210,17 +290,42 @@ struct SystemLogView: View {
             if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if !fileExists || renderedText.isEmpty {
+            } else if readFailed && renderedText.isEmpty {
+                // The file exists but could not be read: never claim
+                // it is empty once the alert is dismissed.
+                ContentUnavailableView(
+                    "settings.log.title",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text(inlineFailures[.read]
+                        ?? NSLocalizedString(
+                            "settings.log.copy.failed", comment: ""))
+                )
+            } else if !fileExists
+                || (renderedText.isEmpty && !byteTruncated
+                    && totalLines == 0) {
+                // A clear/copy failure can land here (remove
+                // succeeded, fresh header failed): the persistent
+                // reason must survive the popup dismissal instead
+                // of the page claiming simply "no log yet".
                 ContentUnavailableView(
                     "settings.log.empty.title",
                     systemImage: "doc.text.magnifyingglass",
-                    description: Text("settings.log.empty.message")
+                    description: Text(inlineFailure
+                        ?? NSLocalizedString(
+                            "settings.log.empty.message", comment: ""))
                 )
             } else {
                 ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        if renderedLines < totalLines || byteTruncated {
+                        if readFailed {
+                            // Partial scan: totalLines is only what
+                            // was read before the failure, not the
+                            // file's real total.
+                            Text("settings.log.copy.failed")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else if renderedLines < totalLines || byteTruncated {
                             Text(
                                 String(
                                     format: NSLocalizedString(
@@ -230,6 +335,12 @@ struct SystemLogView: View {
                             )
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        }
+                        if let inlineFailure,
+                            !(readFailed && inlineFailureSource == .read) {
+                            Text(inlineFailure)
+                                .font(.caption)
+                                .foregroundStyle(.red)
                         }
                         Text(renderedText)
                             .font(.caption2.monospaced())
@@ -302,6 +413,7 @@ struct SystemLogView: View {
                     Image(systemName: copied
                         ? "checkmark.circle.fill" : "ellipsis.circle")
                 }
+                .disabled(isCopying || isReloading || alertFailure != nil)
                 .accessibilityIdentifier("settings.log.menu")
                 .accessibilityLabel(Text("settings.log.title"))
             }
@@ -319,7 +431,14 @@ struct SystemLogView: View {
             Text("settings.log.clear.confirm.message")
         }
         .failureAlert(message: $alertFailure)
-        .task { await reload() }
+        .task {
+            // Retry site for the session header: latch-on-success
+            // only helps if something calls again after a failed
+            // launch-time append. No-op once written.
+            SystemLogFile.appendSessionHeaderOnce()
+            await reload()
+        }
+        .onDisappear { reloadTask?.cancel() }
     }
 
     private func startReload() {
@@ -333,6 +452,7 @@ struct SystemLogView: View {
         // Spinner only on first load; refresh keeps the current
         // content (and scroll position) on screen.
         if renderedText.isEmpty { isLoading = true }
+        isReloading = true
         reloadGeneration += 1
         let generation = reloadGeneration
         let url = logURL
@@ -346,16 +466,33 @@ struct SystemLogView: View {
             scan.cancel()
         }
         guard generation == reloadGeneration, !Task.isCancelled
-        else { return }
+        else {
+            // A superseded reload leaves the flag to its successor;
+            // a cancelled current one must not wedge the menu.
+            if generation == reloadGeneration { isReloading = false }
+            return
+        }
+        isReloading = false
         fileExists = result.exists
         renderedText = result.text
         totalLines = result.totalLines
         renderedLines = result.renderedLines
         byteTruncated = result.byteTruncated
+        let wasReadFailed = readFailed
+        readFailed = result.readFailed
         isLoading = false
+        if result.readFailed {
+            presentFailure(NSLocalizedString(
+                "settings.log.copy.failed", comment: ""), source: .read)
+        } else if wasReadFailed {
+            // Recovered read clears its own inline reason; a copy/
+            // clear failure reason survives the reload it triggered.
+            clearInlineFailure(source: .read)
+        }
     }
 
     private func copyFullLog() {
+        isCopying = true
         let url = logURL
         Task { @MainActor in
             // The log is unbounded; copying hundreds of MB into the
@@ -364,25 +501,37 @@ struct SystemLogView: View {
                 () -> Result<String, CopyFailure> in
                 let attributes = try? FileManager.default
                     .attributesOfItem(atPath: url.path)
-                let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+                let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
                 guard size <= 33_554_432 else { return .failure(.tooLarge) }
                 guard let data = try? Data(contentsOf: url) else {
                     return .failure(.unreadable)
                 }
                 return .success(String(decoding: data, as: UTF8.self))
             }.value
+            isCopying = false
             switch outcome {
             case .success(let text):
+                clearInlineFailure(source: .copy)
                 UIPasteboard.general.string = text
+                copiedGeneration += 1
+                let generation = copiedGeneration
                 copied = true
                 try? await Task.sleep(for: .seconds(2))
-                copied = false
+                // A re-copy inside the window owns the checkmark
+                // now; the older task must not cut it short.
+                if generation == copiedGeneration { copied = false }
             case .failure(.tooLarge):
-                alertFailure = NSLocalizedString(
-                    "settings.log.copy.too_large", comment: "")
+                copied = false
+                copiedGeneration += 1
+                presentFailure(NSLocalizedString(
+                    "settings.log.copy.too_large", comment: ""),
+                    source: .copy)
             case .failure(.unreadable):
-                alertFailure = NSLocalizedString(
-                    "settings.log.copy.failed", comment: "")
+                copied = false
+                copiedGeneration += 1
+                presentFailure(NSLocalizedString(
+                    "settings.log.copy.failed", comment: ""),
+                    source: .copy)
             }
         }
     }
@@ -392,14 +541,46 @@ struct SystemLogView: View {
         case unreadable
     }
 
+    private enum InlineFailureSource: Hashable {
+        case read
+        case copy
+        case clear
+    }
+
+    private func presentFailure(
+        _ message: String, source: InlineFailureSource
+    ) {
+        inlineFailures[source] = message
+        inlineFailureOrder.removeAll { $0 == source }
+        inlineFailureOrder.append(source)
+        alertFailure = message
+    }
+
+    private func clearInlineFailure(source: InlineFailureSource) {
+        guard let own = inlineFailures[source] else { return }
+        // A successful retry inside the 600ms presentation delay
+        // must not be followed by the queued failure popup —
+        // unless another source failed with the same text and
+        // still owns a reason.
+        if alertFailure == own,
+            !inlineFailures.contains(where: {
+                $0.key != source && $0.value == own
+            }) {
+            alertFailure = nil
+        }
+        inlineFailures[source] = nil
+        inlineFailureOrder.removeAll { $0 == source }
+    }
+
     private func clearLog() {
         if SystemLogFile.clear(at: logURL) {
+            clearInlineFailure(source: .clear)
             startReload()
         } else {
             // Reload too: remove may have succeeded while the fresh
             // header failed, and stale text must not linger.
-            alertFailure = NSLocalizedString(
-                "settings.log.clear.failed", comment: "")
+            presentFailure(NSLocalizedString(
+                "settings.log.clear.failed", comment: ""), source: .clear)
             startReload()
         }
     }
