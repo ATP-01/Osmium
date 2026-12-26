@@ -204,7 +204,11 @@ final class CarPlaySlotRollbackTests: XCTestCase {
         do {
             _ = try await engine.renderPreviewPNG(
                 imageData: Data([0x89, 0x50, 0x4E, 0x47]),
-                for: "CARWallpaperDark.cpbitmap")
+                // Must be a pattern-valid slot name
+                // (CARWallpaper<Name>-(Dark|Light).cpbitmap): an
+                // invalid name correctly throws unsafePath before
+                // the cache lookup ever happens (CI run2).
+                for: "CARWallpaperCanvas-Dark.cpbitmap")
             XCTFail("Preview of a missing cache must throw")
         } catch AppearanceError.carPlayCacheNotFound {
             // expected
