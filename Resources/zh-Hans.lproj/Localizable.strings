@@ -1,6 +1,5 @@
 /* Tabs */
 "tab.home" = "首页";
-"tab.files" = "文件";
 "tab.personalization" = "个性化";
 "tab.toolbox" = "工具箱";
 "tab.settings" = "设置";
@@ -17,6 +16,32 @@
 "common.operation_failed" = "操作失败";
 "common.ok" = "好";
 "common.refresh" = "刷新";
+"home_icons.import.dropped_busy" = "页面正忙，刚才的导入被放弃了，请重新选择图片。";
+"home_icons.import.busy_retry" = "页面正忙，请稍后再导入。";
+"wallet.face.current" = "当前卡面";
+"wallet.face.loading" = "正在读取卡面";
+"wallet.face.unavailable" = "卡面预览不可用";
+"wallet.face.cannot_preview" = "无法预览此卡面";
+"wallet.card.tail_format" = "尾号 %@";
+"wallet.error.card_changed_rescan" = "卡片已变化，请重新扫描。";
+"wallet.face.no_static_file" = "此卡没有静态卡面文件。";
+"wallet.error.face_changed_reload" = "读取期间卡面已变化，请重新加载。";
+"wallet.error.no_replaceable_face" = "此卡没有可替换的卡面。";
+"wallet.error.original_face_oversize" = "原始卡面过大，无法恢复。";
+"wallet.face.before" = "操作前";
+"wallet.face.main_format" = "主图 %lld \u00d7 %lld \u00b7 共 %lld 个卡面文件";
+"wallet.error.photo_read_failed" = "读取照片失败";
+"wallet.error.photo_too_large" = "图片超过 32 MB，请换一张。";
+"wallet.notice.no_readable_cards" = "没有可读取的卡片。";
+"wallet.notice.thumbnail_failed_format" = "卡面缩略图读取失败：%@";
+"wallet.error.cache_oversize" = "Wallet 缓存文件过大或已变化，请重新扫描。";
+"wallet.card.id_format" = "编号 …%@";
+"wallet.card.updated_format" = "更新 %@";
+"wallpapers.carplay.empty" = "还没用过 CarPlay 壁纸，暂无槽位。连一次车机并换过壁纸后，这里会出现槽位。";
+"audio.capture.realtime_unavailable_title" = "实时捕获（当前不可用）";
+"media.apply.hint_no_changes" = "还没有更改。改完后右上角「应用」会亮起。";
+"appearance.apply.hint_blocked" = "还不能应用：页面尚未加载完成、当前没有访问权限，有选择未完成，或没有可应用的目标。解决后「应用」会亮起。";
+"tweaks.apply.hint_blocked" = "还不能应用：页面尚未加载完成，或当前没有访问权限。";
 "common.revert" = "撤销更改";
 "common.save" = "保存";
 "common.see_all" = "查看全部";
@@ -29,10 +54,6 @@
 
 /* Sidebar & Home */
 "sidebar.status" = "状态";
-"home.section.device_storage" = "设备与存储";
-"home.section.quick_actions" = "快捷操作";
-"home.section.active_tasks" = "进行中任务";
-"home.section.recent_files" = "最近文件";
 "home.device" = "设备";
 "home.system" = "系统";
 "home.app_group" = "App Group";
@@ -40,11 +61,6 @@
 "home.available_space" = "可用空间";
 "home.documents_usage" = "文档目录";
 "home.documents_summary_format" = "%d 个文件 · %d 个文件夹 · %@";
-"home.action.browse_documents" = "打开文件管理";
-"home.action.browse_documents.subtitle" = "浏览、编辑与整理本地文档目录";
-"home.action.new_text_file" = "新建文本文档";
-"home.action.new_text_file.subtitle" = "在文档目录创建文本文件并开始编辑";
-"home.action.storage_analysis.subtitle" = "查看设备剩余容量与本地目录占用";
 
 /* Files */
 "files.section.items" = "项目";
@@ -1069,7 +1085,7 @@
 "config.import.bytes" = "字节数";
 "config.section.options" = "导入选项";
 "config.footer.options" = "选项只保留在本页，点击“应用”时才生效。";
-"config.option.status_bar_archive" = "保留状态栏归档标记";
+"config.option.status_bar_archive" = "保留状态栏设置标记";
 "config.option.replace_presets" = "替换已有状态栏预设";
 "config.option.restrict_facet" = "限制生效的 Facet 偏好";
 "config.migration_id" = "迁移 ID（可选）";
@@ -1264,12 +1280,12 @@
 "tweaks.carrier_signal_and_icons" = "运营商、信号与图标";
 "tweaks.appearance" = "界面外观";
 "tweaks.status_bar_and_appearance" = "状态栏与外观";
-"tweaks.status_bar_archive_ios_27_or_later" = "状态栏归档 · iOS 27 及以上";
+"tweaks.status_bar_archive_ios_27_or_later" = "状态栏设置 · iOS 27 及以上";
 "tweaks.classic_status_bar" = "经典状态栏";
-"tweaks.status.replace_warning" = "当前文件只显示可识别的字段。应用新配置会替换整个覆盖文件。";
-"tweaks.remove_current_override_file" = "移除当前覆盖文件";
-"tweaks.status.removal_warning" = "移除后请重启设备，切勿单独重新加载主屏幕。";
-"tweaks.status.absent" = "设备上没有状态栏覆盖文件。";
+"tweaks.status.replace_warning" = "这里只显示可识别的字段。应用新配置会整体替换当前状态栏设置。";
+"tweaks.remove_current_override_file" = "恢复系统默认状态栏";
+"tweaks.status.removal_warning" = "恢复默认后请重启设备，切勿单独重新加载主屏幕。";
+"tweaks.status.absent" = "当前全是系统默认。";
 "tweaks.delete" = "删除";
 "tweaks.preset_name" = "预设名称";
 "tweaks.add_current_settings_as_a_preset" = "将当前设置加入预设";
@@ -1441,6 +1457,7 @@
 "editor.action.copied" = "已复制";
 "editor.action.copy_content_failed" = "此文件不是可复制的文本（二进制或过大），请改用复制路径。";
 "editor.action.copy_content_dirty" = "复制内容（请先应用未保存的修改）";
+"editor.dirty_navigation_blocked" = "这个标签页有未应用的修改。请先应用或放弃，再离开编辑器。";
 "editor.close.title" = "有未应用的修改";
 "editor.close.message" = "本页有尚未写入文件的修改。";
 "editor.close.discard" = "放弃并关闭";
@@ -1749,9 +1766,15 @@
 "home_icons.icon.pick_app" = "选择应用";
 "home_icons.icon.pick_app.placeholder" = "选择一个已安装应用";
 "home_icons.action.import_image" = "导入图标图片";
+"home_icons.import.source.title" = "从哪里导入图标图片";
+"home_icons.import.source.photos" = "相册";
+"home_icons.import.source.files" = "文件";
+"home_icons.import.photo_name" = "相册图片";
+"home_icons.import.batch_cancelled" = "导入已取消：已暂存 %lld/%lld 个，其余未处理。";
+"home_icons.import.batch_progress" = "正在导入图标 %lld/%lld\u2026";
 "home_icons.action.stage_icon" = "加入草稿";
 "home_icons.action.import_batch" = "批量导入 PNG（按 Bundle ID 匹配）";
-"home_icons.icon.unmatched" = "未能匹配 Bundle ID：%@";
+"home_icons.icon.unmatched" = "未导入（未匹配、过大、重复或读不了）：%@";
 "home_icons.icon.empty_draft" = "没有待应用的图标。导入图片并加入草稿后才会生成变更。";
 "home_icons.icon.empty_records" = "当前没有已应用的图标主题。";
 "home_icons.icon.applied" = "已写入并校验 %d 个图标。";
@@ -1805,6 +1828,7 @@
 "wallpapers.carplay.action.restore_slot" = "恢复槽位";
 "wallpapers.carplay.action.restore_all" = "恢复全部槽位";
 "wallpapers.carplay.need_image" = "请先导入图片再预览或应用。";
+"wallpapers.carplay.invalid_image" = "这个文件不是可读的图片。";
 "wallpapers.carplay.need_slot" = "请选择目标槽位。";
 "wallpapers.carplay.slot.summary" = "%@，%d x %d，%@";
 "wallpapers.carplay.scanned" = "已扫描 %d 个 CarPlay 槽位。";
