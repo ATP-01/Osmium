@@ -257,6 +257,20 @@ final class IconThemeModel {
                   declaredWidth <= 16_384, declaredHeight <= 16_384,
                   declaredWidth * declaredHeight <= 64 * 1024 * 1024
             else { return nil }
+            // ImageIO is NOT a completeness oracle: CI run3, a
+            // PNG truncated to half its bytes still reported
+            // statusComplete and produced a thumbnail (solid
+            // colour, partial IDAT), so the truncated bytes
+            // passed through verbatim as icon.png. Validate the
+            // chunk structure ourselves: every chunk in bounds
+            // with a correct CRC, at least one IDAT, and a
+            // terminal IEND ending exactly at EOF.
+            guard Self.isStructurallyCompletePNG(data) else { return nil }
+        } else if data.starts(with: [0xFF, 0xD8]) {
+            // Same truncation hazard for JPEG transcode: require
+            // the EOI marker at EOF.
+            guard data.count >= 4, data.suffix(2).elementsEqual([0xFF, 0xD9])
+            else { return nil }
         }
         if data.starts(with: pngSignature), width <= 2048, height <= 2048 {
             let probeOptions: [CFString: Any] = [
@@ -285,6 +299,54 @@ final class IconThemeModel {
         CGImageDestinationAddImage(destination, cgImage, nil)
         guard CGImageDestinationFinalize(destination), output.length > 0 else { return nil }
         return output as Data
+    }
+
+    /// Strict PNG container walk: signature, then chunks of
+    /// length(4 BE) + type(4) + data + CRC32(type+data). First
+    /// chunk IHDR (13 bytes), at least one IDAT, last chunk IEND
+    /// (0 bytes) ending exactly at EOF. Any truncation, overrun
+    /// or CRC mismatch fails.
+    nonisolated static func isStructurallyCompletePNG(_ data: Data) -> Bool {
+        let bytes = [UInt8](data)
+        let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        guard bytes.count >= 8 + 12, Array(bytes[0..<8]) == signature else { return false }
+        var offset = 8
+        var sawIDAT = false
+        var isFirst = true
+        while offset < bytes.count {
+            guard offset + 12 <= bytes.count else { return false }
+            let length = bytes[offset..<offset + 4].reduce(0) { ($0 << 8) | Int($1) }
+            let type = Array(bytes[offset + 4..<offset + 8])
+            // length is a signed 31-bit field in the spec.
+            guard length >= 0, length <= 0x7FFF_FFFF,
+                  offset + 12 + length <= bytes.count
+            else { return false }
+            let storedCRC = bytes[offset + 8 + length..<offset + 12 + length]
+                .reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            guard pngCRC32(bytes[(offset + 4)..<(offset + 8 + length)]) == storedCRC
+            else { return false }
+            if isFirst {
+                guard type == Array("IHDR".utf8), length == 13 else { return false }
+                isFirst = false
+            }
+            if type == Array("IDAT".utf8) { sawIDAT = true }
+            offset += 12 + length
+            if type == Array("IEND".utf8) {
+                return length == 0 && sawIDAT && offset == bytes.count
+            }
+        }
+        return false
+    }
+
+    private nonisolated static func pngCRC32(_ bytes: ArraySlice<UInt8>) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1
+            }
+        }
+        return crc ^ 0xFFFF_FFFF
     }
 
     /// Clear at presentation time (a separate turn from the failure
