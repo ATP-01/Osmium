@@ -53,6 +53,7 @@ public struct WalletFileStat: Sendable, Hashable {
     public let size: Int64
     public let posixPermissions: UInt16?
     public let fileID: String?
+    public let modificationDate: Date?
 
     public init(
         existed: Bool,
@@ -61,7 +62,8 @@ public struct WalletFileStat: Sendable, Hashable {
         isSymbolicLink: Bool,
         size: Int64,
         posixPermissions: UInt16?,
-        fileID: String?
+        fileID: String?,
+        modificationDate: Date? = nil
     ) {
         self.existed = existed
         self.isRegularFile = isRegularFile
@@ -70,6 +72,7 @@ public struct WalletFileStat: Sendable, Hashable {
         self.size = size
         self.posixPermissions = posixPermissions
         self.fileID = fileID
+        self.modificationDate = modificationDate
     }
 
     public static let absent = WalletFileStat(
@@ -89,6 +92,11 @@ public protocol WalletFileAccessAdapter: Sendable {
     func listDirectoryNames(at directoryURL: URL, within rootURL: URL) async throws -> [String]
     func statItem(at url: URL, within rootURL: URL) async throws -> WalletFileStat
     func readRegularFile(at url: URL, within rootURL: URL) async throws -> Data?
+    /// Bounded read: nil when the file exceeds `maxBytes`.
+    /// Production adapter never loads more than the cap; the
+    /// default implementation below is a correctness fallback
+    /// only (loads, then checks) for simple conformers.
+    func readRegularFile(at url: URL, within rootURL: URL, maxBytes: Int) async throws -> Data?
     /// Independent uncached reread (distinct open handle) used after writes and restores.
     func rereadRegularFileUncached(at url: URL, within rootURL: URL) async throws -> Data?
     func writeRegularFileAtomically(
@@ -98,6 +106,14 @@ public protocol WalletFileAccessAdapter: Sendable {
         permissions: UInt16?
     ) async throws
     func removeRegularFileIfPresent(at url: URL, within rootURL: URL) async throws
+}
+
+public extension WalletFileAccessAdapter {
+    func readRegularFile(at url: URL, within rootURL: URL, maxBytes: Int) async throws -> Data? {
+        guard let data = try await readRegularFile(at: url, within: rootURL),
+              data.count <= maxBytes else { return nil }
+        return data
+    }
 }
 
 // MARK: - Artwork Codec Port
@@ -181,11 +197,29 @@ public protocol WalletCardStateStoreProtocol: Sendable {
 
 // MARK: - WalletStore Engine Protocol
 
+/// Batch thumbnail outcome: per-card absence is honest placeholder,
+/// but a whole-batch failure (lease/acquire) must be distinguishable
+/// from genuinely missing artwork (stage 13).
+public struct WalletThumbnailBatch: Sendable {
+    public var thumbnails: [String: Data] = [:]
+    public var failureMessage: String?
+    public init(thumbnails: [String: Data] = [:], failureMessage: String? = nil) {
+        self.thumbnails = thumbnails
+        self.failureMessage = failureMessage
+    }
+}
+
 public protocol WalletStoreProtocol: Sendable {
     func probeCapability() async -> WalletCapabilityState
     func scanCards() async throws -> WalletScanResult
     func readCard(cardID: String) async throws -> WalletCard
     func readArtworkData(cardID: String, fileName: String) async throws -> Data
+    /// Batch primary-artwork thumbnails for list display, keyed by card
+    /// ID. One root lease for the whole batch (never a per-row
+    /// acquire); cards whose artwork is missing, changed mid-read, or
+    /// undecodable are simply absent so the UI shows an honest
+    /// placeholder instead of a stale or fake face.
+    func readPrimaryArtworkThumbnails(for cards: [WalletCard], maxDimension: Int) async -> WalletThumbnailBatch
     func inspectCacheRegeneration(for card: WalletCard) async throws -> WalletCacheInspection
     func replaceCardArtwork(_ request: WalletReplaceRequest) async throws -> WalletApplyReceipt
     func replaceCardsBatch(
@@ -205,4 +239,10 @@ public protocol WalletStoreProtocol: Sendable {
         transactionID: UUID,
         choice: ManualRecoveryChoice
     ) async throws -> WalletTransactionJournal
+}
+
+public extension WalletStoreProtocol {
+    func readPrimaryArtworkThumbnails(for cards: [WalletCard], maxDimension: Int) async -> WalletThumbnailBatch {
+        WalletThumbnailBatch()
+    }
 }
