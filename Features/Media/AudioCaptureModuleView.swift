@@ -11,6 +11,9 @@ public struct AudioCaptureModuleView: View {
     @State private var model: AudioCaptureViewModel
     @State private var preview: MediaAudioPreviewPlayer
 
+    @State private var importingFile = false
+    @State private var importGeneration = 0
+    @State private var alertFailure: String?
     @State private var isImportingReplacement = false
     @State private var isImportingNewSound = false
     @State private var isImportingLog = false
@@ -37,7 +40,8 @@ public struct AudioCaptureModuleView: View {
                 MediaDraftSummaryRow(
                     pendingCount: model.pendingDraftCount,
                     canApply: model.canApply,
-                    isApplying: model.isApplying,
+                    isApplying: model.isApplying || importingFile,
+                    applyWillLightUp: true, // offline paste/import path can always light Apply
                     onDiscard: { model.discardAllDrafts() }
                 )
             }
@@ -63,6 +67,29 @@ public struct AudioCaptureModuleView: View {
             captureSection
         }
         .accessibilityIdentifier("module.detail.audioCapture")
+        .disabled(importingFile)
+        .onChange(of: model.errorToken) { _, _ in
+            let message = model.errorMessage
+            // Failure popup, not only the inline section at the top:
+            // importing from a lower section must not fail silently.
+            // Delayed past picker dismissal so the alert is not
+            // swallowed by the dismissing cover (stage 15).
+            // Log-import sheet shows its error inline; mirroring
+            // here would alert underneath the open sheet (stage 18).
+            guard let message, !isShowingLogEditor else { return }
+            // Token-driven: same-text repeats re-alert; clear in a
+            // prior turn only when nothing is queued/presented is
+            // handled by the queue's own delay (stage 17). Assign
+            // a nonce-suffixed copy is avoided; instead force a
+            // change by clearing only if identical and idle.
+            if alertFailure == message {
+                alertFailure = nil
+                Task { @MainActor in alertFailure = message }
+            } else {
+                alertFailure = message
+            }
+        }
+        .failureAlert(message: $alertFailure)
         .navigationTitle("module.d7.audio_capture")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -77,7 +104,7 @@ public struct AudioCaptureModuleView: View {
                     }
                 }
                 .fontWeight(.semibold)
-                .disabled(!model.canApply)
+                .disabled(!model.canApply || importingFile || alertFailure != nil)
                 .accessibilityIdentifier("media.applyButton")
             }
         }
@@ -86,6 +113,7 @@ public struct AudioCaptureModuleView: View {
         }
         .onDisappear {
             preview.stop()
+            importGeneration += 1
         }
         .fileImporter(
             isPresented: $isImportingReplacement,
@@ -312,34 +340,9 @@ public struct AudioCaptureModuleView: View {
     @ViewBuilder
     private var captureSection: some View {
         Section {
-            LabeledContent("audio.capture_state") {
-                StatusBadge(captureStateTitle, tone: model.captureState.isRunning ? .accent : .neutral)
-            }
-
-            LabeledContent("audio.capture_count", value: "\(model.capturedSounds.count)")
-
-            Button {
-                Task {
-                    if model.isLiveCaptureRunning {
-                        await model.stopLiveCapture()
-                    } else {
-                        await model.startLiveCapture()
-                    }
-                }
-            } label: {
-                Label(
-                    model.isLiveCaptureRunning
-                        ? LocalizedStringKey("audio.action.stop_capture")
-                        : LocalizedStringKey("audio.action.start_capture"),
-                    systemImage: model.isLiveCaptureRunning ? "stop.circle" : "waveform.badge.magnifyingglass"
-                )
-            }
-            .accessibilityIdentifier("audio.captureToggleButton")
-
-            if let reason = model.captureUnavailableReason {
-                MediaUnavailableRow(reason: reason)
-            }
-
+            // Usable offline import/export first; real-time capture
+            // (usually unavailable without a live provider) collapses
+            // below instead of pushing the working actions down.
             Button {
                 manualLogText = ""
                 isShowingLogEditor = true
@@ -400,10 +403,52 @@ public struct AudioCaptureModuleView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+
+            if model.captureUnavailableReason != nil && !model.isLiveCaptureRunning {
+                DisclosureGroup {
+                    realtimeCaptureRows
+                } label: {
+                    Text("audio.capture.realtime_unavailable_title")
+                }
+                .accessibilityIdentifier("audio.realtimeCaptureGroup")
+            } else {
+                realtimeCaptureRows
+            }
         } header: {
             Text("audio.section.notification_capture")
         } footer: {
             Text("audio.capture_limit")
+        }
+    }
+
+    @ViewBuilder
+    private var realtimeCaptureRows: some View {
+        LabeledContent("audio.capture_state") {
+            StatusBadge(captureStateTitle, tone: model.captureState.isRunning ? .accent : .neutral)
+        }
+
+        LabeledContent("audio.capture_count", value: "\(model.capturedSounds.count)")
+
+        Button {
+            Task {
+                if model.isLiveCaptureRunning {
+                    await model.stopLiveCapture()
+                } else {
+                    await model.startLiveCapture()
+                }
+            }
+        } label: {
+            Label(
+                model.isLiveCaptureRunning
+                    ? LocalizedStringKey("audio.action.stop_capture")
+                    : LocalizedStringKey("audio.action.start_capture"),
+                systemImage: model.isLiveCaptureRunning ? "stop.circle" : "waveform.badge.magnifyingglass"
+            )
+        }
+        .accessibilityIdentifier("audio.captureToggleButton")
+
+        if let reason = model.captureUnavailableReason {
+            MediaUnavailableRow(reason: reason)
         }
     }
 
@@ -453,13 +498,32 @@ public struct AudioCaptureModuleView: View {
     private func handleReplacementImport(_ result: Result<[URL], Error>) {
         guard let entry = pendingReplacementEntry else { return }
         pendingReplacementEntry = nil
-        guard case .success(let urls) = result, let url = urls.first else { return }
+        let url: URL
+        switch result {
+        case .success(let urls):
+            guard let first = urls.first else { return }
+            url = first
+        case .failure(let error):
+            if !isUserCancelledError(error) {
+                model.errorMessage = MediaErrorText.describe(error)
+            }
+            return
+        }
 
+        guard !importingFile else { return }
+        importingFile = true
+        model.errorMessage = nil
+        let generation = importGeneration
         Task {
+            defer { importingFile = false }
             do {
-                let imported = try MediaDocumentImport.readFile(at: url)
+                let imported = try await Task.detached(priority: .userInitiated) {
+                    try MediaDocumentImport.readFile(at: url)
+                }.value
+                guard generation == importGeneration else { return }
                 model.stageReplacement(for: entry, imported: imported)
             } catch {
+                guard generation == importGeneration else { return }
                 model.errorMessage = MediaErrorText.describe(error)
             }
         }
@@ -468,41 +532,101 @@ public struct AudioCaptureModuleView: View {
     private func handleNewSoundImport(_ result: Result<[URL], Error>) {
         guard let id = pendingNewSoundID else { return }
         pendingNewSoundID = nil
-        guard case .success(let urls) = result, let url = urls.first else { return }
+        let url: URL
+        switch result {
+        case .success(let urls):
+            guard let first = urls.first else { return }
+            url = first
+        case .failure(let error):
+            if !isUserCancelledError(error) {
+                model.errorMessage = MediaErrorText.describe(error)
+            }
+            return
+        }
 
+        guard !importingFile else { return }
+        importingFile = true
+        model.errorMessage = nil
+        let generation = importGeneration
         Task {
+            defer { importingFile = false }
             do {
-                let imported = try MediaDocumentImport.readFile(at: url)
+                let imported = try await Task.detached(priority: .userInitiated) {
+                    try MediaDocumentImport.readFile(at: url)
+                }.value
+                guard generation == importGeneration else { return }
                 model.updateNewSoundDraft(id: id, imported: imported)
             } catch {
+                guard generation == importGeneration else { return }
                 model.errorMessage = MediaErrorText.describe(error)
             }
         }
     }
 
     private func handleLogImport(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
+        let url: URL
+        switch result {
+        case .success(let urls):
+            guard let first = urls.first else { return }
+            url = first
+        case .failure(let error):
+            if !isUserCancelledError(error) {
+                model.errorMessage = MediaErrorText.describe(error)
+            }
+            return
+        }
+        guard !importingFile else { return }
+        importingFile = true
+        model.errorMessage = nil
+        let generation = importGeneration
         Task {
+            defer { importingFile = false }
             do {
-                let imported = try MediaDocumentImport.readFile(at: url)
-                guard let text = String(data: imported.data, encoding: .utf8) else {
+                let imported = try await Task.detached(priority: .userInitiated) {
+                    try MediaDocumentImport.readFile(at: url)
+                }.value
+                guard generation == importGeneration else { return }
+                // A log is text: cap before materializing a String
+                // from up to 64 MB of bytes (stage 15).
+                guard imported.data.count <= 8 * 1024 * 1024,
+                      let text = String(data: imported.data, encoding: .utf8) else {
                     model.errorMessage = NSLocalizedString("media.capture.log_not_text", comment: "")
                     return
                 }
                 model.stageLogText(text)
             } catch {
+                guard generation == importGeneration else { return }
                 model.errorMessage = MediaErrorText.describe(error)
             }
         }
     }
 
     private func handleRecordsImport(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
+        let url: URL
+        switch result {
+        case .success(let urls):
+            guard let first = urls.first else { return }
+            url = first
+        case .failure(let error):
+            if !isUserCancelledError(error) {
+                model.errorMessage = MediaErrorText.describe(error)
+            }
+            return
+        }
+        guard !importingFile else { return }
+        importingFile = true
+        model.errorMessage = nil
+        let generation = importGeneration
         Task {
+            defer { importingFile = false }
             do {
-                let imported = try MediaDocumentImport.readFile(at: url)
+                let imported = try await Task.detached(priority: .userInitiated) {
+                    try MediaDocumentImport.readFile(at: url)
+                }.value
+                guard generation == importGeneration else { return }
                 model.stageRecords(data: imported.data)
             } catch {
+                guard generation == importGeneration else { return }
                 model.errorMessage = MediaErrorText.describe(error)
             }
         }

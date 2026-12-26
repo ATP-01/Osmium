@@ -49,17 +49,23 @@ public struct MediaDraftSummaryRow: View {
     private let pendingCount: Int
     private let canApply: Bool
     private let isApplying: Bool
+    /// Whether making a change can actually light up Apply (false
+    /// without system access permission; the authorization banner
+    /// already explains that state, so the hint must not promise).
+    private let applyWillLightUp: Bool
     private let onDiscard: () -> Void
 
     public init(
         pendingCount: Int,
         canApply: Bool,
         isApplying: Bool,
+        applyWillLightUp: Bool,
         onDiscard: @escaping () -> Void
     ) {
         self.pendingCount = pendingCount
         self.canApply = canApply
         self.isApplying = isApplying
+        self.applyWillLightUp = applyWillLightUp
         self.onDiscard = onDiscard
     }
 
@@ -80,6 +86,14 @@ public struct MediaDraftSummaryRow: View {
                 Text(pendingCount > 0 ? pendingText : noneText)
                     .font(.footnote.weight(.medium))
                 Spacer(minLength: 4)
+            }
+
+            if pendingCount == 0 && !isApplying && applyWillLightUp {
+                Text("media.apply.hint_no_changes")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("media.apply.hintNoChanges")
             }
 
             if pendingCount > 0 {

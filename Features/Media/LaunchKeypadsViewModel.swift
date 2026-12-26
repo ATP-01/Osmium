@@ -170,7 +170,10 @@ public final class LaunchKeypadsViewModel {
 
     // Results
     public private(set) var lastApplyResult: MediaApplyResult?
-    public var errorMessage: String?
+    public var errorMessage: String? {
+        didSet { if errorMessage != nil { errorToken &+= 1 } }
+    }
+    public private(set) var errorToken = 0
 
     public init(
         registry: MediaAccessRegistry,
@@ -311,29 +314,44 @@ public final class LaunchKeypadsViewModel {
     }
 
     /// Reads a ten-key theme directory the user picked. This is an import, not a device write.
-    public func importDialerTheme(from directoryURL: URL) async {
+    public func importDialerTheme(from directoryURL: URL, isCurrent: @MainActor () -> Bool = { true }) async {
         isLoadingDialer = true
         defer { isLoadingDialer = false }
 
         do {
-            let staged = try MediaDocumentImport.stageDirectory(at: directoryURL, prefix: "dialer-theme")
+            // Copy off-main: a large picked tree must not freeze UI.
+            let staged = try await Task.detached(priority: .userInitiated) {
+                try MediaDocumentImport.stageDirectory(at: directoryURL, prefix: "dialer-theme")
+            }.value
             defer { MediaDocumentImport.discardStagedDirectory(staged) }
 
             let keys = try await dialerEngine.importThemeDirectory(
                 staged,
                 appearance: dialerDraft.appearance
             )
+            guard isCurrent() else { return }
+            guard fitsStagedBudget(replacing: dialerKeysBytes, with: Self.bytes(of: keys)) else {
+                errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
+                return
+            }
             dialerDraft.keys = keys
             dialerDraft.source = .importedTheme
             dialerDraft.applyRequested = false
             errorMessage = nil
         } catch {
-            errorMessage = MediaErrorText.describe(error)
+            if isCurrent() {
+                errorMessage = MediaErrorText.describe(error)
+            }
         }
     }
 
     /// Imports a single key image into the dialer draft.
     public func replaceDialerKey(_ keyID: DialerKeyID, with imported: MediaImportedFile) {
+        let oldBytes = dialerDraft.keys.first { $0.keyID == keyID }?.imageData.count ?? 0
+        guard fitsStagedBudget(replacing: oldBytes, with: imported.data.count) else {
+            errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
+            return
+        }
         var keys = dialerDraft.keys
         if let index = keys.firstIndex(where: { $0.keyID == keyID }) {
             keys[index].imageData = imported.data
@@ -362,7 +380,28 @@ public final class LaunchKeypadsViewModel {
 
     // MARK: - Draft Mutations
 
+    /// Aggregate staged-bytes budget (stage 19, mirrors audio):
+    /// per-file 64MB caps alone allowed >1.4GB of drafts.
+    private static func bytes(of keys: [DialerKeyItem]) -> Int {
+        keys.reduce(0) { $0 + $1.imageData.count + $1.originalImageData.count }
+    }
+    private var dialerKeysBytes: Int { Self.bytes(of: dialerDraft.keys) }
+    private var stagedDraftBytes: Int {
+        (artworkDraft.imported?.data.count ?? 0)
+            + passcodeDraft.digits.compactMap { $0 }.reduce(0) { $0 + $1.count }
+            + dialerKeysBytes
+    }
+    private func fitsStagedBudget(replacing oldBytes: Int, with newBytes: Int) -> Bool {
+        stagedDraftBytes - oldBytes + newBytes <= 256 * 1024 * 1024
+    }
+
     public func stageArtworkApply(imported: MediaImportedFile) {
+        guard fitsStagedBudget(
+            replacing: artworkDraft.imported?.data.count ?? 0,
+            with: imported.data.count) else {
+            errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
+            return
+        }
         artworkDraft.action = .apply
         artworkDraft.imported = imported
     }
@@ -378,6 +417,13 @@ public final class LaunchKeypadsViewModel {
 
     public func setPasscodeDigit(_ digit: Int, data: Data?) {
         guard passcodeDraft.digits.indices.contains(digit) else { return }
+        if let data,
+           !fitsStagedBudget(
+               replacing: passcodeDraft.digits[digit]?.count ?? 0,
+               with: data.count) {
+            errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
+            return
+        }
         passcodeDraft.digits[digit] = data
         if data != nil {
             passcodeDraft.restore = false

@@ -10,6 +10,9 @@ import UIKit
 public struct LaunchKeypadsModuleView: View {
     @State private var model: LaunchKeypadsViewModel
 
+    @State private var importingFile = false
+    @State private var importGeneration = 0
+    @State private var alertFailure: String?
     @State private var isImportingArtwork = false
     @State private var isImportingPasscodeDigit = false
     @State private var isImportingDialerKey = false
@@ -33,7 +36,8 @@ public struct LaunchKeypadsModuleView: View {
                 MediaDraftSummaryRow(
                     pendingCount: model.pendingDraftCount,
                     canApply: model.canApply,
-                    isApplying: model.isApplying,
+                    isApplying: model.isApplying || importingFile,
+                    applyWillLightUp: model.canTouchPrivateTargets,
                     onDiscard: { model.discardAllDrafts() }
                 )
             }
@@ -59,6 +63,28 @@ public struct LaunchKeypadsModuleView: View {
             dialerSection
         }
         .accessibilityIdentifier("module.detail.launchKeypads")
+        .disabled(importingFile)
+        .onChange(of: model.errorToken) { _, _ in
+            let message = model.errorMessage
+            // Failure popup, not only the inline section at the top:
+            // importing from a lower section must not fail silently.
+            // Delayed past picker dismissal so the alert is not
+            // swallowed by the dismissing cover (stage 15).
+            guard let message else { return }
+            // Token-driven: same-text repeats re-alert; clear in a
+            // prior turn only when nothing is queued/presented is
+            // handled by the queue's own delay (stage 17). Assign
+            // a nonce-suffixed copy is avoided; instead force a
+            // change by clearing only if identical and idle.
+            if alertFailure == message {
+                alertFailure = nil
+                Task { @MainActor in alertFailure = message }
+            } else {
+                alertFailure = message
+            }
+        }
+        .failureAlert(message: $alertFailure)
+        .onDisappear { importGeneration += 1 }
         .navigationTitle("module.d8.launch_keypads")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -73,7 +99,7 @@ public struct LaunchKeypadsModuleView: View {
                     }
                 }
                 .fontWeight(.semibold)
-                .disabled(!model.canApply)
+                .disabled(!model.canApply || importingFile || alertFailure != nil)
                 .accessibilityIdentifier("media.applyButton")
             }
         }
@@ -483,12 +509,31 @@ public struct LaunchKeypadsModuleView: View {
     // MARK: - Import & Export
 
     private func handleArtworkImport(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
+        let url: URL
+        switch result {
+        case .success(let urls):
+            guard let first = urls.first else { return }
+            url = first
+        case .failure(let error):
+            if !isUserCancelledError(error) {
+                model.errorMessage = MediaErrorText.describe(error)
+            }
+            return
+        }
+        guard !importingFile else { return }
+        importingFile = true
+        model.errorMessage = nil
+        let generation = importGeneration
         Task {
+            defer { importingFile = false }
             do {
-                let imported = try MediaDocumentImport.readFile(at: url)
+                let imported = try await Task.detached(priority: .userInitiated) {
+                    try MediaDocumentImport.readFile(at: url)
+                }.value
+                guard generation == importGeneration else { return }
                 model.stageArtworkApply(imported: imported)
             } catch {
+                guard generation == importGeneration else { return }
                 model.errorMessage = MediaErrorText.describe(error)
             }
         }
@@ -497,12 +542,31 @@ public struct LaunchKeypadsModuleView: View {
     private func handlePasscodeDigitImport(_ result: Result<[URL], Error>) {
         guard let digit = pendingDigit else { return }
         pendingDigit = nil
-        guard case .success(let urls) = result, let url = urls.first else { return }
+        let url: URL
+        switch result {
+        case .success(let urls):
+            guard let first = urls.first else { return }
+            url = first
+        case .failure(let error):
+            if !isUserCancelledError(error) {
+                model.errorMessage = MediaErrorText.describe(error)
+            }
+            return
+        }
+        guard !importingFile else { return }
+        importingFile = true
+        model.errorMessage = nil
+        let generation = importGeneration
         Task {
+            defer { importingFile = false }
             do {
-                let imported = try MediaDocumentImport.readFile(at: url)
+                let imported = try await Task.detached(priority: .userInitiated) {
+                    try MediaDocumentImport.readFile(at: url)
+                }.value
+                guard generation == importGeneration else { return }
                 model.setPasscodeDigit(digit, data: imported.data)
             } catch {
+                guard generation == importGeneration else { return }
                 model.errorMessage = MediaErrorText.describe(error)
             }
         }
@@ -511,21 +575,55 @@ public struct LaunchKeypadsModuleView: View {
     private func handleDialerKeyImport(_ result: Result<[URL], Error>) {
         guard let keyID = pendingDialerKey else { return }
         pendingDialerKey = nil
-        guard case .success(let urls) = result, let url = urls.first else { return }
+        let url: URL
+        switch result {
+        case .success(let urls):
+            guard let first = urls.first else { return }
+            url = first
+        case .failure(let error):
+            if !isUserCancelledError(error) {
+                model.errorMessage = MediaErrorText.describe(error)
+            }
+            return
+        }
+        guard !importingFile else { return }
+        importingFile = true
+        model.errorMessage = nil
+        let generation = importGeneration
         Task {
+            defer { importingFile = false }
             do {
-                let imported = try MediaDocumentImport.readFile(at: url)
+                let imported = try await Task.detached(priority: .userInitiated) {
+                    try MediaDocumentImport.readFile(at: url)
+                }.value
+                guard generation == importGeneration else { return }
                 model.replaceDialerKey(keyID, with: imported)
             } catch {
+                guard generation == importGeneration else { return }
                 model.errorMessage = MediaErrorText.describe(error)
             }
         }
     }
 
     private func handleDialerThemeImport(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
+        let url: URL
+        switch result {
+        case .success(let urls):
+            guard let first = urls.first else { return }
+            url = first
+        case .failure(let error):
+            if !isUserCancelledError(error) {
+                model.errorMessage = MediaErrorText.describe(error)
+            }
+            return
+        }
+        guard !importingFile else { return }
+        importingFile = true
+        model.errorMessage = nil
+        let generation = importGeneration
         Task {
-            await model.importDialerTheme(from: url)
+            defer { importingFile = false }
+            await model.importDialerTheme(from: url, isCurrent: { generation == importGeneration })
         }
     }
 
