@@ -125,9 +125,11 @@ static uint64_t GXSPartForPath(NSString *path) {
 
     NSString *rest = [path substringFromIndex:kSystemGroupRoot.length];
     NSArray<NSString *> *components = [rest componentsSeparatedByString:@"/"];
-    if (components.count < 2 || !components[0].length) return GXSystemGroupErrorUnsupported;
+    // Container root alone is a valid query: the group identifier
+    // is the first component; requiring a subpath made every
+    // .systemGroup(id) acquire fail -21 on this route.
+    if (components.count < 1 || !components[0].length) return GXSystemGroupErrorUnsupported;
     NSString *group = components[0];
-    NSString *containerRoot = [kSystemGroupRoot stringByAppendingString:group];
     uint64_t part = GXSPartForPath(path);
 
     static dispatch_once_t once;
@@ -184,7 +186,23 @@ static uint64_t GXSPartForPath(NSString *path) {
         free(token);
         freeQuery(query);
 
-        BOOL covers = [tokenPath hasPrefix:containerRoot];
+        // Token must cover the REQUESTED path, not merely sit in
+        // the container: a Caches-part token for a
+        // ConfigurationProfiles request would consume fine, fail
+        // the leaf open, and poison auto route (no hotd0g fallback).
+        NSString *normalizedToken = tokenPath;
+        if ([normalizedToken hasPrefix:@"/var/"]) {
+            normalizedToken = [@"/private" stringByAppendingString:normalizedToken];
+        }
+        while (normalizedToken.length > 1 &&
+               [normalizedToken hasSuffix:@"/"]) {
+            normalizedToken = [normalizedToken substringToIndex:normalizedToken.length - 1];
+        }
+        // Empty token path must never cover: @"" + @"/" prefixes
+        // every absolute path.
+        BOOL covers = normalizedToken.length > 0 &&
+            ([path isEqualToString:normalizedToken] ||
+             [path hasPrefix:[normalizedToken stringByAppendingString:@"/"]]);
         int64_t handle = -1;
         if (covers) {
             NSMutableData *terminated = [[text dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
@@ -196,7 +214,7 @@ static uint64_t GXSPartForPath(NSString *path) {
                          @"flags": @(flagSets[attempt]), @"tokenPath": tokenPath,
                          @"covers": @(covers), @"handle": @(handle)};
         GXSLog(@"%@ group=%@ part=%llu token=%@ covers=%d handle=%lld", covers ? @"granted" : @"mismatch",
-               group, (unsigned long long)part, tokenPath, covers, (long long)handle);
+               group, (unsigned long long)part, covers, (long long)handle);
         if (!covers) {
             if (handle >= 0 && release) release(handle);
             finalError = GXSystemGroupErrorMismatch;

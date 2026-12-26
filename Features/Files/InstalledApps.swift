@@ -49,6 +49,14 @@ final class InstalledAppsModel {
 
     func load(force: Bool = false) async {
         guard !isLoading, force || !loaded else { return }
+        // Route switch invalidates every static cache: verdicts from
+        // the old route must not pose as current-route results.
+        if Self.cachedRoute != nil, Self.cachedRoute != routes.route {
+            Self.cachedApps = []; Self.cachedAt = nil; Self.cachedRoute = nil
+        }
+        if Self.failedRoute != nil, Self.failedRoute != routes.route {
+            Self.failedAt = nil; Self.failedRoute = nil
+        }
         if !force, let cachedAt = Self.cachedAt,
            Self.cachedRoute == routes.route,
            Date().timeIntervalSince(cachedAt) < 300,
@@ -60,20 +68,23 @@ final class InstalledAppsModel {
         if !force, let failedAt = Self.failedAt,
            Self.failedRoute == routes.route,
            Date().timeIntervalSince(failedAt) < 60 {
-            apps = Self.cachedRoute == routes.route
-                ? Self.cachedApps : []
+            apps = []
             loaded = true
-            errorMessage = NSLocalizedString(
-                "files.installed_apps.empty", comment: "")
+            errorMessage = String(
+                format: NSLocalizedString(
+                    "files.installed_apps.unavailable_format", comment: ""),
+                NSLocalizedString(
+                    "files.installed_apps.empty", comment: ""))
             return
         }
+        let scanRoute = routes.route
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
         var failures: [String] = []
         for candidate in Self.candidates {
             do {
-                if let snapshot = try await scan(candidate) {
+                if let snapshot = try await scan(candidate, route: scanRoute) {
                     let found = Self.apps(from: snapshot)
                     // A store that parses but yields no verified
                     // bundle paths is not proof the next candidate
@@ -83,7 +94,7 @@ final class InstalledAppsModel {
                     loaded = true
                     Self.cachedApps = found
                     Self.cachedAt = Date()
-                    Self.cachedRoute = routes.route
+                    Self.cachedRoute = scanRoute
                     Self.failedAt = nil
                     return
                 }
@@ -96,12 +107,20 @@ final class InstalledAppsModel {
                 if PrivilegedAccessModel.isTransient(error) { break }
             }
         }
-        // Keep a previously loaded list on refresh failure.
+        // Keep a previously loaded list on refresh failure, but do
+        // not poison the failure cache while a usable list is on
+        // screen: the next entry must retry, not replay the failure
+        // over the kept list.
         if apps.isEmpty, Self.cachedRoute == routes.route {
             apps = Self.cachedApps
         }
-        Self.failedAt = Date()
-        Self.failedRoute = routes.route
+        if apps.isEmpty {
+            Self.failedAt = Date()
+            Self.failedRoute = scanRoute
+        } else {
+            Self.failedAt = nil
+            Self.failedRoute = nil
+        }
         loaded = true
         errorMessage = String(
             format: NSLocalizedString(
@@ -154,13 +173,13 @@ final class InstalledAppsModel {
         .internalDaemonRoot, .mobileLibraryCaches, .lsdSystemGroup
     ]
 
-    private func scan(_ candidate: Candidate) async throws
+    private func scan(_ candidate: Candidate, route: AccessRoute) async throws
         -> LaunchServicesSnapshot?
     {
         switch candidate {
         case .internalDaemonRoot:
             let root = "/private/var/mobile/Containers/Data/InternalDaemon"
-            let lease = try await acquire(.privateDirectory(root))
+            let lease = try await acquire(.privateDirectory(root), route: route)
             // Identify lsd's container by its metadata plist
             // first: walking Library/Caches in every daemon
             // container would fall through to a daemon acquire
@@ -172,11 +191,11 @@ final class InstalledAppsModel {
                 for entry in entries {
                     try Task.checkCancellation()
                     guard Date() < deadline else { break }
-                    let container = root + "/" + entry.file.relativePath
-                    guard try await isLaunchServicesContainer(container)
+                    guard try await isLaunchServicesContainer(
+                        entry.file.relativePath, lease: lease)
                     else { continue }
                     if let snapshot = try await store(
-                        in: entry.file.relativePath + "/Library/Caches",
+                        in: [entry.file.relativePath, "Library", "Caches"],
                         lease: lease) {
                         await lease.close()
                         return snapshot
@@ -190,9 +209,10 @@ final class InstalledAppsModel {
             return nil
         case .mobileLibraryCaches:
             let lease = try await acquire(
-                .privateDirectory("/private/var/mobile/Library/Caches"))
+                .privateDirectory("/private/var/mobile/Library/Caches"),
+                route: route)
             do {
-                let snapshot = try await store(in: nil, lease: lease)
+                let snapshot = try await store(in: [], lease: lease)
                 await lease.close()
                 return snapshot
             } catch {
@@ -201,10 +221,11 @@ final class InstalledAppsModel {
             }
         case .lsdSystemGroup:
             let lease = try await acquire(
-                .systemGroup("systemgroup.com.apple.lsd"))
+                .systemGroup("systemgroup.com.apple.lsd"),
+                directory: ["Library", "Caches"], route: route)
             do {
                 let snapshot = try await store(
-                    in: "Library/Caches", lease: lease)
+                    in: [], lease: lease)
                 await lease.close()
                 return snapshot
             } catch {
@@ -214,24 +235,28 @@ final class InstalledAppsModel {
         }
     }
 
-    private func isLaunchServicesContainer(_ path: String) async throws
-        -> Bool
-    {
-        let lease: any AccessLease
+    /// Metadata check under the held ancestor lease: a child lease
+    /// walks descriptors inside the one grant, so scanning up to
+    /// 256 containers costs zero extra daemon acquisitions (a
+    /// per-container acquire evicted the ancestor cache and could
+    /// issue 256 daemon requests).
+    private func isLaunchServicesContainer(
+        _ name: String, lease: any AccessLease
+    ) async throws -> Bool {
+        let child: any AccessLease
         do {
-            lease = try await acquire(.privateDirectory(path))
+            child = try await lease.childLease(directory: [name])
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             if PrivilegedAccessModel.isTransient(error) { throw error }
             return false
         }
-        // Size-check before the unbounded lease read.
         let entries: [AccessEntry]
         do {
-            entries = try await lease.list()
+            entries = try await child.list()
         } catch {
-            await lease.close()
+            await child.close()
             if error is CancellationError
                 || PrivilegedAccessModel.isTransient(error) {
                 throw error
@@ -245,22 +270,22 @@ final class InstalledAppsModel {
               metadata.file.bytes > 0,
               metadata.file.bytes <= 1_048_576
         else {
-            await lease.close()
+            await child.close()
             return false
         }
         let data: Data?
         do {
-            data = try await lease.read(
+            data = try await child.read(
                 ".com.apple.mobile_container_manager.metadata.plist")
         } catch {
-            await lease.close()
+            await child.close()
             if error is CancellationError
                 || PrivilegedAccessModel.isTransient(error) {
                 throw error
             }
             return false
         }
-        await lease.close()
+        await child.close()
         guard let data,
               let plist = try? PropertyListSerialization.propertyList(
                 from: data, format: nil) as? [String: Any]
@@ -272,16 +297,19 @@ final class InstalledAppsModel {
     /// newest-looking CSStore in it. Listing a subdirectory goes
     /// through a fresh lease on that exact directory so relative
     /// reads stay inside one grant.
-    private func store(in subdirectory: String?, lease: any AccessLease)
+    private func store(in subdirectory: [String], lease: any AccessLease)
         async throws -> LaunchServicesSnapshot?
     {
+        // Child lease under the held grant: no daemon acquisition
+        // for a subdirectory the ancestor already covers.
         let dirLease: any AccessLease
-        if let subdirectory {
-            dirLease = try await acquire(
-                .privateDirectory(
-                    lease.workspaceRootURL.path + "/" + subdirectory))
-        } else {
+        let ownsDirLease: Bool
+        if subdirectory.isEmpty {
             dirLease = lease
+            ownsDirLease = false
+        } else {
+            dirLease = try await lease.childLease(directory: subdirectory)
+            ownsDirLease = true
         }
         do {
             let stores = try await dirLease.list()
@@ -321,26 +349,27 @@ final class InstalledAppsModel {
                 }.value
                 if let snapshot,
                    !Self.apps(from: snapshot).isEmpty {
-                    if subdirectory != nil { await dirLease.close() }
+                    if ownsDirLease { await dirLease.close() }
                     return snapshot
                 }
             }
         } catch {
-            if subdirectory != nil { await dirLease.close() }
+            if ownsDirLease { await dirLease.close() }
             throw error
         }
-        if subdirectory != nil { await dirLease.close() }
+        if ownsDirLease { await dirLease.close() }
         return nil
     }
 
-    private func acquire(_ target: AccessTarget) async throws
-        -> any AccessLease
-    {
+    private func acquire(
+        _ target: AccessTarget, directory: [String] = [],
+        route: AccessRoute
+    ) async throws -> any AccessLease {
         try await access.acquire(
             target,
-            directory: [],
+            directory: directory,
             actions: [.list, .read],
-            route: routes.route,
+            route: route,
             timeout: .seconds(12),
             lifetime: .seconds(120)
         )
@@ -409,7 +438,7 @@ public struct InstalledAppsView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+                    } else {
                     List(visibleApps) { app in
                     Button {
                         router.push(
@@ -430,7 +459,8 @@ public struct InstalledAppsView: View {
                     }
                     .accessibilityIdentifier(
                         "files.installedApp.\(app.bundleID)")
-                }
+                    }
+                    }
                 }
                 .searchable(text: $searchText)
             }

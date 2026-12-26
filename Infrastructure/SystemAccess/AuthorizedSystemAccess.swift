@@ -498,14 +498,29 @@ struct AuthorizedSystemAccess: SystemAccess {
         try Task.checkCancellation()
         guard timeout > .zero else { throw SystemAccessError.timedOut }
         guard lifetime > .zero else { throw SystemAccessError.expired }
-        let (requested, url) = try AuthorizedSystemAccess.resolve(target, route: route)
+        let (requested, resolvedURL) = try AuthorizedSystemAccess.resolve(target, route: route)
+        // SystemGroup: the bridge query needs a path inside the
+        // container (group id + subpath); handing it the bare
+        // container root failed -21 on the container-manager route
+        // and gave hotd0g a root it refuses. Fold the directory
+        // components into the acquired path itself.
+        var url = resolvedURL
+        var effectiveDirectory = directory
+        if case .systemGroup = target {
+            let subpath = directory.isEmpty ? ["Library", "Caches"] : directory
+            for component in subpath {
+                try DirectoryGrant.validate(component)
+                url.appendPathComponent(component, isDirectory: true)
+            }
+            effectiveDirectory = []
+        }
         let grant: DirectoryGrant
         if target.requiresSandboxExtension {
             grant = try await AuthorizedSystemAccess.acquireSystemGrant(
-                url: url, directory: directory, route: requested, timeout: timeout
+                url: url, directory: effectiveDirectory, route: requested, timeout: timeout
             )
         } else {
-            grant = try DirectoryGrant(source: requested, url: url, directory: directory)
+            grant = try DirectoryGrant(source: requested, url: url, directory: effectiveDirectory)
         }
         do {
             try Task.checkCancellation()

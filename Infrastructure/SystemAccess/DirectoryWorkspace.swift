@@ -35,6 +35,24 @@ actor DirectoryWorkspace: AccessLease {
 
     func close() { finish(.closed) }
 
+    func childLease(directory: [String]) throws -> any AccessLease {
+        if ContinuousClock.now >= deadline { finish(.expired) }
+        guard let grant else { throw ended ?? SystemAccessError.closed }
+        guard grant.retain() else { throw SystemAccessError.closed }
+        do {
+            let child = try DirectoryGrant(parent: grant, directory: directory)
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            let lease = DirectoryWorkspace(
+                grant: child, actions: actions,
+                lifetime: max(remaining, .seconds(1)))
+            Task { await lease.scheduleExpiry() }
+            return lease
+        } catch {
+            grant.release()
+            throw error
+        }
+    }
+
     var isEnded: Bool {
         if ContinuousClock.now >= deadline { finish(.expired) }
         return grant == nil

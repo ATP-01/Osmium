@@ -115,6 +115,9 @@ private actor ListFailingLease: AccessLease {
         try await inner.createDirectory(name: name)
     }
     func close() async { await inner.close() }
+    func childLease(directory: [String]) async throws -> any AccessLease {
+        try await inner.childLease(directory: directory)
+    }
     func atomicCreateExclusive(
         stagedRelativePath: String, targetRelativePath: String
     ) async throws {
@@ -1067,5 +1070,22 @@ final class HomeFilesMergeRouterTests: XCTestCase {
         let apps = InstalledAppsModel.apps(from: snapshot)
         XCTAssertEqual(apps.map(\.bundleID), ["com.example.alpha"])
         XCTAssertEqual(apps.first?.displayName, "Alpha")
+    }
+
+    /// agy High3: /var spelling must hit structural/Wallet checks.
+    func testRequestNormalizesVarSpellingFirst() throws {
+        XCTAssertThrowsError(try PrivilegedDirectoryAccess.request(
+            access: .privateDirectory(
+                rootPath: "/var/containers/Bundle/Application"),
+            path: "/var/containers/Bundle/Application",
+            route: .auto))
+        let wallet = try PrivilegedDirectoryAccess.request(
+            access: .privateDirectory(rootPath: "/var/mobile/Library"),
+            path: "/var/mobile/Library/Passes/Cards/ABC",
+            route: .auto)
+        XCTAssertEqual(wallet.directory, ["ABC"])
+        if case .passes = wallet.target {} else {
+            XCTFail("wallet descendant must use passes target")
+        }
     }
 }

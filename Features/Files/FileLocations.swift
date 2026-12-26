@@ -389,12 +389,26 @@ final class FileLocationsModel {
             if case .appGroup = location.access { return false }
             // Installed apps scan on open, never in the probe round.
             if case .installedApps = location.access { return false }
+            // System Group extras are best-effort: a transient
+            // MobileGestalt -44 (unverified) must not suppress the
+            // certificate-mismatch banner for 300s.
+            if case .systemGroup = location.access { return false }
             // Structural roots are always unavailable; counting them
             // would fake a certificate mismatch on transient failure.
             if Self.structurallyUnavailableIDs.contains(location.id) { return false }
             return location.access.isPrivileged
         }
         guard !privileged.isEmpty else { return false }
+        // System Group success proves the certificate works, even
+        // though its transient failure proves nothing (above).
+        let systemGroupWorks = locations.contains { location in
+            guard case .systemGroup = location.access else { return false }
+            switch probes[location.id] ?? .notProbed {
+            case .available, .partial: return true
+            default: return false
+            }
+        }
+        guard !systemGroupWorks else { return false }
         return privileged.allSatisfy { location in
             if case .unavailable = probes[location.id] ?? .notProbed { return true }
             return false
@@ -708,10 +722,16 @@ enum PrivilegedDirectoryAccess {
         path: String,
         route: AccessRoute
     ) throws -> (target: AccessTarget, directory: [String], route: AccessRoute) {
+        // Normalize /var spelling FIRST: structural-root and Wallet
+        // checks below compare against /private/var literals, so a
+        // /var-spelled path bypassed them entirely.
+        let path = path.hasPrefix("/var/") ? "/private" + path : path
         switch locationAccess {
         case .documents:
             throw SystemAccessError.invalidPath
-        case .privateDirectory(let rootPath):
+        case .privateDirectory(let rawRoot):
+            let rootPath = rawRoot.hasPrefix("/var/")
+                ? "/private" + rawRoot : rawRoot
             try validate(path: path, inside: rootPath)
             // Grant the ancestor root, not the exact leaf: an extension
             // consumed for a leaf directory does not cover siblings the
@@ -841,7 +861,9 @@ enum PrivilegedDirectoryAccess {
         _ = try relativeComponents(path: path, inside: rootPath)
     }
 
-    static func relativeComponents(path: String, inside rootPath: String) throws -> [String] {
+    static func relativeComponents(path rawPath: String, inside rawRoot: String) throws -> [String] {
+        let path = rawPath.hasPrefix("/var/") ? "/private" + rawPath : rawPath
+        let rootPath = rawRoot.hasPrefix("/var/") ? "/private" + rawRoot : rawRoot
         guard path.hasPrefix("/"), rootPath.hasPrefix("/"),
               !path.contains("\0"), !rootPath.contains("\0")
         else { throw SystemAccessError.invalidPath }

@@ -103,6 +103,10 @@ protocol AccessLease: WorkspaceFileSystemProtocol {
     func list() async throws -> [AccessEntry]
     func read(_ name: String) async throws -> Data
     func createDirectory(name: String) async throws
+    /// Child lease under this lease's grant (descriptor walk, no new
+    /// daemon acquisition). Scan code must use this instead of
+    /// acquiring every subdirectory from the daemon.
+    func childLease(directory: [String]) async throws -> any AccessLease
     func close() async
 }
 
