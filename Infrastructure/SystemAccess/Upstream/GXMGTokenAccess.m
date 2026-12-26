@@ -11,6 +11,7 @@
 #import "worse_query.h"
 
 #import <dlfcn.h>
+#import <fcntl.h>
 #import <errno.h>
 #import <pthread.h>
 #import <stdarg.h>
@@ -30,6 +31,26 @@ static NSString *const GXMGAppGroupParent =
 
 static NSString *gMGLogTag = @"mgcache";
 
+static void GXAppendLogLine(NSString *path, NSString *payload) {
+    // O_APPEND single write: seek+write can clobber a concurrent
+    // writer (or the Swift session header) and the old atomic
+    // fallback could rename over a freshly cleared log.
+    if (!path.length) return;
+    NSData *data = [payload dataUsingEncoding:NSUTF8StringEncoding];
+    int fd = open(path.UTF8String, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    const uint8_t *bytes = data.bytes;
+    NSUInteger remaining = data.length;
+    while (remaining > 0) {
+        ssize_t written = write(fd, bytes, remaining);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        bytes += written;
+        remaining -= (NSUInteger)written;
+    }
+    close(fd);
+}
+
 static void GXMLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 static void GXMLog(NSString *format, ...) {
     va_list arguments;
@@ -43,14 +64,7 @@ static void GXMLog(NSString *format, ...) {
         if (documents.length) {
             NSString *path = [documents stringByAppendingPathComponent:@"osmium-system-access.log"];
             NSString *payload = [tagged stringByAppendingString:@"\n"];
-            NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
-            if (handle) {
-                [handle seekToEndOfFile];
-                [handle writeData:[payload dataUsingEncoding:NSUTF8StringEncoding]];
-                [handle closeFile];
-            } else {
-                [payload writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            }
+            GXAppendLogLine(path, payload);
         }
     }
     [[NSNotificationCenter defaultCenter] postNotificationName:@"Osmium.systemAccess.log"
