@@ -311,8 +311,9 @@ final class AncestorGrantCache: @unchecked Sendable {
     }
 
     /// Drops one entry (dead extension): next acquire re-asks daemon.
-    func evict(path: String) {
+    func evict(path: String, generation expected: Int? = nil) {
         lock.lock()
+        if let expected, expected != generation { lock.unlock(); return }
         let grant = entries.removeValue(forKey: path)?.grant
         lock.unlock()
         grant?.release()
@@ -548,11 +549,15 @@ struct AuthorizedSystemAccess: SystemAccess {
         // acquisition of the exact path instead of failing.
         // Wallet Cards keeps its leaf grant: a cached Library ancestor
         // covering the path does not prove Passes subtree writability.
+        // Canonicalize once: /var vs /private/var spellings must
+        // share one cache key or each misses the other's grant and
+        // negative entry and re-acquires from the daemon (stage 13).
         let canonicalPath = url.path.hasPrefix("/var/")
             ? "/private" + url.path : url.path
         let isWalletCards = canonicalPath == passesCardsPath
             || canonicalPath.hasPrefix(passesCardsPath + "/")
-        if let hit = cache.retainedGrantCovering(path: url.path, route: route) {
+        let hitGeneration = cache.currentGeneration
+        if let hit = cache.retainedGrantCovering(path: canonicalPath, route: route) {
             // Wallet: only an exact Cards leaf hit counts; a Library
             // ancestor hit does not prove Passes writability.
             if isWalletCards, !hit.relative.isEmpty {
@@ -578,25 +583,25 @@ struct AuthorizedSystemAccess: SystemAccess {
                         // failure keeps the grant, so repeat calls
                         // fail at the walk without touching the daemon.
                         if isDeadGrantError(error) {
-                            cache.evict(path: url.path)
+                            cache.evict(path: canonicalPath, generation: hitGeneration)
                             // Negative-cache the refusal too: evict
                             // alone makes the next call re-acquire
                             // from the daemon, fail the same walk,
                             // and evict again — a hammer loop.
                             if let accessError = error as? SystemAccessError {
-                                cache.storeFailure(accessError, for: url.path, route: route)
+                                cache.storeFailure(accessError, for: canonicalPath, route: route, generation: hitGeneration)
                             }
                         }
                         throw error
                     }
                     if isDeadGrantError(error) {
-                        cache.evict(path: hit.key)
+                        cache.evict(path: hit.key, generation: hitGeneration)
                     }
                 }
             }
         }
         if !bypassNegativeCache,
-           let negative = cache.negativeError(for: url.path, route: route) {
+           let negative = cache.negativeError(for: canonicalPath, route: route) {
             throw negative
         }
         let generation = cache.currentGeneration
@@ -605,10 +610,10 @@ struct AuthorizedSystemAccess: SystemAccess {
             // attempt passed the pre-gate check before the negative
             // entry existed and would each re-hammer a refusing daemon.
             if !bypassNegativeCache,
-               let negative = cache.negativeError(for: url.path, route: route) {
+               let negative = cache.negativeError(for: canonicalPath, route: route) {
                 throw negative
             }
-            if let hit = cache.retainedGrantCovering(path: url.path, route: route) {
+            if let hit = cache.retainedGrantCovering(path: canonicalPath, route: route) {
                 if isWalletCards, !hit.relative.isEmpty {
                     hit.grant.release()
                 } else {
@@ -622,9 +627,9 @@ struct AuthorizedSystemAccess: SystemAccess {
                         hit.grant.release()
                         if hit.relative.isEmpty {
                             if isDeadGrantError(error) {
-                                cache.evict(path: url.path)
+                                cache.evict(path: canonicalPath, generation: generation)
                                 if let accessError = error as? SystemAccessError {
-                                    cache.storeFailure(accessError, for: url.path, route: route)
+                                    cache.storeFailure(accessError, for: canonicalPath, route: route, generation: generation)
                                 }
                             }
                             throw error
@@ -636,7 +641,7 @@ struct AuthorizedSystemAccess: SystemAccess {
                         // ENOENT/ENOTDIR. Fall through to a fresh
                         // acquire below either way.
                         if isDeadGrantError(error) {
-                            cache.evict(path: hit.key)
+                            cache.evict(path: hit.key, generation: generation)
                         }
                     }
                 }
@@ -644,7 +649,7 @@ struct AuthorizedSystemAccess: SystemAccess {
             do {
                 let root = try await openWithin(timeout) {
                     let consumed = try await acquireExtensionOffPool(
-                        path: url.path, route: route,
+                        path: canonicalPath, route: route,
                         deadline: ContinuousClock.now.advanced(by: timeout))
                     return try DirectoryGrant(
                         source: consumed.route, url: url, directory: [],
@@ -655,7 +660,7 @@ struct AuthorizedSystemAccess: SystemAccess {
                 // deterministically, the cached root makes the next
                 // call fail at the walk (relative empty -> throw)
                 // instead of re-acquiring from the daemon every time.
-                cache.store(root, for: url.path, route: root.source,
+                cache.store(root, for: canonicalPath, route: root.source,
                             generation: generation)
                 do {
                     let child = try DirectoryGrant(parent: root, directory: directory)
@@ -671,8 +676,8 @@ struct AuthorizedSystemAccess: SystemAccess {
                     // hit -> evict -> daemon. Negative-cache it.
                     if isDeadGrantError(error),
                        let accessError = error as? SystemAccessError {
-                        cache.evict(path: url.path)
-                        cache.storeFailure(accessError, for: url.path, route: route,
+                        cache.evict(path: canonicalPath)
+                        cache.storeFailure(accessError, for: canonicalPath, route: route,
                                            generation: generation)
                     }
                     throw error
@@ -682,9 +687,9 @@ struct AuthorizedSystemAccess: SystemAccess {
                 // the same deterministic refusal class; without the
                 // negative entry every call re-asks the daemon.
                 if case .acquisitionFailed = error {
-                    cache.storeFailure(error, for: url.path, route: route, generation: generation)
+                    cache.storeFailure(error, for: canonicalPath, route: route, generation: generation)
                 } else if case .permissionDenied = error {
-                    cache.storeFailure(error, for: url.path, route: route, generation: generation)
+                    cache.storeFailure(error, for: canonicalPath, route: route, generation: generation)
                 }
                 throw error
             }
