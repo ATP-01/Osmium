@@ -82,16 +82,66 @@ public actor IconThemeEngine: IconThemeEngineProtocol {
         (try? loadLayoutBackupMetadata()) != nil
     }
 
+    /// Batch thumbnails (stage 19): one lease for all WebClip
+    /// fallbacks (never per-record acquire), aggregate retained
+    /// cap; records past the cap keep honest placeholders.
+    public func thumbnailData(for records: [ThemedIconRecord]) async -> [UUID: Data] {
+        var result: [UUID: Data] = [:]
+        var retained = 0
+        var missing: [ThemedIconRecord] = []
+        for record in records.prefix(256) {
+            let thumbURL = thumbnailsDir.appendingPathComponent("\(record.webclipID).png")
+            if let local = (try? AppearanceFileIO.readOptional(
+                at: thumbURL, maxBytes: 8 * 1024 * 1024)) ?? nil,
+               retained + local.count <= 64 * 1024 * 1024 {
+                result[record.id] = local
+                retained += local.count
+            } else {
+                missing.append(record)
+            }
+        }
+        // Charge the retained budget INSIDE the lease (stage 20):
+        // capping only while merging held every missing icon in
+        // memory first, defeating the aggregate cap.
+        let budget = 64 * 1024 * 1024 - retained
+        guard !missing.isEmpty, budget > 0 else { return result }
+        let fallback = try? await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot in
+            var found: [(UUID, Data)] = []
+            var charged = 0
+            for record in missing {
+                let remaining = budget - charged
+                guard remaining > 0 else { break }
+                let iconURL = webClipsRoot
+                    .appendingPathComponent("\(record.webclipID).webclip", isDirectory: true)
+                    .appendingPathComponent("icon.png")
+                if let data = (try? AppearanceFileIO.readOptional(
+                    at: iconURL,
+                    maxBytes: min(24 * 1024 * 1024, remaining))) ?? nil {
+                    found.append((record.id, data))
+                    charged += data.count
+                }
+            }
+            return found
+        }
+        for (id, data) in fallback ?? [] where retained + data.count <= 64 * 1024 * 1024 {
+            result[id] = data
+            retained += data.count
+        }
+        return result
+    }
+
     public func thumbnailData(for record: ThemedIconRecord) async throws -> Data? {
         let thumbURL = thumbnailsDir.appendingPathComponent("\(record.webclipID).png")
-        if let local = try AppearanceFileIO.readOptional(at: thumbURL) {
+        if let local = try AppearanceFileIO.readOptional(
+            at: thumbURL, maxBytes: 8 * 1024 * 1024) {
             return local
         }
         return try await authorizer.withAuthorizedRoot(for: .webClips) { webClipsRoot in
             let iconURL = webClipsRoot
                 .appendingPathComponent("\(record.webclipID).webclip", isDirectory: true)
                 .appendingPathComponent("icon.png")
-            return try AppearanceFileIO.readOptional(at: iconURL)
+            return try AppearanceFileIO.readOptional(
+                at: iconURL, maxBytes: 24 * 1024 * 1024)
         }
     }
 

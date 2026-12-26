@@ -29,6 +29,18 @@ public struct ClosureLocationAuthorizer: AppearanceLocationAuthorizer {
         let fm = FileManager()
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else {
+            // Never used CarPlay wallpapers: the cache root simply
+            // does not exist yet (ENOENT specifically — fileExists
+            // also returns false on EACCES, which is a permission
+            // failure and must not masquerade as an empty state).
+            // listSlots maps this to an empty state; write paths
+            // still throw it honestly.
+            if location == .carPlayWallpaperCache {
+                var st = stat()
+                if stat(root.path, &st) != 0, errno == ENOENT {
+                    throw AppearanceError.carPlayCacheNotFound
+                }
+            }
             throw AppearanceError.authorizationFailed("Authorized root does not exist or is not a directory: \(location.identifier)")
         }
         let values = try root.resourceValues(forKeys: [.isSymbolicLinkKey])
@@ -55,6 +67,33 @@ enum AppearanceFileIO {
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
             return nil
         }
+    }
+
+    /// Bounded variant (stage 15): streams with a cap so an
+    /// oversized/corrupt file hits sizeLimitExceeded instead of
+    /// jetsam. Absent still returns nil; empty returns Data().
+    static func readOptional(at url: URL, maxBytes: Int) throws -> Data? {
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        } catch let error as NSError
+            where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            return nil
+        }
+        defer { try? handle.close() }
+        var data = Data()
+        while data.count <= maxBytes {
+            guard let chunk = try handle.read(
+                upToCount: maxBytes + 1 - data.count), !chunk.isEmpty
+            else { break }
+            data.append(chunk)
+        }
+        guard data.count <= maxBytes else {
+            throw AppearanceError.sizeLimitExceeded(limit: maxBytes, actual: data.count)
+        }
+        return data
     }
 
     static func readPlistDictionary(_ data: Data, at url: URL) throws -> [String: Any] {
