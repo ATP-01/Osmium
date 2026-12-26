@@ -199,6 +199,13 @@ final class PrivilegedProbeCache: @unchecked Sendable {
     /// same in-flight probe instead of interleaving two rounds.
     private var bannerTask: (id: UUID, task: Task<Void, Never>)?
     private var locationsTask: (id: UUID, task: Task<Void, Never>)?
+    /// Tail of the shared probe-turn chain. Since 0.3.3 the banner
+    /// and locations live on the same Home screen; their rounds must
+    /// run sequentially (second round hits the warm grant cache)
+    /// instead of interleaving acquires against the daemon.
+    /// Cleared by the tail task itself on completion, so a finished
+    /// chain releases every round/model it retained while queued.
+    private var probeTurnTail: (id: UUID, task: Task<Void, Never>)?
 
     var currentGeneration: Int { lock.lock(); defer { lock.unlock() }; return generation }
 
@@ -238,32 +245,55 @@ final class PrivilegedProbeCache: @unchecked Sendable {
     }
 
     /// Atomic join-or-claim: returns the in-flight task to join, or
-    /// installs `make()`'s task as the single flight. Creating the
+    /// installs `work`'s task as the single flight, queued behind
+    /// the previous probe round (banner/locations serialization).
+    /// Creating the
     /// task under the lock is safe (its @MainActor body is enqueued,
     /// never run synchronously here) and closes the force-after-join
     /// race where two joiners both fell through and started
     /// concurrent probe rounds.
     @MainActor
     func claimLocationsTask(
-        _ make: @MainActor () -> Task<Void, Never>
+        _ work: @escaping @MainActor () async -> Void
     ) -> (task: Task<Void, Never>, id: UUID, claimed: Bool) {
         lock.lock(); defer { lock.unlock() }
         if let locationsTask { return (locationsTask.task, locationsTask.id, false) }
-        let task = make()
+        let previous = probeTurnTail?.task
         let id = UUID()
+        let task = Task { @MainActor in
+            await previous?.value
+            await work()
+            // Self-clear: a claim whose claimer never clears must
+            // not leak the cache/model chain (stage 9).
+            self.clearLocationsTask(id: id)
+            self.clearProbeTurn(id: id)
+        }
+        probeTurnTail = (id, task)
         locationsTask = (id, task)
         return (task, id, true)
     }
     @MainActor
     func claimBannerTask(
-        _ make: @MainActor () -> Task<Void, Never>
+        _ work: @escaping @MainActor () async -> Void
     ) -> (task: Task<Void, Never>, id: UUID, claimed: Bool) {
         lock.lock(); defer { lock.unlock() }
         if let bannerTask { return (bannerTask.task, bannerTask.id, false) }
-        let task = make()
+        let previous = probeTurnTail?.task
         let id = UUID()
+        let task = Task { @MainActor in
+            await previous?.value
+            await work()
+            self.clearBannerTask(id: id)
+            self.clearProbeTurn(id: id)
+        }
+        probeTurnTail = (id, task)
         bannerTask = (id, task)
         return (task, id, true)
+    }
+
+    private func clearProbeTurn(id: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        if probeTurnTail?.id == id { probeTurnTail = nil }
     }
 
     func clear() {
@@ -280,6 +310,12 @@ final class FileLocationsModel {
     let locations: [FileLocation]
     private(set) var probes: [String: FileLocationProbe] = [:]
     private(set) var isProbing = false
+    /// Generation the in-flight round started under, and whether a
+    /// re-entry arrived after a route switch cleared the cache
+    /// mid-round. Without this, the old-route verdict latches on
+    /// screen until manual re-probe.
+    private var probeRoundGeneration: Int?
+    private var pendingProbeRecheck = false
 
     private let documentsRootURL: URL
     private let access: any SystemAccess
@@ -309,6 +345,8 @@ final class FileLocationsModel {
     /// every one failed — the state a mismatched certificate install
     /// produces. Never true while a probe is still pending.
     var allPrivilegedUnavailable: Bool {
+        // Never judge from stale verdicts while a round is queued.
+        guard !isProbing else { return false }
         // The own App Group is sandbox-served, not privileged: counting it
         // would mask a certificate mismatch behind a container that always
         // opens.
@@ -341,6 +379,21 @@ final class FileLocationsModel {
     ]
 
     func probeAll(force: Bool = false) async {
+        // Same-model re-entry (double-tap before the button
+        // disables) must not queue a second full round; the
+        // in-flight round already updates this model.
+        guard !isProbing else {
+            if probeCache.currentGeneration != probeRoundGeneration {
+                pendingProbeRecheck = true
+                // Old-route verdicts must not pose as current while
+                // the recheck is queued behind the running round.
+                for location in locations
+                where !Self.structurallyUnavailableIDs.contains(location.id) {
+                    probes[location.id] = .probing
+                }
+            }
+            return
+        }
         // Join-or-claim loop: exactly one probe round runs at a time
         // across model instances. A force caller that joined someone
         // else's round loops and claims its own round afterwards
@@ -352,17 +405,43 @@ final class FileLocationsModel {
                 return
             }
             let generation = probeCache.currentGeneration
+            probeRoundGeneration = generation
+            // Mark probing at claim/join time, not when the round
+            // starts: queued behind a banner round (or joining
+            // another model's round) must not present old-route
+            // verdicts as current (stage 13).
+            for location in locations
+            where !Self.structurallyUnavailableIDs.contains(location.id) {
+                probes[location.id] = .probing
+            }
             let claim = probeCache.claimLocationsTask {
-                Task { @MainActor in await self.performProbeAll(generation: generation) }
+                await self.performProbeAll(generation: generation)
             }
             if claim.claimed {
                 isProbing = true
-                defer { isProbing = false }
                 await claim.task.value
                 probeCache.clearLocationsTask(id: claim.id)
+                isProbing = false
+                if pendingProbeRecheck,
+                   probeCache.currentGeneration != generation {
+                    pendingProbeRecheck = false
+                    continue
+                }
+                pendingProbeRecheck = false
                 return
             }
+            // Joiners show probing too: their refresh button must
+            // not stay enabled (a force tap would queue an extra
+            // full round) while the joined round runs.
+            isProbing = true
             await claim.task.value
+            isProbing = false
+            if pendingProbeRecheck,
+               probeCache.currentGeneration != generation {
+                pendingProbeRecheck = false
+                continue
+            }
+            pendingProbeRecheck = false
             if !force {
                 if let cached = probeCache.locationProbes() {
                     probes = cached
@@ -376,6 +455,11 @@ final class FileLocationsModel {
     }
 
     private func performProbeAll(generation: Int) async {
+        // No stale verdict presented as current during re-probe.
+        for location in locations
+        where !Self.structurallyUnavailableIDs.contains(location.id) {
+            probes[location.id] = .probing
+        }
         for location in locations {
             if Self.structurallyUnavailableIDs.contains(location.id) {
                 probes[location.id] = .unavailable(
@@ -536,6 +620,21 @@ enum PrivilegedDirectoryAccess {
             // Library ancestor refused but exact leaf may grant
             // (SpringBoard/Preferences on device): one leaf retry,
             // serialized + negative-cached by the engine.
+            // Transient failure (timeout, daemon load codes -2/-6,
+            // backend down) is not evidence the ancestor route is
+            // wrong: a leaf retry would double daemon asks under
+            // exactly the load the probe chain exists to avoid
+            // (stage 15). Only a real refusal earns the leaf retry.
+            if let accessError = error as? SystemAccessError {
+                switch accessError {
+                case .timedOut, .backendUnavailable, .expired, .closed:
+                    throw error
+                case .acquisitionFailed(_, let code, _) where code == -2 || code == -6:
+                    throw error
+                default:
+                    break
+                }
+            }
             let libraryRoot = "/private/var/mobile/Library"
             guard case .privateDirectory(let targetPath) = target,
                   targetPath == libraryRoot, path != libraryRoot,
@@ -620,8 +719,11 @@ enum PrivilegedDirectoryAccess {
     ]
 
     static func ancestorRoot(for path: String) -> String? {
-        ancestorRoots.first { root in
-            path == root || path.hasPrefix(root + "/")
+        // /var spelling must match the /private/var roots, or a
+        // save silently runs without its ancestor lease.
+        let canonical = path.hasPrefix("/var/") ? "/private" + path : path
+        return ancestorRoots.first { root in
+            canonical == root || canonical.hasPrefix(root + "/")
         }
     }
 
@@ -733,6 +835,7 @@ final class PrivilegedDirectoryModel {
 
     private(set) var entries: [PrivilegedEntry] = []
     private(set) var isLoading = false
+    private var reloadQueued = false
     private(set) var routeName: String?
     private(set) var writable: Bool?
     var errorMessage: String?
@@ -762,7 +865,20 @@ final class PrivilegedDirectoryModel {
     }
 
     func load() async {
-        guard !isLoading else { return }
+        // Queue instead of dropping (stage 19): a create finishing
+        // during pull-to-refresh must still refresh the listing.
+        if isLoading {
+            reloadQueued = true
+            while isLoading {
+                try? await Task.sleep(for: .milliseconds(50))
+                if Task.isCancelled { return }
+            }
+            if reloadQueued {
+                reloadQueued = false
+                await load()
+            }
+            return
+        }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -938,8 +1054,17 @@ final class PrivilegedAccessModel {
     }
 
     private var isChecking = false
+    private var checkRoundGeneration: Int?
+    private var pendingCheckRecheck = false
 
     func check(force: Bool = false) async {
+        guard !isChecking else {
+            if probeCache.currentGeneration != checkRoundGeneration {
+                pendingCheckRecheck = true
+                state = .checking
+            }
+            return
+        }
         // Join-or-claim loop, same discipline as probeAll: one
         // banner round at a time across instances; force after
         // joining claims a sequential fresh round.
@@ -960,17 +1085,30 @@ final class PrivilegedAccessModel {
             // cancellation, so the probe always reaches a real per-area
             // verdict and the banner never latches a cancelled state.
             let generation = probeCache.currentGeneration
+            checkRoundGeneration = generation
             let claim = probeCache.claimBannerTask {
-                Task { @MainActor in await self.performCheck(generation: generation) }
+                await self.performCheck(generation: generation)
             }
             if claim.claimed {
                 await claim.task.value
                 probeCache.clearBannerTask(id: claim.id)
                 isChecking = false
+                if pendingCheckRecheck,
+                   probeCache.currentGeneration != generation {
+                    pendingCheckRecheck = false
+                    continue
+                }
+                pendingCheckRecheck = false
                 return
             }
             await claim.task.value
             isChecking = false
+            if pendingCheckRecheck,
+               probeCache.currentGeneration != generation {
+                pendingCheckRecheck = false
+                continue
+            }
+            pendingCheckRecheck = false
             if !force, let cached = probeCache.bannerState() {
                 state = cached
                 return

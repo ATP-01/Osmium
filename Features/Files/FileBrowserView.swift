@@ -465,7 +465,7 @@ public struct FileBrowserView: View {
                     Button {
                         router.push(
                             .fileViewer(location: .documents(relativePath: item.relativePath), mode: .auto),
-                            in: .files
+                            in: .home
                         )
                     } label: {
                         Label("editor.mode.auto", systemImage: EditorOpenMode.auto.systemImage)
@@ -477,7 +477,7 @@ public struct FileBrowserView: View {
                                     location: .documents(relativePath: item.relativePath),
                                     mode: mode
                                 ),
-                                in: .files
+                                in: .home
                             )
                         } label: {
                             Label(LocalizedStringKey(mode.titleKey), systemImage: mode.systemImage)
@@ -488,14 +488,14 @@ public struct FileBrowserView: View {
                 }
 
                 Button {
-                    router.push(.fileEditor(relativePath: item.relativePath), in: .files)
+                    router.push(.fileEditor(relativePath: item.relativePath), in: .home)
                 } label: {
                     Label("files.action.edit_text", systemImage: "pencil")
                 }
             }
 
             Button {
-                router.push(.fileInspector(relativePath: item.relativePath), in: .files)
+                router.push(.fileInspector(relativePath: item.relativePath), in: .home)
             } label: {
                 Label("files.action.info", systemImage: "info.circle")
             }
@@ -691,11 +691,11 @@ public struct FileBrowserView: View {
 
     private func openItem(_ item: FileItem) {
         if item.isDirectory {
-            router.push(.fileDirectory(relativePath: item.relativePath), in: .files)
+            router.push(.fileDirectory(relativePath: item.relativePath), in: .home)
         } else {
             router.push(
                 .fileViewer(location: .documents(relativePath: item.relativePath), mode: .auto),
-                in: .files
+                in: .home
             )
         }
     }
