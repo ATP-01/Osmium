@@ -80,6 +80,9 @@ public final class FileBrowserViewModel {
     public func reload() async {
         reloadGeneration += 1
         let generation = reloadGeneration
+        // Clear the stale failure first so an identical repeat
+        // failure is a value change the popup mirror can see.
+        if !isSearching { errorMessage = nil }
         isLoading = true
         defer {
             if generation == reloadGeneration {
@@ -111,6 +114,9 @@ public final class FileBrowserViewModel {
             let validPaths = Set(items.map(\.relativePath))
             selectedPaths = selectedPaths.intersection(validPaths)
             errorMessage = nil
+        } catch is CancellationError {
+            // Navigated away mid-reload: not a failure verdict.
+            return
         } catch {
             guard generation == reloadGeneration else { return }
             errorMessage = error.localizedDescription

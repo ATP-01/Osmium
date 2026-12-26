@@ -18,6 +18,7 @@ public struct FileBrowserView: View {
     @State private var pendingDeleteItems: [FileItem] = []
     @State private var showDeleteConfirmation = false
     @State private var sharePayload: SharePayload?
+    @State private var alertFailure: String?
 
     private struct TransferRequest: Identifiable {
         let id = UUID()
@@ -106,6 +107,14 @@ public struct FileBrowserView: View {
         .refreshable {
             await viewModel.reload()
         }
+        .onChange(of: viewModel.errorMessage) { _, failure in
+            // Search-as-you-type failures stay inline; a popup
+            // would dismiss the keyboard mid-typing.
+            if let failure, !viewModel.isSearching {
+                alertFailure = failure
+            }
+        }
+        .failureAlert(message: $alertFailure)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if viewModel.isSelecting {

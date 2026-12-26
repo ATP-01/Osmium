@@ -9,6 +9,7 @@ public struct PrivilegedDirectoryView: View {
 
     @State private var model: PrivilegedDirectoryModel
     @State private var creationKind: CreationKind?
+    @State private var alertFailure: String?
 
     private enum CreationKind: String, Identifiable {
         case folder
@@ -73,6 +74,10 @@ public struct PrivilegedDirectoryView: View {
         .refreshable {
             await model.load()
         }
+        .onChange(of: model.errorMessage) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .failureAlert(message: $alertFailure)
         .task(id: model.path) {
             await model.load()
         }
@@ -299,6 +304,7 @@ private struct PrivilegedCreationSheet: View {
     @State private var name = ""
     @State private var content = ""
     @State private var errorMessage: String?
+    @State private var alertFailure: String?
     @State private var isCreating = false
 
     var body: some View {
@@ -371,6 +377,7 @@ private struct PrivilegedCreationSheet: View {
                     .accessibilityIdentifier("files.privileged.create.confirmButton")
                 }
             }
+            .failureAlert(message: $alertFailure)
         }
     }
 
@@ -380,6 +387,7 @@ private struct PrivilegedCreationSheet: View {
         defer { isCreating = false }
         if let error = await onCreate(name, content) {
             errorMessage = error
+            alertFailure = error
         } else {
             dismiss()
         }

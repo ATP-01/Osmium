@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 
@@ -403,14 +404,17 @@ final class FileLocationsModel {
             probes[location.id] = .probing
             probes[location.id] = await probe(location)
         }
-        applyLibraryFallback()
+        let fallbackFromUnverified = applyLibraryFallback()
         // Transient verdicts cache only briefly (never five minutes
         // as hard denials, never zero — that re-probed every
-        // appearance and joiners claimed a second full round).
-        let hasUnverified = probes.values.contains {
-            if case .unverified = $0 { return true }
-            return false
-        }
+        // appearance and joiners claimed a second full round). A
+        // Library partial derived from an unverified probe is still
+        // transient evidence, so it must not pin the full TTL.
+        let hasUnverified = fallbackFromUnverified
+            || probes.values.contains {
+                if case .unverified = $0 { return true }
+                return false
+            }
         probeCache.storeLocations(
             probes, generation: generation,
             ttl: hasUnverified ? PrivilegedProbeCache.transientTTL
@@ -419,19 +423,30 @@ final class FileLocationsModel {
 
     /// Library root denied while SpringBoard/Preferences work is a
     /// partial grant, not a hard denial (device 2026-12-26).
-    private func applyLibraryFallback() {
+    /// Returns true when the partial was derived from an unverified
+    /// (transient) probe, so the caller caches it only briefly.
+    @discardableResult
+    private func applyLibraryFallback() -> Bool {
         let message: String
+        let fromUnverified: Bool
         switch probes["mobile-library"] ?? .notProbed {
-        case .unavailable(let text), .unverified(let text): message = text
-        default: return
+        case .unavailable(let text):
+            message = text
+            fromUnverified = false
+        case .unverified(let text):
+            message = text
+            fromUnverified = true
+        default: return false
         }
         let childWorks = ["springboard", "preferences", "passes-cards"].contains { id in
-            if case .available = probes[id] ?? .notProbed { return true }
-            return false
+            switch probes[id] ?? .notProbed {
+            case .available, .partial: return true
+            default: return false
+            }
         }
-        if childWorks {
-            probes["mobile-library"] = .partial(message: message)
-        }
+        guard childWorks else { return false }
+        probes["mobile-library"] = .partial(message: message)
+        return fromUnverified
     }
 
     func probe(_ location: FileLocation) async -> FileLocationProbe {
@@ -480,7 +495,24 @@ final class FileLocationsModel {
                 )
             } catch {
                 await lease.close()
-                throw error
+                // The grant itself succeeded; only listing failed
+                // (device 2026-12-26: Library/MobileGestalt grants
+                // landed r=1 w=1 while listing the root was refused).
+                // That is partial availability, never a hard denial.
+                // Cancellation/transient load stays unverified.
+                // Only a permission refusal is structural evidence
+                // the root is not listable; other list errors
+                // (missing-entry races, expired lease, EMFILE...)
+                // are no verdict and must not pin a 300s partial.
+                guard PrivilegedAccessModel.isListPermissionRefusal(error)
+                else {
+                    return .unverified(message: error.localizedDescription)
+                }
+                return .partial(message: String(
+                    format: NSLocalizedString(
+                        "files.locations.probe.granted_not_listable_format",
+                        comment: ""),
+                    error.localizedDescription))
             }
         } catch {
             if error is CancellationError || PrivilegedAccessModel.isTransient(error) {
@@ -749,6 +781,7 @@ final class PrivilegedDirectoryModel {
     func load() async {
         guard !isLoading else { return }
         isLoading = true
+        errorMessage = nil
         defer { isLoading = false }
         do {
             let (lease, listed) = try await withLease { lease in
@@ -772,6 +805,9 @@ final class PrivilegedDirectoryModel {
             routeName = lease.route.displayName
             writable = FileManager.default.isWritableFile(atPath: lease.workspaceRootURL.path)
             errorMessage = nil
+        } catch is CancellationError {
+            // Navigated away mid-load: not a failure verdict.
+            return
         } catch {
             entries = []
             errorMessage = error.localizedDescription
@@ -880,7 +916,17 @@ final class PrivilegedAccessModel {
         /// be wrong. Area names are proper nouns, shown as-is.
         /// `unverifiedAreas` were cancelled or timed out before a real
         /// verdict; they are neither granted nor denied.
-        case partial(grantedAreas: [String], deniedAreas: [String], unverifiedAreas: [String])
+        /// `reachableAreas` were granted by the daemon but listing the
+        /// root failed (device 2026-12-26: Library and MobileGestalt
+        /// grants landed while root listing was refused). Reachable is
+        /// proven access, so it is never reported as denied; it is also
+        /// not all-green, because browsing that root will not work.
+        case partial(
+            grantedAreas: [String],
+            reachableAreas: [String],
+            deniedAreas: [String],
+            unverifiedAreas: [String]
+        )
         /// No area granted yet, but at least one probe never reached a
         /// verdict (cancelled / timed out), so "not granted" — and the
         /// reinstall prescription that comes with it — would be a guess.
@@ -897,10 +943,6 @@ final class PrivilegedAccessModel {
     private let documentsRootURL: URL?
     /// Injectable for tests; production shares one cache app-wide.
     var probeCache = PrivilegedProbeCache()
-    /// Areas granted by the last completed check, retained across a
-    /// transient daemon failure so the banner never flips
-    /// partial -> not-granted on a timeout.
-    private var lastGrantedAreas: [String] = []
 
     init(
         access: any SystemAccess = AuthorizedSystemAccess(),
@@ -985,6 +1027,7 @@ final class PrivilegedAccessModel {
                 path: "/private/var/mobile/Containers/Data/Application"))
         ]
         var granted: [String] = []
+        var reachable: [String] = []
         var denied: [String] = []
         var unverified: [String] = []
         var transient: Set<String> = []
@@ -1000,7 +1043,24 @@ final class PrivilegedAccessModel {
                     granted.append(probe.name)
                 } catch {
                     await lease.close()
-                    throw error
+                    // Grant landed, listing failed: reachable, not
+                    // denied. Only cancellation / transient daemon
+                    // load is no verdict at all.
+                    if !Self.isListPermissionRefusal(error) {
+                        // Cancellation/transient and every non-
+                        // permission list error: no verdict, never
+                        // a structural reachable pinned for 300s.
+                        transient.insert(probe.name)
+                        unverified.append(probe.name)
+                    } else {
+                        if routeName == nil {
+                            routeName = lease.route.displayName
+                        }
+                        reachable.append(probe.name)
+                    }
+                    if firstFailure == nil {
+                        firstFailure = error.localizedDescription
+                    }
                 }
             } catch is CancellationError {
                 transient.insert(probe.name)
@@ -1036,21 +1096,23 @@ final class PrivilegedAccessModel {
         // Retained areas stay unverified (never fabricate all-green,
         // never refresh their own timestamp): they only keep the
         // verdict partial instead of flipping to not-granted.
-        let freshGranted = granted
+        // Reachable (grant landed, listing refused) is fresh proven
+        // access exactly like granted for retention purposes.
+        let freshGranted = granted + reachable
         let retained = freshGranted.isEmpty ? [] : probeCache.lastGrantedAreas
         var retainedAreas: [String] = []
         for area in retained
-        where transient.contains(area) && !granted.contains(area) {
+        where transient.contains(area) && !freshGranted.contains(area) {
             retainedAreas.append(area)
             denied.removeAll { $0 == area }
             // Area stays in unverified only (never listed as both
             // granted and unverified); retention keeps the verdict
             // partial via aggregate's retained input.
         }
-        lastGrantedAreas = freshGranted
         probeCache.storeGrantedAreas(freshGranted, generation: generation)
         state = Self.aggregate(
             granted: granted,
+            reachable: reachable,
             denied: denied,
             unverified: unverified,
             retained: retainedAreas,
@@ -1103,6 +1165,20 @@ final class PrivilegedAccessModel {
         }
     }
 
+    /// Grant landed but listing was refused on permission grounds
+    /// (EPERM/EACCES, mapped to permissionDenied by the workspace):
+    /// the only list failure that proves reachable-not-listable.
+    nonisolated static func isListPermissionRefusal(_ error: any Error) -> Bool {
+        switch error {
+        case SystemAccessError.permissionDenied:
+            return true
+        case SystemAccessError.posix(let code):
+            return code == EPERM || code == EACCES
+        default:
+            return false
+        }
+    }
+
     /// Daemon-load failures that say nothing about the grant itself:
     /// timeouts and bridge codes -2 (VoiceShortcuts did not answer),
     /// -6 (daemon refused) and -44 (MG race lost).
@@ -1122,18 +1198,26 @@ final class PrivilegedAccessModel {
     /// reached when every area was really probed and really denied.
     static func aggregate(
         granted: [String],
+        reachable: [String] = [],
         denied: [String],
         unverified: [String],
         retained: [String] = [],
         routeName: String,
         firstFailure: String
     ) -> State {
-        if denied.isEmpty && unverified.isEmpty {
+        // All-green only when every area granted AND listed; a
+        // reachable-but-not-listable area keeps the banner partial.
+        if !granted.isEmpty && denied.isEmpty && unverified.isEmpty
+            && reachable.isEmpty {
             return .granted(routeName: routeName)
         }
-        if !granted.isEmpty || !retained.isEmpty {
+        // `retained` alone is not partial evidence: in the real
+        // chain it only exists alongside a fresh grant/reachable,
+        // and retained-only inputs are unverified, never partial.
+        if !granted.isEmpty || !reachable.isEmpty {
             return .partial(
                 grantedAreas: granted,
+                reachableAreas: reachable,
                 deniedAreas: denied,
                 unverifiedAreas: unverified
             )
