@@ -68,7 +68,7 @@ struct WalletEditorView: View {
                     Button(hasFailedDraft ? "放弃" : (model.draft == nil ? "关闭" : "取消")) {
                         if model.draft == nil { dismiss() } else { confirmDiscard = true }
                     }
-                    .disabled(model.busy)
+                    .disabled(model.busy || alertFailure != nil)
                     .accessibilityIdentifier(hasFailedDraft ? "wallet.discard" : "wallet.close")
                 }
                 if model.draft != nil {
@@ -80,7 +80,7 @@ struct WalletEditorView: View {
                                 showOutcome = true
                             }
                         }
-                            .disabled(!model.canApply)
+                            .disabled(!model.canApply || alertFailure != nil)
                             .accessibilityIdentifier("wallet.apply")
                     }
                 }
@@ -98,7 +98,7 @@ struct WalletEditorView: View {
                 Button("继续编辑", role: .cancel) {}
             }
         }
-        .interactiveDismissDisabled(model.busy || model.draft != nil)
+        .interactiveDismissDisabled(model.busy || model.draft != nil || alertFailure != nil)
         .task { await model.load() }
         .onChange(of: model.errorMessage) { _, failure in
             if let failure { alertFailure = failure }
