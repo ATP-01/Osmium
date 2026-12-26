@@ -40,6 +40,10 @@ public struct DraftModeNoticeRow: View {
 /// overwriting it unseen.
 public struct FailureAlertModifier: ViewModifier {
     @Binding var message: String?
+    /// Bump to re-enqueue the current message when a second
+    /// failure has identical text (onChange(of: message) cannot
+    /// see a same-text assignment, stage 19).
+    var token: Int = 0
     var titleKey: LocalizedStringKey = "common.operation_failed"
     @State private var presented: String?
     @State private var queued: [String] = []
@@ -87,40 +91,36 @@ public struct FailureAlertModifier: ViewModifier {
             } message: {
                 Text(presented ?? "")
             }
+            .onChange(of: token) { _, _ in
+                if let message { enqueue(message) }
+            }
             .onChange(of: message, initial: true) { _, newValue in
                 guard let newValue,
                     !newValue.trimmingCharacters(
                         in: .whitespacesAndNewlines).isEmpty
                 else {
-                    // Cleared before presentation: drop pending
-                    // failures instead of alerting stale ones. A
-                    // clear from dismissPresented runs with the next
-                    // queued failure already presented, so the queue
-                    // survives it.
                     if presented == nil {
                         queued.removeAll()
                         queueGeneration += 1
                     }
                     return
                 }
-                if presented != newValue, !queued.contains(newValue) {
-                    queued.append(newValue)
-                }
-                // Present after a beat: failures often land while a
-                // sheet or importer is still dismissing, and an
-                // alert raised under it can be lost with the binding
-                // stuck non-nil.
-                let scheduled = newValue
-                let generation = queueGeneration
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(600))
-                    if presented == nil,
-                        generation == queueGeneration,
-                        queued.first == scheduled {
-                        presented = queued.removeFirst()
-                    }
-                }
+                enqueue(newValue)
             }
+    }
+
+    private func enqueue(_ newValue: String) {
+        if queued.count < 8 { queued.append(newValue) }
+        let scheduled = newValue
+        let generation = queueGeneration
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            if presented == nil,
+                generation == queueGeneration,
+                queued.first == scheduled {
+                presented = queued.removeFirst()
+            }
+        }
     }
 
     private func dismissPresented() {
@@ -129,13 +129,24 @@ public struct FailureAlertModifier: ViewModifier {
         // being dismissed; a newer failure queued behind it must
         // survive and present next.
         if message == dismissed { message = nil }
-        presented = queued.isEmpty ? nil : queued.removeFirst()
+        if !queued.isEmpty {
+            presented = queued.removeFirst()
+        } else if let pending = message, pending != dismissed,
+            !pending.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Overflow past the queue cap dropped this failure from
+            // `queued` but the binding still holds it: present it
+            // (coalesced latest) instead of bricking the page with
+            // alertPending stuck true (stage 18).
+            presented = pending
+        } else {
+            presented = nil
+        }
     }
 }
 
 public extension View {
-    func failureAlert(message: Binding<String?>) -> some View {
-        modifier(FailureAlertModifier(message: message))
+    func failureAlert(message: Binding<String?>, token: Int = 0) -> some View {
+        modifier(FailureAlertModifier(message: message, token: token))
     }
 
 }
