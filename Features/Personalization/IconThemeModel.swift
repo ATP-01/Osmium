@@ -235,14 +235,30 @@ final class IconThemeModel {
               width <= 16_384, height <= 16_384,
               width * height <= 64 * 1024 * 1024
         else { return nil }
+        // Header properties alone do not prove the image data
+        // decodes, on EITHER path: a truncated/corrupt file must
+        // not pass through verbatim as icon.png, and must not be
+        // transcoded either — ImageIO will happily synthesize a
+        // thumbnail from a header-only dimension bomb (CI run2:
+        // 100000x100000 IHDR, no IDAT, returned a 140-byte PNG).
+        guard CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else {
+            return nil
+        }
         let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        if data.starts(with: pngSignature) {
+            // Enforce the dimension caps on the DECLARED IHDR size
+            // too, not only ImageIO's reported properties: the two
+            // can disagree on malformed files, and the declared
+            // size is what a downstream decoder will allocate for.
+            guard data.count >= 24 else { return nil }
+            let declaredWidth = data[16..<20].reduce(0) { ($0 << 8) | Int($1) }
+            let declaredHeight = data[20..<24].reduce(0) { ($0 << 8) | Int($1) }
+            guard declaredWidth > 0, declaredHeight > 0,
+                  declaredWidth <= 16_384, declaredHeight <= 16_384,
+                  declaredWidth * declaredHeight <= 64 * 1024 * 1024
+            else { return nil }
+        }
         if data.starts(with: pngSignature), width <= 2048, height <= 2048 {
-            // Header properties alone do not prove the image data
-            // decodes: a truncated/corrupt-IDAT PNG must not pass
-            // through verbatim and fake-succeed as icon.png.
-            guard CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else {
-                return nil
-            }
             let probeOptions: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: 64,
