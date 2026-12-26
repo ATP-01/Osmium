@@ -44,6 +44,9 @@ final class TweakEditor<Value: Equatable> {
             baseline = try await read()
             draft = baseline
             loaded = true
+        } catch is CancellationError {
+            // Navigation cancelled the load; not a failure.
+            return
         } catch {
             failure = tweakErrorText(error)
         }
@@ -60,6 +63,9 @@ final class TweakEditor<Value: Equatable> {
             baseline = verified
             draft = verified
             message = feedback
+        } catch is CancellationError {
+            // Cancelled mid-apply; draft stays for retry/discard.
+            return
         } catch {
             failure = tweakErrorText(error)
         }
@@ -125,6 +131,7 @@ struct TweakForm<Value: Equatable, Content: View>: View {
     var formIdentifier: String? = nil
     let read: @MainActor () async throws -> Value
     let commit: @MainActor (Value, Value) async throws -> (Value, String)
+    var onFailureAlertPendingChange: ((Bool) -> Void)? = nil
     @ViewBuilder let content: () -> Content
     @State private var alertFailure: String?
 
@@ -162,14 +169,16 @@ struct TweakForm<Value: Equatable, Content: View>: View {
                         editor.discard()
                         Task { await editor.load(read) }
                     }
+                    .disabled(alertFailure != nil)
                     .accessibilityIdentifier("tweaks.discard")
                     Button(tweakString("tweaks.apply")) { Task { await editor.apply(commit) } }
-                        .disabled(!editor.canApply)
+                        .disabled(!editor.canApply || alertFailure != nil)
                         .accessibilityIdentifier("tweaks.apply")
                 } else if editor.loaded {
                     Button(tweakString("tweaks.reload"), systemImage: "arrow.clockwise") {
                         Task { await editor.load(read) }
                     }
+                    .disabled(alertFailure != nil)
                     .accessibilityIdentifier("tweaks.reload")
                 }
             }
@@ -179,6 +188,9 @@ struct TweakForm<Value: Equatable, Content: View>: View {
         }
         .onChange(of: editor.failure) { _, failure in
             if let failure { alertFailure = failure }
+        }
+        .onChange(of: alertFailure) { _, failure in
+            onFailureAlertPendingChange?(failure != nil)
         }
         .failureAlert(message: $alertFailure)
     }

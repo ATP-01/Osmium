@@ -59,6 +59,7 @@ struct MobileGestaltModuleView: View {
     @State private var query = ""
     @State private var importing = false
     @State private var local: PlistInspection?
+    @State private var failureAlertPending = false
 
     init(services: SystemTweakServices?) {
         self.services = services
@@ -66,7 +67,8 @@ struct MobileGestaltModuleView: View {
     }
 
     var body: some View {
-        TweakForm(editor: editor, formIdentifier: "module.detail.mobileGestalt", read: load, commit: commit) {
+        TweakForm(editor: editor, formIdentifier: "module.detail.mobileGestalt", read: load, commit: commit,
+                  onFailureAlertPendingChange: { failureAlertPending = $0 }) {
             if let snapshot = editor.draft.snapshot, let doc = try? GestaltDocument(data: snapshot.data) {
                 Section(tweakString("tweaks.device_configuration")) {
                     NavigationLink(tweakString("tweaks.inspect_device_plist")) {
@@ -92,7 +94,7 @@ struct MobileGestaltModuleView: View {
             ToolbarItem(placement: .bottomBar) {
                 Button(tweakString("tweaks.inspect_local_plist"), systemImage: "doc.badge.magnifyingglass") { importing = true }
                     .accessibilityIdentifier("gestalt.inspect")
-                    .disabled(editor.busy)
+                    .disabled(editor.busy || failureAlertPending)
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.propertyList, .data]) { result in
