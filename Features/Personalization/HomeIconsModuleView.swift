@@ -17,6 +17,7 @@ public struct HomeIconsModuleView: View {
     @State private var pendingRecordRestore: ThemedIconRecord?
     @State private var confirmRestoreAllIcons = false
     @State private var iconRestoreMode: IconThemeRestoreMode = .originalLayout
+    @State private var alertFailure: String?
 
     public init(services: AppearanceServices?) {
         _layoutModel = State(initialValue: HomeLayoutModel(services: services))
@@ -91,6 +92,20 @@ public struct HomeIconsModuleView: View {
             await layoutModel.load()
             await iconModel.load()
         }
+        // Per-source mirroring: a composite `a ?? b` failure masks a
+        // fresh failure behind a stale one and re-alerts the stale
+        // one when the fresh source succeeds. Unauthorized load
+        // failures stay inline (AuthorizationRow already says it).
+        .onChange(of: layoutModel.failure) { _, failure in
+            if let failure, layoutModel.authorized { alertFailure = failure }
+        }
+        .onChange(of: iconModel.failure) { _, failure in
+            if let failure, iconModel.authorized { alertFailure = failure }
+        }
+        .onChange(of: iconModel.importFailure) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .failureAlert(message: $alertFailure)
         .task(id: layoutModel.poolScopeKey) {
             await layoutModel.refreshPoolQuietly()
         }

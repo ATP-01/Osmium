@@ -18,6 +18,7 @@ public struct WallpapersCarPlayModuleView: View {
     @State private var confirmRestoreWallpapers = false
     @State private var confirmRestoreAllSlots = false
     @State private var pendingSlotRestore: String?
+    @State private var alertFailure: String?
 
     public init(services: AppearanceServices?) {
         _packageModel = State(initialValue: WallpaperPackageModel(services: services))
@@ -108,7 +109,24 @@ public struct WallpapersCarPlayModuleView: View {
             await videoModel.load()
             await carPlayModel.load()
         }
+        // Per-source mirroring (see HomeIcons): composite failures
+        // mask fresh failures behind stale ones. Unauthorized load
+        // failures stay inline.
+        .onChange(of: importFailure) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .onChange(of: packageModel.failure) { _, failure in
+            if let failure, packageModel.authorized { alertFailure = failure }
+        }
+        .onChange(of: videoModel.failure) { _, failure in
+            if let failure, videoModel.authorized { alertFailure = failure }
+        }
+        .onChange(of: carPlayModel.failure) { _, failure in
+            if let failure, carPlayModel.authorized { alertFailure = failure }
+        }
+        .failureAlert(message: $alertFailure)
         .fileImporter(isPresented: $importingPack, allowedContentTypes: [.zip, .data]) { result in
+            importFailure = nil
             Task {
                 guard let services = packageModel.services else { return }
                 do {
@@ -123,11 +141,14 @@ public struct WallpapersCarPlayModuleView: View {
                     await packageModel.importArchive(at: copied)
                     importFailure = packageModel.failure
                 } catch {
-                    importFailure = appearanceErrorText(error)
+                    if !isUserCancelledError(error) {
+                        importFailure = appearanceErrorText(error)
+                    }
                 }
             }
         }
         .fileImporter(isPresented: $importingVideo, allowedContentTypes: [.movie, .video], allowsMultipleSelection: true) { result in
+            importFailure = nil
             Task {
                 guard let services = packageModel.services else { return }
                 do {
@@ -141,17 +162,22 @@ public struct WallpapersCarPlayModuleView: View {
                     await videoModel.addClips(copied)
                     importFailure = videoModel.failure
                 } catch {
-                    importFailure = appearanceErrorText(error)
+                    if !isUserCancelledError(error) {
+                        importFailure = appearanceErrorText(error)
+                    }
                 }
             }
         }
         .fileImporter(isPresented: $importingSlotImage, allowedContentTypes: [.image]) { result in
+            importFailure = nil
             do {
                 let (name, data) = try appearanceReadPickedData(result, limit: 24 * 1024 * 1024)
                 carPlayModel.setImage(data, name: name)
                 importFailure = nil
             } catch {
-                importFailure = appearanceErrorText(error)
+                if !isUserCancelledError(error) {
+                    importFailure = appearanceErrorText(error)
+                }
             }
         }
         .confirmationDialog(

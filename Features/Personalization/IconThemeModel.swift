@@ -92,19 +92,23 @@ final class IconThemeModel {
     /// Reads one picked image into the page draft. Nothing is written to the device.
     func importSingleImage(_ result: Result<URL, Error>) {
         guard !busy else { return }
+        importFailure = nil
         do {
             let (name, data) = try appearanceReadPickedData(result, limit: Self.maxIconBytes)
             pendingImage = data
             pendingImageName = name
             importFailure = nil
         } catch {
-            importFailure = appearanceErrorText(error)
+            if !isUserCancelledError(error) {
+                importFailure = appearanceErrorText(error)
+            }
         }
     }
 
     /// Reads a multi-file PNG selection and stages every file whose name is a valid bundle ID.
     func importBatch(_ result: Result<[URL], Error>) {
         guard !busy else { return }
+        importFailure = nil
         do {
             let urls = try result.get()
             var payloads: [String: Data] = [:]
@@ -117,8 +121,10 @@ final class IconThemeModel {
             unmatchedNames = stageBatch(fileNames: names, payloads: payloads)
             importFailure = nil
         } catch {
-            unmatchedNames = []
-            importFailure = appearanceErrorText(error)
+            if !isUserCancelledError(error) {
+                unmatchedNames = []
+                importFailure = appearanceErrorText(error)
+            }
         }
     }
 
@@ -131,6 +137,7 @@ final class IconThemeModel {
 
     func stage(bundleID: String, title: String, iconPNG: Data) {
         guard !busy else { return }
+        failure = nil
         let cleanID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard IconLayoutEngine.validBundleID(cleanID) else {
