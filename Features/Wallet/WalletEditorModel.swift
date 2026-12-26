@@ -101,6 +101,7 @@ final class WalletEditorModel {
         busy = true
         defer { busy = false }
         errorMessage = nil
+        historyError = nil
         do {
             var loaded: [Item] = []
             for selected in selection {

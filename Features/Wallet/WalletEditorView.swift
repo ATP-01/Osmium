@@ -7,6 +7,7 @@ struct WalletEditorView: View {
     @State private var photo: PhotosPickerItem?
     @State private var confirmDiscard = false
     @State private var showOutcome = false
+    @State private var alertFailure: String?
 
     private var hasFailedDraft: Bool {
         model.draft != nil && !model.results.isEmpty
@@ -99,6 +100,13 @@ struct WalletEditorView: View {
         }
         .interactiveDismissDisabled(model.busy || model.draft != nil)
         .task { await model.load() }
+        .onChange(of: model.errorMessage) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .onChange(of: model.historyError) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .failureAlert(message: $alertFailure)
         .onChange(of: photo) { _, item in
             guard let item else { return }
             Task {
