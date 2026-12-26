@@ -10,6 +10,8 @@ private actor FileLocationsAccessSpy: SystemAccess {
     let failure: SystemAccessError?
     let failingTargetNames: Set<String>
     let cancellingTargetNames: Set<String>
+    let listFailingTargetNames: Set<String>
+    let listFailureError: SystemAccessError
     let delay: Duration?
     private(set) var acquisitions: [String] = []
     private var failureOverride: SystemAccessError?
@@ -22,12 +24,16 @@ private actor FileLocationsAccessSpy: SystemAccess {
         failure: SystemAccessError? = nil,
         failingTargetNames: Set<String> = [],
         cancellingTargetNames: Set<String> = [],
+        listFailingTargetNames: Set<String> = [],
+        listFailureError: SystemAccessError = .permissionDenied,
         delay: Duration? = nil
     ) {
         self.root = root
         self.failure = failure
         self.failingTargetNames = failingTargetNames
         self.cancellingTargetNames = cancellingTargetNames
+        self.listFailingTargetNames = listFailingTargetNames
+        self.listFailureError = listFailureError
         self.delay = delay
     }
 
@@ -69,11 +75,81 @@ private actor FileLocationsAccessSpy: SystemAccess {
         let grant = try DirectoryGrant(source: route, url: root, directory: directory)
         let lease = DirectoryWorkspace(grant: grant, actions: actions, lifetime: lifetime)
         await lease.scheduleExpiry()
+        if listFailingTargetNames.contains(where: { key.contains($0) }) {
+            return ListFailingLease(wrapping: lease, error: listFailureError)
+        }
         return lease
     }
 
     func release(_ lease: any AccessLease) async {
         await lease.close()
+    }
+}
+
+/// Grant succeeds, listing the root is refused: the exact device
+/// shape (2026-12-26) behind the banner false-denial.
+private actor ListFailingLease: AccessLease {
+    private let inner: DirectoryWorkspace
+    private let error: SystemAccessError
+    nonisolated var workspaceRootURL: URL { inner.workspaceRootURL }
+    nonisolated var route: AccessRoute { inner.route }
+
+    init(wrapping inner: DirectoryWorkspace, error: SystemAccessError) {
+        self.inner = inner
+        self.error = error
+    }
+
+    var isEnded: Bool { get async { await inner.isEnded } }
+    var capabilities: [AccessAction: AccessCapability] {
+        get async { await inner.capabilities }
+    }
+    func list() async throws -> [AccessEntry] {
+        throw error
+    }
+    func read(_ name: String) async throws -> Data { try await inner.read(name) }
+    func createDirectory(name: String) async throws {
+        try await inner.createDirectory(name: name)
+    }
+    func close() async { await inner.close() }
+    func atomicCreateExclusive(
+        stagedRelativePath: String, targetRelativePath: String
+    ) async throws {
+        try await inner.atomicCreateExclusive(
+            stagedRelativePath: stagedRelativePath,
+            targetRelativePath: targetRelativePath)
+    }
+    nonisolated func validateRelativePath(_ relativePath: String) throws -> URL {
+        try inner.validateRelativePath(relativePath)
+    }
+    func listValidationFiles() async throws -> [WorkspaceFileEntry] {
+        try await inner.listValidationFiles()
+    }
+    func snapshot(relativePath: String) async throws -> FileSnapshot {
+        try await inner.snapshot(relativePath: relativePath)
+    }
+    func readFileData(relativePath: String) async throws -> Data? {
+        try await inner.readFileData(relativePath: relativePath)
+    }
+    func writeStagedFile(data: Data, transactionID: UUID) async throws -> String {
+        try await inner.writeStagedFile(data: data, transactionID: transactionID)
+    }
+    func verifyStagedFile(
+        stagedRelativePath: String
+    ) async throws -> (sha256: String, bytes: Int64) {
+        try await inner.verifyStagedFile(stagedRelativePath: stagedRelativePath)
+    }
+    func atomicReplace(
+        stagedRelativePath: String, targetRelativePath: String
+    ) async throws {
+        try await inner.atomicReplace(
+            stagedRelativePath: stagedRelativePath,
+            targetRelativePath: targetRelativePath)
+    }
+    func removeTargetFile(relativePath: String) async throws {
+        try await inner.removeTargetFile(relativePath: relativePath)
+    }
+    func removeStagedFile(stagedRelativePath: String) async {
+        await inner.removeStagedFile(stagedRelativePath: stagedRelativePath)
     }
 }
 
@@ -409,10 +485,11 @@ final class FileLocationsTests: XCTestCase {
             documentsRootURL: root
         )
         await partial.check()
-        guard case .partial(let grantedAreas, let deniedAreas, let unverifiedAreas) = partial.state else {
+        guard case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas) = partial.state else {
             return XCTFail("expected partial, got \(partial.state)")
         }
         XCTAssertTrue(grantedAreas.contains("Library"))
+        XCTAssertEqual(reachableAreas, [])
         XCTAssertEqual(deniedAreas, ["Wallet Passes"])
         XCTAssertEqual(unverifiedAreas, [])
     }
@@ -432,11 +509,12 @@ final class FileLocationsTests: XCTestCase {
             documentsRootURL: root
         )
         await model.check()
-        guard case .partial(let grantedAreas, let deniedAreas, let unverifiedAreas) = model.state else {
+        guard case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas) = model.state else {
             return XCTFail("expected partial, got \(model.state)")
         }
         XCTAssertTrue(grantedAreas.contains("Library"))
         XCTAssertTrue(grantedAreas.contains("App Groups"))
+        XCTAssertEqual(reachableAreas, [])
         XCTAssertEqual(deniedAreas, ["Wallet Passes"])
         XCTAssertEqual(unverifiedAreas, ["MobileGestalt"])
     }
@@ -490,7 +568,8 @@ final class FileLocationsTests: XCTestCase {
             PrivilegedAccessModel.aggregate(
                 granted: ["Library"], denied: ["Wallet Passes"], unverified: ["MobileGestalt"],
                 routeName: "hotd0g", firstFailure: "denied"),
-            .partial(grantedAreas: ["Library"], deniedAreas: ["Wallet Passes"],
+            .partial(grantedAreas: ["Library"], reachableAreas: [],
+                     deniedAreas: ["Wallet Passes"],
                      unverifiedAreas: ["MobileGestalt"]))
         // None granted but verdict incomplete: unverified, not notGranted.
         XCTAssertEqual(
@@ -505,7 +584,149 @@ final class FileLocationsTests: XCTestCase {
                 granted: [], denied: ["Library", "App Groups"], unverified: [],
                 routeName: "hotd0g", firstFailure: "denied"),
             .notGranted(message: "denied"))
+        // No evidence at all is never all-green.
+        XCTAssertEqual(
+            PrivilegedAccessModel.aggregate(
+                granted: [], denied: [], unverified: [],
+                routeName: "hotd0g", firstFailure: "denied"),
+            .notGranted(message: "denied"))
     }
+    @MainActor
+    func testGrantedButNotListableIsReachableNotDenied() async throws {
+        let root = try makeTemporaryDirectory()
+        // Device 2026-12-26: Library + MobileGestalt grants landed
+        // (r=1 w=1, MG race WIN) but listing the root was refused;
+        // the banner called both denied. They must read reachable.
+        let model = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(
+                root: root,
+                listFailingTargetNames: ["Library", "systemGroup"]
+            ),
+            documentsRootURL: root
+        )
+        await model.check()
+        guard case .partial(
+            let grantedAreas, let reachableAreas,
+            let deniedAreas, let unverifiedAreas
+        ) = model.state else {
+            return XCTFail("expected partial, got \(model.state)")
+        }
+        XCTAssertTrue(reachableAreas.contains("Library"), "\(reachableAreas)")
+        XCTAssertTrue(reachableAreas.contains("MobileGestalt"), "\(reachableAreas)")
+        XCTAssertEqual(deniedAreas, [])
+        XCTAssertEqual(unverifiedAreas, [])
+        XCTAssertFalse(grantedAreas.contains("Library"))
+
+        // Aggregate: reachable alone is partial, never notGranted and
+        // never all-green granted.
+        XCTAssertEqual(
+            PrivilegedAccessModel.aggregate(
+                granted: [], reachable: ["Library"], denied: [],
+                unverified: [], routeName: "hotd0g", firstFailure: "x"),
+            .partial(grantedAreas: [], reachableAreas: ["Library"],
+                     deniedAreas: [], unverifiedAreas: []))
+        // Reachable mixed with denied/unverified stays partial and
+        // keeps every bucket distinct.
+        XCTAssertEqual(
+            PrivilegedAccessModel.aggregate(
+                granted: ["App Groups"], reachable: ["Library"],
+                denied: ["Wallet Passes"], unverified: ["MobileGestalt"],
+                routeName: "hotd0g", firstFailure: "x"),
+            .partial(grantedAreas: ["App Groups"],
+                     reachableAreas: ["Library"],
+                     deniedAreas: ["Wallet Passes"],
+                     unverifiedAreas: ["MobileGestalt"]))
+
+        // Files locations probe: same conflation, same fix.
+        let locations = FileLocationsModel(
+            documentsRootURL: root,
+            appGroupIdentifier: "group.atp01.osmium",
+            access: FileLocationsAccessSpy(
+                root: root, listFailingTargetNames: ["Library"])
+        )
+        let library = try XCTUnwrap(
+            locations.locations.first { $0.id == "mobile-library" })
+        let probe = await locations.probe(library)
+        guard case .partial = probe else {
+            return XCTFail("expected partial probe, got \(probe)")
+        }
+    }
+
+    @MainActor
+    func testListTransientFailureIsUnverifiedNotReachable() async throws {
+        let root = try makeTemporaryDirectory()
+        // A non-permission list failure (timeout, missing-entry
+        // race...) is no verdict: it must not pin reachable/partial
+        // for the full cache TTL.
+        for listError in [SystemAccessError.timedOut, .missing] {
+            let model = PrivilegedAccessModel(
+                access: FileLocationsAccessSpy(
+                    root: root,
+                    listFailingTargetNames: ["Library"],
+                    listFailureError: listError
+                ),
+                documentsRootURL: root
+            )
+            await model.check()
+            guard case .partial(
+                _, let reachableAreas, let deniedAreas,
+                let unverifiedAreas
+            ) = model.state else {
+                return XCTFail("expected partial, got \(model.state)")
+            }
+            XCTAssertEqual(reachableAreas, [], "\(listError)")
+            XCTAssertEqual(deniedAreas, [], "\(listError)")
+            XCTAssertTrue(
+                unverifiedAreas.contains("Library"), "\(listError)")
+        }
+    }
+
+    @MainActor
+    func testListPermissionRefusalTable() {
+        // Only permission refusals prove reachable-not-listable.
+        XCTAssertTrue(PrivilegedAccessModel.isListPermissionRefusal(
+            SystemAccessError.permissionDenied))
+        XCTAssertTrue(PrivilegedAccessModel.isListPermissionRefusal(
+            SystemAccessError.posix(1)))   // EPERM
+        XCTAssertTrue(PrivilegedAccessModel.isListPermissionRefusal(
+            SystemAccessError.posix(13)))  // EACCES
+        for error in [SystemAccessError.timedOut, .missing, .expired,
+                      .closed, .invalidPath, .posix(24)] {  // EMFILE
+            XCTAssertFalse(
+                PrivilegedAccessModel.isListPermissionRefusal(error),
+                "\(error)")
+        }
+        XCTAssertFalse(PrivilegedAccessModel.isListPermissionRefusal(
+            CancellationError()))
+        // Retained-only is unverified, never a partial with no
+        // granted/reachable line to back it.
+        XCTAssertEqual(
+            PrivilegedAccessModel.aggregate(
+                granted: [], denied: [], unverified: ["Library"],
+                retained: ["Library"],
+                routeName: "hotd0g", firstFailure: "x"),
+            .unverified(deniedAreas: [], unverifiedAreas: ["Library"],
+                        message: "x"))
+    }
+
+    @MainActor
+    func testProbeListTransientFailureIsUnverified() async throws {
+        let root = try makeTemporaryDirectory()
+        let locations = FileLocationsModel(
+            documentsRootURL: root,
+            appGroupIdentifier: "group.atp01.osmium",
+            access: FileLocationsAccessSpy(
+                root: root, listFailingTargetNames: ["Library"],
+                listFailureError: .missing)
+        )
+        let library = try XCTUnwrap(
+            locations.locations.first { $0.id == "mobile-library" })
+        let probe = await locations.probe(library)
+        guard case .unverified = probe else {
+            return XCTFail("expected unverified probe, got \(probe)")
+        }
+    }
+
     @MainActor
     func testProbeCacheSkipsReprobeUntilForcedOrExpired() async throws {
         let root = try makeTemporaryDirectory()
