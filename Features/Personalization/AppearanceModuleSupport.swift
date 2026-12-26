@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -165,7 +166,17 @@ struct AppearanceChromeModifier: ViewModifier {
         content
             .disabled(busy)
             .safeAreaInset(edge: .bottom) {
-                if let text = failure ?? message {
+                // Blocked hint beats a stale cross-model success
+                // bar; a failure still wins (stage 10).
+                if dirty && !canApply && !busy && failure == nil {
+                    Text(appearanceString("appearance.apply.hint_blocked"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                        .background(.regularMaterial)
+                        .accessibilityIdentifier("appearance.applyHint")
+                } else if let text = failure ?? message {
                     Text(text)
                         .font(.callout)
                         .foregroundStyle((failure == nil ? StatusTone.positive : StatusTone.critical).foregroundColor)
@@ -187,7 +198,7 @@ struct AppearanceChromeModifier: ViewModifier {
                             .disabled(!canApply || alertPending)
                             .accessibilityIdentifier("appearance.apply")
                     } else {
-                        Button(appearanceString("appearance.action.reload"), systemImage: "arrow.clockwise") { onReload() }
+                        Button(appearanceString("common.refresh")) { onReload() }
                             .disabled(alertPending)
                             .accessibilityIdentifier("appearance.reload")
                     }
@@ -227,13 +238,16 @@ extension View {
 }
 
 /// Renders engine-provided PNG bytes as a thumbnail without any placeholder substitution.
+/// Decodes once, downsampled, off the main thread: re-decoding
+/// full-size draft PNGs in body made typing jank per row.
 struct AppearanceThumbnail: View {
     let data: Data?
     var size: CGFloat = 56
+    @State private var image: UIImage?
 
     var body: some View {
         Group {
-            if let data, let image = UIImage(data: data) {
+            if let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -246,6 +260,40 @@ struct AppearanceThumbnail: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.quaternary))
         .accessibilityHidden(true)
+        .task(id: data) {
+            guard let data else {
+                image = nil
+                return
+            }
+            let decoded = await Task.detached(priority: .userInitiated) {
+                Self.decodeThumbnail(data)
+            }.value
+            if !Task.isCancelled {
+                image = decoded.flatMap { UIImage(data: $0) }
+            }
+        }
+    }
+
+    private nonisolated static func decodeThumbnail(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0,
+              // Dimension bomb guard, same as every other decode
+              // path; missing properties fail closed (stage 15).
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+                  as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0,
+              width <= 16_384, height <= 16_384,
+              width * height <= 64 * 1024 * 1024,
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 224,
+                  kCGImageSourceShouldCacheImmediately: true,
+              ] as [CFString: Any] as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: cgImage).pngData()
     }
 }
 
@@ -262,10 +310,11 @@ func appearanceCopyPickedFile(
     let scoped = source.startAccessingSecurityScopedResource()
     defer { if scoped { source.stopAccessingSecurityScopedResource() } }
     let values = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-    guard values.isRegularFile == true else {
+    // Fail closed on unknown size (stage 15): `?? 0` let an
+    // unstatable file pass the limit and copy unbounded.
+    guard values.isRegularFile == true, let size = values.fileSize else {
         throw AppearanceError.corruptFile(source.lastPathComponent)
     }
-    let size = values.fileSize ?? 0
     guard size <= limit else {
         throw AppearanceError.sizeLimitExceeded(limit: limit, actual: size)
     }
@@ -273,19 +322,68 @@ func appearanceCopyPickedFile(
     try fm.createDirectory(at: directory, withIntermediateDirectories: true)
     let name = source.lastPathComponent.replacingOccurrences(of: "/", with: "-")
     let destination = directory.appendingPathComponent("\(UUID().uuidString)-\(name)")
-    try fm.copyItem(at: source, to: destination)
+    // Stream-copy with the cap enforced on bytes actually copied
+    // (TOCTOU growth after stat), removing the partial file on
+    // any failure instead of orphaning it.
+    do {
+        let reader = try FileHandle(forReadingFrom: source)
+        defer { try? reader.close() }
+        guard fm.createFile(atPath: destination.path, contents: nil) else {
+            throw AppearanceError.ioFailed("Cannot create \(name) in import directory.")
+        }
+        let writer = try FileHandle(forWritingTo: destination)
+        defer { try? writer.close() }
+        var copied = 0
+        while copied <= limit {
+            guard let chunk = try reader.read(
+                upToCount: min(1024 * 1024, limit + 1 - copied)), !chunk.isEmpty
+            else { break }
+            copied += chunk.count
+            guard copied <= limit else {
+                throw AppearanceError.sizeLimitExceeded(limit: limit, actual: copied)
+            }
+            try writer.write(contentsOf: chunk)
+        }
+        try writer.synchronize()
+    } catch {
+        try? fm.removeItem(at: destination)
+        throw error
+    }
     return destination
 }
 
 func appearanceCopyPickedFiles(
     _ result: Result<[URL], Error>,
     into directory: URL,
-    limit: Int
+    limit: Int,
+    maxCount: Int,
+    maxTotalBytes: Int = .max
 ) throws -> [URL] {
     let urls = try result.get()
+    // Count cap before copying: excess selections must not each
+    // cost a full copy just to be discarded (stage 14).
+    guard urls.count <= maxCount else {
+        throw AppearanceError.sizeLimitExceeded(limit: maxCount, actual: urls.count)
+    }
     var copied: [URL] = []
-    for url in urls {
-        copied.append(try appearanceCopyPickedFile(.success(url), into: directory, limit: limit))
+    var totalBytes = 0
+    do {
+        for url in urls {
+            // Total cap checked before each copy so a batch cannot
+            // transiently exceed the engine's total limit.
+            let scoped = url.startAccessingSecurityScopedResource()
+            let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            guard let size, size <= maxTotalBytes - totalBytes else {
+                throw AppearanceError.sizeLimitExceeded(
+                    limit: maxTotalBytes, actual: totalBytes + (size ?? 0))
+            }
+            totalBytes += size
+            copied.append(try appearanceCopyPickedFile(.success(url), into: directory, limit: limit))
+        }
+    } catch {
+        for url in copied { try? FileManager().removeItem(at: url) }
+        throw error
     }
     return copied
 }
@@ -297,9 +395,19 @@ func appearanceReadPickedData(_ result: Result<URL, Error>, limit: Int) throws -
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
-    let data = try handle.read(upToCount: limit + 1) ?? Data()
+    // Loop: one read is not guaranteed to fill the request, and a
+    // short read must not stage a truncated image as success.
+    var data = Data()
+    while data.count <= limit {
+        guard let chunk = try handle.read(
+            upToCount: limit + 1 - data.count), !chunk.isEmpty
+        else { break }
+        data.append(chunk)
+    }
     guard data.count <= limit else {
-        throw AppearanceError.sizeLimitExceeded(limit: limit, actual: data.count)
+        let actual = (try? FileManager.default.attributesOfItem(
+            atPath: url.path)[.size] as? Int) ?? data.count
+        throw AppearanceError.sizeLimitExceeded(limit: limit, actual: actual)
     }
     return (url.lastPathComponent, data)
 }

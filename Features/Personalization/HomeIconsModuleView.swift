@@ -1,5 +1,39 @@
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
+
+/// Photo-library pick landed as a file, never as in-memory Data:
+/// the size limit is checked on disk before any bytes are read, so
+/// a huge ProRAW/panorama cannot jetsam the app instead of hitting
+/// the size-limit popup (the Files path is bounded the same way).
+private struct PickedPhotoFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .image) { file in
+            SentTransferredFile(file.url)
+        } importing: { received in
+            // Reject oversize on disk before copying bytes anywhere.
+            // Fail closed: unknown size must not copy unbounded.
+            guard let size = try FileManager.default.attributesOfItem(
+                atPath: received.file.path)[.size] as? Int
+            else { throw AppearanceError.invalidIconImage }
+            if size > IconThemeModel.maxIconBytes {
+                throw AppearanceError.sizeLimitExceeded(
+                    limit: IconThemeModel.maxIconBytes, actual: size)
+            }
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("osmium-icon-\(UUID().uuidString)")
+            do {
+                try FileManager.default.copyItem(at: received.file, to: copy)
+            } catch {
+                try? FileManager.default.removeItem(at: copy)
+                throw error
+            }
+            return PickedPhotoFile(url: copy)
+        }
+    }
+}
 
 // MARK: - Home Screen & Icons
 
@@ -14,17 +48,34 @@ public struct HomeIconsModuleView: View {
 
     @State private var importingSingle = false
     @State private var importingBatch = false
+    @State private var choosingImportSource = false
+    @State private var pickingPhoto = false
+    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var photoLoadGeneration = 0
+    @State private var photoLoading = false
     @State private var pendingRecordRestore: ThemedIconRecord?
     @State private var confirmRestoreAllIcons = false
     @State private var iconRestoreMode: IconThemeRestoreMode = .originalLayout
     @State private var alertFailure: String?
+    @State private var alertToken = 0
+    @State private var presentationGeneration = 0
+    @State private var presentationPending = false
 
     public init(services: AppearanceServices?) {
         _layoutModel = State(initialValue: HomeLayoutModel(services: services))
         _iconModel = State(initialValue: IconThemeModel(services: services))
     }
 
-    private var busy: Bool { layoutModel.busy || iconModel.busy }
+    /// Photo load counts as busy: the chrome disables the content
+    /// subtree, so no dialog/picker can open over the failure
+    /// alert a slow load may still produce.
+    private var modelBusy: Bool { layoutModel.busy || iconModel.busy || photoLoading }
+    /// The 350ms source-dialog dismissal window counts as busy for
+    /// the chrome/content, so no second cover/dialog can open and
+    /// bury the dropped-presentation alert (stage 10). Internal
+    /// guards use modelBusy so the pending presentation itself is
+    /// not blocked by its own pending flag.
+    private var busy: Bool { modelBusy || presentationPending }
     private var dirty: Bool { layoutModel.dirty || iconModel.dirty }
 
     private var canApply: Bool {
@@ -33,9 +84,60 @@ public struct HomeIconsModuleView: View {
         return dirty && layoutReady && iconReady && !busy
     }
 
-    private var feedbackFailure: String? { layoutModel.failure ?? iconModel.failure }
+    private var feedbackFailure: String? { layoutModel.failure ?? iconModel.failure ?? iconModel.importFailure }
     private var feedbackMessage: String? {
         feedbackFailure == nil ? (layoutModel.message ?? iconModel.message) : nil
+    }
+
+    /// Presenting a picker in the same runloop turn that dismisses
+    /// the source dialog drops the presentation on iOS 17; wait for
+    /// the dialog to finish dismissing, then re-check cover gating.
+    private func mirrorFailure(_ failure: String) {
+        if alertFailure == failure {
+            alertToken &+= 1
+        } else {
+            alertFailure = failure
+        }
+    }
+
+    private func presentAfterSourceDialog(_ present: @escaping @MainActor () -> Void) {
+        // Generation token: a second tap, another cover, or leaving
+        // the page during the delay invalidates this presentation
+        // instead of colliding with whatever opened meanwhile.
+        presentationGeneration += 1
+        let generation = presentationGeneration
+        presentationPending = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            // Superseded or page left: drop silently. A cover or
+            // dialog that opened meanwhile gets the busy popup.
+            guard generation == presentationGeneration else { return }
+            presentationPending = false
+            guard !importingSingle, !importingBatch, !pickingPhoto,
+                  !choosingImportSource,
+                  // A confirmation dialog opened during the delay
+                  // would collide with the picker cover; drop the
+                  // presentation instead of sticking a picker flag
+                  // true-but-unpresented (stage 8).
+                  !confirmRestoreOriginal, !confirmRestoreAllIcons,
+                  pendingSnapshotRestore == nil,
+                  pendingSnapshotDelete == nil,
+                  pendingRecordRestore == nil
+            else {
+                iconModel.importPresentationDroppedWhileBusy()
+                return
+            }
+            guard alertFailure == nil else {
+                // The queued failure already explains why nothing
+                // presented; a second generic alert would bury it.
+                return
+            }
+            guard !modelBusy else {
+                iconModel.importPresentationDroppedWhileBusy()
+                return
+            }
+            present()
+        }
     }
 
     public var body: some View {
@@ -46,10 +148,20 @@ public struct HomeIconsModuleView: View {
                 snapshotsSection
                 IconThemeSection(
                     model: iconModel,
-                    externallyBusy: layoutModel.busy,
+                    externallyBusy: layoutModel.busy || photoLoading,
                     restoreMode: $iconRestoreMode,
-                    onImportSingle: { importingSingle = true },
-                    onImportBatch: { importingBatch = true },
+                    onImportSingle: {
+                        // Cover gating: never open the source dialog
+                        // over a pending failure alert or mid-operation.
+                        guard !busy, alertFailure == nil else { return }
+                        iconModel.beginImport()
+                        choosingImportSource = true
+                    },
+                    onImportBatch: {
+                        guard !busy, alertFailure == nil else { return }
+                        iconModel.beginImport()
+                        importingBatch = true
+                    },
                     onRequestRestoreRecord: { pendingRecordRestore = $0 },
                     onRequestRestoreAll: { confirmRestoreAllIcons = true }
                 )
@@ -94,28 +206,111 @@ public struct HomeIconsModuleView: View {
             await layoutModel.load()
             await iconModel.load()
         }
+        .onDisappear { iconModel.cancelBatchImport(); presentationGeneration += 1; presentationPending = false; photoLoadGeneration += 1; photoLoading = false; pickedPhoto = nil }
         // Per-source mirroring: a composite `a ?? b` failure masks a
         // fresh failure behind a stale one and re-alerts the stale
         // one when the fresh source succeeds. Unauthorized load
         // failures stay inline (AuthorizationRow already says it).
-        .onChange(of: layoutModel.failure) { _, failure in
-            if let failure, layoutModel.authorized { alertFailure = failure }
+        .onChange(of: layoutModel.failureToken) { _, _ in
+            if let failure = layoutModel.failure, layoutModel.authorized {
+                mirrorFailure(failure)
+            }
         }
-        .onChange(of: iconModel.failure) { _, failure in
-            if let failure, iconModel.authorized { alertFailure = failure }
+        // Synchronous same-text re-failure (stage validation) has
+        // no net failure change; the token still bumps.
+        .onChange(of: iconModel.failureToken) { _, _ in
+            if let failure = iconModel.failure, iconModel.authorized {
+                mirrorFailure(failure)
+            }
         }
-        .onChange(of: iconModel.importFailure) { _, failure in
-            if let failure { alertFailure = failure }
+        .onChange(of: iconModel.importFailureToken) { _, _ in
+            if let failure = iconModel.importFailure { mirrorFailure(failure) }
         }
-        .failureAlert(message: $alertFailure)
+        .failureAlert(message: $alertFailure, token: alertToken)
         .task(id: layoutModel.poolScopeKey) {
             await layoutModel.refreshPoolQuietly()
         }
+        .confirmationDialog(
+            appearanceString("home_icons.import.source.title"),
+            isPresented: $choosingImportSource,
+            titleVisibility: .visible
+        ) {
+            Button(appearanceString("home_icons.import.source.photos")) {
+                presentAfterSourceDialog { pickingPhoto = true }
+            }
+            .disabled(busy || alertFailure != nil)
+            .accessibilityIdentifier("homeIcons.icon.importFromPhotos")
+            Button(appearanceString("home_icons.import.source.files")) {
+                presentAfterSourceDialog { importingSingle = true }
+            }
+            .disabled(busy || alertFailure != nil)
+            .accessibilityIdentifier("homeIcons.icon.importFromFiles")
+            Button(appearanceString("common.cancel"), role: .cancel) {}
+        }
+        .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhoto, matching: .images)
+        .onChange(of: pickedPhoto) { _, item in
+            guard let item else { return }
+            // Generation token: a slow load must not overwrite a
+            // newer pick that already landed.
+            photoLoadGeneration += 1
+            let generation = photoLoadGeneration
+            photoLoading = true
+            Task { @MainActor in
+                defer {
+                    if generation == photoLoadGeneration {
+                        photoLoading = false
+                    }
+                }
+                do {
+                    guard let file = try await item.loadTransferable(type: PickedPhotoFile.self) else {
+                        throw AppearanceError.invalidIconImage
+                    }
+                    defer { try? FileManager.default.removeItem(at: file.url) }
+                    guard generation == photoLoadGeneration else { return }
+                    // Size checked on disk first: an oversize pick
+                    // never enters memory at all, and the popup
+                    // reports its true size.
+                    guard let size = try FileManager.default.attributesOfItem(
+                        atPath: file.url.path)[.size] as? Int
+                    else { throw AppearanceError.invalidIconImage }
+                    if size > IconThemeModel.maxIconBytes {
+                        iconModel.importOversizedImage(actualBytes: size)
+                        if generation == photoLoadGeneration {
+                            pickedPhoto = nil
+                        }
+                        return
+                    }
+                    let handle = try FileHandle(forReadingFrom: file.url)
+                    defer { try? handle.close() }
+                    var data = Data()
+                    while data.count <= IconThemeModel.maxIconBytes {
+                        guard let chunk = try handle.read(
+                            upToCount: IconThemeModel.maxIconBytes + 1 - data.count),
+                            !chunk.isEmpty
+                        else { break }
+                        data.append(chunk)
+                    }
+                    guard generation == photoLoadGeneration else { return }
+                    await iconModel.importSingleImageDataAsync(
+                        name: appearanceString("home_icons.import.photo_name"),
+                        data: data
+                    )
+                } catch is CancellationError {
+                    // Picker/load cancelled; never alert.
+                } catch {
+                    guard generation == photoLoadGeneration else { return }
+                    iconModel.importPhotoFailed(error)
+                }
+                if generation == photoLoadGeneration {
+                    pickedPhoto = nil
+                }
+            }
+        }
         .fileImporter(isPresented: $importingSingle, allowedContentTypes: [.png, .image]) { result in
-            iconModel.importSingleImage(result)
+            Task { await iconModel.importSingleImage(result) }
         }
         .fileImporter(isPresented: $importingBatch, allowedContentTypes: [.png], allowsMultipleSelection: true) { result in
-            iconModel.importBatch(result)
+            Task { await iconModel.importBatch(result) }
         }
         .confirmationDialog(
             appearanceString("home_icons.confirm_restore_original"),
@@ -532,9 +727,25 @@ private struct IconThemeSection: View {
                 .disabled(busy)
                 .accessibilityIdentifier("homeIcons.icon.importBatch")
 
+                if model.batchTotalCount > 0 {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(appearanceString(
+                            "home_icons.import.batch_progress",
+                            model.batchDoneCount, model.batchTotalCount))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .accessibilityIdentifier("homeIcons.icon.batchProgress")
+                }
                 if !model.unmatchedNames.isEmpty {
                     Label(
-                        appearanceString("home_icons.icon.unmatched", model.unmatchedNames.joined(separator: ", ")),
+                        appearanceString(
+                            "home_icons.icon.unmatched",
+                            model.unmatchedNames.prefix(20).joined(separator: ", ")
+                                + (model.unmatchedNames.count > 20
+                                    ? " … (+\(model.unmatchedNames.count - 20))"
+                                    : "")
+                        ),
                         systemImage: "exclamationmark.triangle.fill"
                     )
                     .font(.footnote)

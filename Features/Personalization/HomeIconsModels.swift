@@ -87,7 +87,10 @@ final class HomeLayoutModel {
     private(set) var previewPages: [HomePageSummary] = []
     private(set) var busy = false
     private(set) var loaded = false
-    private(set) var failure: String?
+    private(set) var failure: String? {
+        didSet { if failure != nil { failureToken &+= 1 } }
+    }
+    private(set) var failureToken = 0
     private(set) var message: String?
     private(set) var lastVerifiedDigest: String?
     /// Whether a pinned original-layout baseline exists. Restore-original
@@ -293,6 +296,7 @@ final class HomeLayoutModel {
 
     func togglePage(_ index: Int) {
         guard !busy else { return }
+        message = nil
         if draft.selectedPages.contains(index) {
             draft.selectedPages.remove(index)
         } else {
@@ -307,6 +311,7 @@ final class HomeLayoutModel {
     /// re-read from the device before any plan is built.
     func setMode(_ mode: HomeLayoutMode) {
         guard !busy else { return }
+        message = nil
         guard draft.mode != mode else { return }
         draft.mode = mode
         draft.folders = []
@@ -316,6 +321,7 @@ final class HomeLayoutModel {
 
     func setDissolveFolders(_ value: Bool) {
         guard !busy else { return }
+        message = nil
         guard draft.dissolveFolders != value else { return }
         draft.dissolveFolders = value
         draft.folders = []
@@ -327,6 +333,7 @@ final class HomeLayoutModel {
     /// under the old strategy and any preview built from them.
     func setGroupStrategy(_ strategy: HomeLayoutGroupStrategy) {
         guard !busy else { return }
+        message = nil
         guard draft.groupStrategy != strategy else { return }
         draft.groupStrategy = strategy
         draft.folders = []
@@ -336,6 +343,7 @@ final class HomeLayoutModel {
 
     func addFolder(name: String) {
         guard !busy else { return }
+        message = nil
         previewPages = []
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(IconLayoutEngine.folderNameLimit))
         draft.folders.append(LayoutFolderPlan(name: trimmed.isEmpty ? "Folder" : trimmed, apps: []))
@@ -343,6 +351,7 @@ final class HomeLayoutModel {
 
     func removeFolder(_ id: UUID) {
         guard !busy else { return }
+        message = nil
         guard let index = draft.folders.firstIndex(where: { $0.id == id }) else { return }
         draft.remainingLoose.append(contentsOf: draft.folders[index].apps)
         draft.folders.remove(at: index)
@@ -351,6 +360,7 @@ final class HomeLayoutModel {
 
     func moveAppToLoose(folderID: UUID, appID: String) {
         guard !busy else { return }
+        message = nil
         guard let index = draft.folders.firstIndex(where: { $0.id == folderID }),
               let appIndex = draft.folders[index].apps.firstIndex(where: { $0.bundleID == appID }) else { return }
         let app = draft.folders[index].apps.remove(at: appIndex)
@@ -360,6 +370,7 @@ final class HomeLayoutModel {
 
     func moveLooseApp(_ app: HomeScreenApp, toFolder folderID: UUID) {
         guard !busy else { return }
+        message = nil
         guard let looseIndex = draft.remainingLoose.firstIndex(where: { $0.bundleID == app.bundleID }),
               let folderIndex = draft.folders.firstIndex(where: { $0.id == folderID }) else { return }
         draft.remainingLoose.remove(at: looseIndex)
