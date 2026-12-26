@@ -481,6 +481,7 @@ public struct DataBackupModuleView: View {
     private let container: AppContainer
     @State private var model: DataBackupViewModel
     @State private var isImporting = false
+    @State private var alertFailure: String?
 
     public init(container: AppContainer) {
         self.container = container
@@ -897,12 +898,26 @@ public struct DataBackupModuleView: View {
                 guard let url = urls.first else { return }
                 Task { await model.chooseSource(url) }
             case .failure(let error):
-                model.setImportFailure(AppEngineMessage.text(error))
+                if !isUserCancelledError(error) {
+                    model.setImportFailure(AppEngineMessage.text(error))
+                }
             }
         }
         .task {
             await model.refreshJournalState()
         }
+        .onChange(of: model.errorMessage) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .onChange(of: model.outcome) { _, outcome in
+            switch outcome {
+            case .partial(let message), .failure(let message):
+                alertFailure = message
+            case .info, .verified, .cancelled, nil:
+                break
+            }
+        }
+        .failureAlert(message: $alertFailure)
         .onDisappear {
             model.releaseSourceAccess()
         }
@@ -939,6 +954,7 @@ public struct CleanerModuleView: View {
     @State private var localTempSummary: String?
     @State private var localTempError: String?
     @State private var showCleanConfirmation = false
+    @State private var alertFailure: String?
 
     public init(container: AppContainer) {
         self.container = container
@@ -1233,6 +1249,23 @@ public struct CleanerModuleView: View {
         .task {
             await refreshTempSize()
         }
+        .onChange(of: model.errorMessage) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        // Partial clean/scan failures live only in outcome (writing
+        // them to errorMessage too would duplicate the inline row).
+        .onChange(of: model.outcome) { _, outcome in
+            switch outcome {
+            case .partial(let message), .failure(let message):
+                alertFailure = message
+            case .info, .verified, .cancelled, nil:
+                break
+            }
+        }
+        .onChange(of: localTempError) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .failureAlert(message: $alertFailure)
     }
 
     private func refreshTempSize() async {

@@ -223,6 +223,12 @@ public final class AppDirectoryViewModel {
     }
 
     private func apply(error: Error) {
+        // User-cancelled is not a failure; never surface it inline.
+        if error is CancellationError
+            || (error as? AppEngineError) == .cancelled {
+            errorMessage = nil
+            return
+        }
         errorMessage = AppEngineMessage.text(error)
     }
 
@@ -758,11 +764,14 @@ public final class DataBackupViewModel {
 
     private func apply(error: Error, asFailure: Bool = false) {
         let message = AppEngineMessage.text(error)
-        errorMessage = message
         if let engineError = error as? AppEngineError, case .cancelled = engineError {
+            // User-cancelled is not a failure: outcome row only, no
+            // errorMessage (which would also fire the failure popup).
+            errorMessage = nil
             outcome = .cancelled
             return
         }
+        errorMessage = message
         if asFailure {
             outcome = .failure(message)
         }
@@ -1137,11 +1146,14 @@ public final class CleanerViewModel {
 
     private func apply(error: Error, asFailure: Bool = false) {
         let message = AppEngineMessage.text(error)
-        errorMessage = message
         if let engineError = error as? AppEngineError, case .cancelled = engineError {
+            // User-cancelled is not a failure: outcome row only, no
+            // errorMessage (which would also fire the failure popup).
+            errorMessage = nil
             outcome = .cancelled
             return
         }
+        errorMessage = message
         if asFailure {
             outcome = .failure(message)
         }
