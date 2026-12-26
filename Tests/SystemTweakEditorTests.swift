@@ -129,7 +129,7 @@ final class SystemTweakEditorTests: XCTestCase {
         let container = AppContainer.makeDefault(systemAccess: access) {
             throw CocoaError(.fileWriteNoPermission)
         }
-        XCTAssertNotNil(container.lastErrorMessage)
+        XCTAssertNotNil(container.storageFallbackWarning)
         let services = try XCTUnwrap(container.systemTweaks)
         XCTAssertEqual(services.deviceID, access.deviceID)
         let url = await services.preferences.domainURL(for: .camera)
