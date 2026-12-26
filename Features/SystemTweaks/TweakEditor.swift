@@ -126,6 +126,7 @@ struct TweakForm<Value: Equatable, Content: View>: View {
     let read: @MainActor () async throws -> Value
     let commit: @MainActor (Value, Value) async throws -> (Value, String)
     @ViewBuilder let content: () -> Content
+    @State private var alertFailure: String?
 
     var body: some View {
         Form {
@@ -176,6 +177,10 @@ struct TweakForm<Value: Equatable, Content: View>: View {
         .task {
             if !editor.loaded { await editor.load(read) }
         }
+        .onChange(of: editor.failure) { _, failure in
+            if let failure { alertFailure = failure }
+        }
+        .failureAlert(message: $alertFailure)
     }
 }
 

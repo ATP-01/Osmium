@@ -96,11 +96,16 @@ struct MobileGestaltModuleView: View {
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.propertyList, .data]) { result in
+            editor.failure = nil
             do {
                 let (name, data) = try importedData(result, limit: 32 * 1024 * 1024)
                 local = PlistInspection(name: name, document: try GestaltDocument(data: data))
                 editor.failure = nil
-            } catch { editor.failure = tweakErrorText(error) }
+            } catch {
+                if !isUserCancelledError(error) {
+                    editor.failure = tweakErrorText(error)
+                }
+            }
         }
         .sheet(item: $local) { info in
             NavigationStack {
