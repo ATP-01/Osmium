@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct WalletEditorView: View {
     @Environment(\.dismiss) private var dismiss
@@ -8,6 +9,15 @@ struct WalletEditorView: View {
     @State private var confirmDiscard = false
     @State private var showOutcome = false
     @State private var alertFailure: String?
+    @State private var alertToken = 0
+
+    private func mirrorFailure(_ failure: String) {
+        if alertFailure == failure {
+            alertToken &+= 1
+        } else {
+            alertFailure = failure
+        }
+    }
 
     private var hasFailedDraft: Bool {
         model.draft != nil && !model.results.isEmpty
@@ -44,13 +54,22 @@ struct WalletEditorView: View {
                 }
                 ForEach(model.items) { item in
                     Section {
-                        artwork(item.current, title: model.results.isEmpty ? "当前卡面" : "操作前", id: "current.\(item.id)")
+                        if let current = item.current {
+                            artwork(current, title: model.results.isEmpty ? NSLocalizedString("wallet.face.current", comment: "") : NSLocalizedString("wallet.face.before", comment: ""), id: "current.\(item.id)")
+                        } else {
+                            Label(item.previewError ?? NSLocalizedString("wallet.face.cannot_preview", comment: ""),
+                                  systemImage: "creditcard.trianglebadge.exclamationmark")
+                                .font(.footnote).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("wallet.currentUnavailable.\(item.id)")
+                        }
                         if let preview = model.previews[item.id] {
                             artwork(preview, title: proposalTitle, id: "proposed.\(item.id)")
                         }
-                        let size = item.resource.targetRenderSize
-                        Text("主图 \(size.width) × \(size.height) · 共 \(item.card.artworkResources.count) 个卡面文件")
-                            .font(.footnote).foregroundStyle(.secondary)
+                        if let resource = item.resource {
+                            let size = resource.targetRenderSize
+                            Text(String(format: NSLocalizedString("wallet.face.main_format", comment: ""), size.width, size.height, item.card.artworkResources.count))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         if case .replaceableWithRealtimeWarning = item.card.replaceability {
                             Text("此卡使用实时渲染，Wallet 显示可能与静态预览不同。").font(.footnote)
                         }
@@ -100,19 +119,35 @@ struct WalletEditorView: View {
         }
         .interactiveDismissDisabled(model.busy || model.draft != nil || alertFailure != nil)
         .task { await model.load() }
-        .onChange(of: model.errorMessage) { _, failure in
-            if let failure { alertFailure = failure }
+        .onChange(of: model.failureToken) { _, _ in
+            if let failure = model.errorMessage ?? model.historyError {
+                mirrorFailure(failure)
+            }
         }
-        .onChange(of: model.historyError) { _, failure in
-            if let failure { alertFailure = failure }
-        }
-        .failureAlert(message: $alertFailure)
+        .failureAlert(message: $alertFailure, token: alertToken)
         .onChange(of: photo) { _, item in
             guard let item else { return }
             Task {
                 await model.prepareImage {
-                    guard let data = try await item.loadTransferable(type: Data.self) else {
-                        throw WalletError.imageDecodeFailed("读取照片失败")
+                    // File transfer with on-disk size check, like
+                    // the icon path: a huge photo must hit the
+                    // size popup, not jetsam as unbounded Data.
+                    guard let file = try await item.loadTransferable(
+                        type: WalletPickedPhotoFile.self)
+                    else { throw WalletError.imageDecodeFailed(NSLocalizedString("wallet.error.photo_read_failed", comment: "")) }
+                    defer { try? FileManager.default.removeItem(at: file.url) }
+                    let handle = try FileHandle(forReadingFrom: file.url)
+                    defer { try? handle.close() }
+                    var data = Data()
+                    while data.count <= WalletPickedPhotoFile.maxBytes {
+                        guard let chunk = try handle.read(
+                            upToCount: WalletPickedPhotoFile.maxBytes + 1 - data.count),
+                            !chunk.isEmpty
+                        else { break }
+                        data.append(chunk)
+                    }
+                    guard data.count <= WalletPickedPhotoFile.maxBytes else {
+                        throw WalletError.imageDecodeFailed(NSLocalizedString("wallet.error.photo_too_large", comment: ""))
                     }
                     return data
                 }
@@ -249,8 +284,48 @@ struct WalletEditorView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .accessibilityLabel(title)
                     .accessibilityIdentifier("wallet.\(id)")
+            } else {
+                Label("wallet.face.cannot_preview", systemImage: "creditcard.trianglebadge.exclamationmark")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 80)
+                    .background(
+                        Color.secondary.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .accessibilityIdentifier("wallet.\(id).unavailable")
             }
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+
+/// Photo pick landed as a file with the size limit checked on
+/// disk before bytes are read (stage 13, mirrors icon import).
+private struct WalletPickedPhotoFile: Transferable {
+    let url: URL
+    static let maxBytes = 32 * 1024 * 1024
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .image) { file in
+            SentTransferredFile(file.url)
+        } importing: { received in
+            guard let size = try FileManager.default.attributesOfItem(
+                atPath: received.file.path)[.size] as? Int
+            else { throw WalletError.imageDecodeFailed(NSLocalizedString("wallet.error.photo_read_failed", comment: "")) }
+            guard size <= maxBytes else {
+                throw WalletError.imageDecodeFailed(NSLocalizedString("wallet.error.photo_too_large", comment: ""))
+            }
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("osmium-wallet-\(UUID().uuidString)")
+            do {
+                try FileManager.default.copyItem(at: received.file, to: copy)
+            } catch {
+                try? FileManager.default.removeItem(at: copy)
+                throw error
+            }
+            return WalletPickedPhotoFile(url: copy)
+        }
     }
 }

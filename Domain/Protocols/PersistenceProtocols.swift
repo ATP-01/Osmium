@@ -3,9 +3,23 @@ import Foundation
 public protocol BlobStoreProtocol: Sendable {
     func store(data: Data) async throws -> BlobRecord
     func read(digest: String) async throws -> Data
+    /// Bounded read: never loads more than maxBytes (production
+    /// conformer streams with a cap; the default below is a
+    /// correctness fallback only). Throws when the blob is larger.
+    func read(digest: String, maxBytes: Int) async throws -> Data
     func verify(digest: String) async throws -> Bool
     func record(for digest: String) async throws -> BlobRecord?
     func decrementRef(digest: String) async throws
+}
+
+public extension BlobStoreProtocol {
+    func read(digest: String, maxBytes: Int) async throws -> Data {
+        let data = try await read(digest: digest)
+        guard data.count <= maxBytes else {
+            throw OsmiumError.blobIntegrityFailed(expected: digest, actual: "oversize")
+        }
+        return data
+    }
 }
 
 public protocol VersionStoreProtocol: Sendable {

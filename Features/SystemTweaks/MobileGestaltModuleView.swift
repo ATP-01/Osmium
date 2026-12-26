@@ -91,10 +91,19 @@ struct MobileGestaltModuleView: View {
         .navigationTitle("MobileGestalt")
         .searchable(text: $query, prompt: Text(tweakString("tweaks.search_capabilities_or_keys")))
         .toolbar {
-            ToolbarItem(placement: .bottomBar) {
-                Button(tweakString("tweaks.inspect_local_plist"), systemImage: "doc.badge.magnifyingglass") { importing = true }
-                    .accessibilityIdentifier("gestalt.inspect")
-                    .disabled(editor.busy || failureAlertPending)
+            // Top bar, not bottomBar: inside the tab view the
+            // bottom toolbar is covered by the tab bar / feedback
+            // inset and the button never became hittable (CI
+            // run3 UI failure). Icon-only to sit beside the
+            // form's refresh/apply actions; the label stays as
+            // the accessibility label.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { importing = true } label: {
+                    Image(systemName: "doc.badge.magnifyingglass")
+                }
+                .accessibilityLabel(tweakString("tweaks.inspect_local_plist"))
+                .accessibilityIdentifier("gestalt.inspect")
+                .disabled(editor.busy || failureAlertPending)
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.propertyList, .data]) { result in

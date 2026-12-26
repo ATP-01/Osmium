@@ -125,7 +125,10 @@ public final class AudioCaptureViewModel {
 
     // Results
     public private(set) var lastApplyResult: MediaApplyResult?
-    public var errorMessage: String?
+    public var errorMessage: String? {
+        didSet { if errorMessage != nil { errorToken &+= 1 } }
+    }
+    public private(set) var errorToken = 0
 
     @ObservationIgnored private var liveCaptureTask: Task<Void, Never>?
     @ObservationIgnored private var liveSessionID: UUID?
@@ -283,7 +286,26 @@ public final class AudioCaptureViewModel {
 
     // MARK: - Draft Mutations (never write to the device)
 
+    /// Aggregate staged-bytes budget (stage 18): per-file 64MB
+    /// caps alone allowed ~2GB of drafts held at once.
+    private var stagedDraftBytes: Int {
+        var total = soundDrafts.values.reduce(0) { $0 + ($1.imported?.data.count ?? 0) }
+        total += newSoundDrafts.reduce(0) { $0 + ($1.imported?.data.count ?? 0) }
+        if case .records(let data) = captureImportDraft { total += data.count }
+        if case .logText(let text) = captureImportDraft { total += text.utf8.count }
+        return total
+    }
+    private func fitsStagedBudget(replacing oldBytes: Int, with newBytes: Int) -> Bool {
+        stagedDraftBytes - oldBytes + newBytes <= 256 * 1024 * 1024
+    }
+
     public func stageReplacement(for entry: AppSoundEntry, imported: MediaImportedFile) {
+        guard fitsStagedBudget(
+            replacing: soundDrafts[entry.id]?.imported?.data.count ?? 0,
+            with: imported.data.count) else {
+            errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
+            return
+        }
         var draft = soundDrafts[entry.id] ?? AppSoundDraft(entry: entry)
         draft.action = .replace
         draft.imported = imported
@@ -309,6 +331,11 @@ public final class AudioCaptureViewModel {
     }
 
     public func addNewSoundDraft() {
+        // Aggregate bound: each draft can hold a 64MB import.
+        guard newSoundDrafts.count < 32 else {
+            errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
+            return
+        }
         newSoundDrafts.append(NewNamedSoundDraft())
     }
 
@@ -319,6 +346,12 @@ public final class AudioCaptureViewModel {
 
     public func updateNewSoundDraft(id: UUID, imported: MediaImportedFile) {
         guard let index = newSoundDrafts.firstIndex(where: { $0.id == id }) else { return }
+        guard fitsStagedBudget(
+            replacing: newSoundDrafts[index].imported?.data.count ?? 0,
+            with: imported.data.count) else {
+            errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
+            return
+        }
         newSoundDrafts[index].imported = imported
         if newSoundDrafts[index].name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             newSoundDrafts[index].name = imported.fileName
@@ -380,12 +413,36 @@ public final class AudioCaptureViewModel {
             errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
             return false
         }
+        guard text.utf8.count <= 8 * 1024 * 1024 else {
+            errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
+            return false
+        }
+        let oldBytes: Int
+        switch captureImportDraft {
+        case .records(let old): oldBytes = old.count
+        case .logText(let old): oldBytes = old.utf8.count
+        case nil: oldBytes = 0
+        }
+        guard fitsStagedBudget(replacing: oldBytes, with: text.utf8.count) else {
+            errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
+            return false
+        }
         captureImportDraft = .logText(text)
         errorMessage = nil
         return true
     }
 
     public func stageRecords(data: Data) {
+        let oldBytes: Int
+        switch captureImportDraft {
+        case .records(let old): oldBytes = old.count
+        case .logText(let text): oldBytes = text.utf8.count
+        case nil: oldBytes = 0
+        }
+        guard fitsStagedBudget(replacing: oldBytes, with: data.count) else {
+            errorMessage = NSLocalizedString("media.capture.import_failed", comment: "")
+            return
+        }
         captureImportDraft = .records(data)
         errorMessage = nil
     }

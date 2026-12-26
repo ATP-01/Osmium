@@ -37,16 +37,42 @@ enum ContainerIdentity {
 
     /// identifier -> container URL for every readable child of `root`.
     static func scan(root: String) -> [String: URL] {
+        scanDetailed(root: root).containers
+    }
+
+    /// Scan that distinguishes "root could not be listed" (grant
+    /// ineffective / permission) from "listed fine, identifier
+    /// absent" — callers must not present a listing failure as a
+    /// benign never-used empty state. `identitiesUnreadable` is
+    /// true when children exist but not one identity could be
+    /// read, which is likewise a permission shape, not absence.
+    static func scanDetailed(root: String)
+        -> (containers: [String: URL], listingFailed: Bool,
+            identitiesUnreadable: Bool, unreadableCount: Int)
+    {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: root)
-        else { return [:] }
+        else { return ([:], true, false, 0) }
         var result: [String: URL] = [:]
+        var unreadableCount = 0
         for name in names {
             let container = (root as NSString).appendingPathComponent(name)
             if let identifier = identifier(atContainerPath: container) {
                 result[identifier] = URL(fileURLWithPath: container, isDirectory: true)
+            } else {
+                // Only directories can be containers; a stray file
+                // must not turn a benign absence into an auth error.
+                var isDirectory: ObjCBool = false
+                // Only UUID-named directories can be containers; a
+                // stray junk directory must not permanently break
+                // the never-used empty state (stage 9).
+                if UUID(uuidString: name) != nil,
+                   FileManager.default.fileExists(atPath: container, isDirectory: &isDirectory),
+                   isDirectory.boolValue {
+                    unreadableCount += 1
+                }
             }
         }
-        return result
+        return (result, false, unreadableCount > 0 && result.isEmpty, unreadableCount)
     }
 }
 
@@ -107,9 +133,32 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
                     lifetime: .seconds(15 * 60)
                 )
                 do {
-                    guard let container = ContainerIdentity.scan(
-                        root: "/private/var/mobile/Containers/Data/Application")[identifier]
+                    let scan = ContainerIdentity.scanDetailed(
+                        root: "/private/var/mobile/Containers/Data/Application")
+                    // A listing/identity failure is a permission
+                    // shape, never a benign never-used empty state.
+                    if scan.listingFailed || scan.identitiesUnreadable {
+                        throw AppearanceError.authorizationFailed(
+                            "Container directory could not be read for \(identifier).")
+                    }
+                    guard let container = scan.containers[identifier]
                     else {
+                        // Partial unreadability: the target container
+                        // may exist with an unreadable identity.
+                        // Absence is only proven when every child
+                        // identity was read.
+                        if scan.unreadableCount > 0 {
+                            throw AppearanceError.authorizationFailed(
+                                "Container directory could not be read for \(identifier).")
+                        }
+                        // No CarPlayWallpaper container at all means
+                        // CarPlay wallpapers were never used: an
+                        // empty state for listing, an honest error
+                        // for writes. PosterBoard keeps the generic
+                        // authorization failure.
+                        if location == .carPlayWallpaperCache {
+                            throw AppearanceError.carPlayCacheNotFound
+                        }
                         throw AppearanceError.authorizationFailed(
                             "No verified data container was found for \(identifier).")
                     }

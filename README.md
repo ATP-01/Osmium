@@ -6,7 +6,7 @@ An iOS utility application for file management, personalization, and device tool
 
 ## Install
 
-CI publishes an **unsigned** `Osmium.ipa` as the `Osmium-unsigned-ipa` workflow artifact. It is not signed for distribution: install it with your own signing method (for example a developer certificate, AltStore, or SideStore). When re-signing, keep the bundle identifier consistent with your certificate's application identifier, or installation will fail.
+CI publishes an **unsigned** `Osmium.ipa` as the `Osmium-unsigned-ipa` workflow artifact. Only use the artifact from a run whose `build-and-test` check is green: the IPA job runs in parallel with the tests, so an artifact can exist on a run whose tests failed. It is not signed for distribution: install it with your own signing method (for example a developer certificate, AltStore, or SideStore). When re-signing, keep the bundle identifier consistent with your certificate's application identifier, or installation will fail.
 
 ## Risks
 

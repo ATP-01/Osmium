@@ -19,6 +19,7 @@ public struct WallpapersCarPlayModuleView: View {
     @State private var confirmRestoreAllSlots = false
     @State private var pendingSlotRestore: String?
     @State private var alertFailure: String?
+    @State private var alertToken = 0
     /// Importer copy phase before the model turns busy: controls
     /// stay disabled so no dialog opens over the copy failure.
     @State private var importCopying = false
@@ -47,6 +48,14 @@ public struct WallpapersCarPlayModuleView: View {
         feedbackFailure == nil
             ? (carPlayModel.message ?? videoModel.message ?? packageModel.message)
             : nil
+    }
+
+    private func mirrorFailure(_ failure: String) {
+        if alertFailure == failure {
+            alertToken &+= 1
+        } else {
+            alertFailure = failure
+        }
     }
 
     public var body: some View {
@@ -117,18 +126,24 @@ public struct WallpapersCarPlayModuleView: View {
         // mask fresh failures behind stale ones. Unauthorized load
         // failures stay inline.
         .onChange(of: importFailure) { _, failure in
-            if let failure { alertFailure = failure }
+            if let failure { mirrorFailure(failure) }
         }
-        .onChange(of: packageModel.failure) { _, failure in
-            if let failure, packageModel.authorized { alertFailure = failure }
+        .onChange(of: packageModel.failureToken) { _, _ in
+            if let failure = packageModel.failure, packageModel.authorized {
+                mirrorFailure(failure)
+            }
         }
-        .onChange(of: videoModel.failure) { _, failure in
-            if let failure, videoModel.authorized { alertFailure = failure }
+        .onChange(of: videoModel.failureToken) { _, _ in
+            if let failure = videoModel.failure, videoModel.authorized {
+                mirrorFailure(failure)
+            }
         }
-        .onChange(of: carPlayModel.failure) { _, failure in
-            if let failure, carPlayModel.authorized { alertFailure = failure }
+        .onChange(of: carPlayModel.failureToken) { _, _ in
+            if let failure = carPlayModel.failure, carPlayModel.authorized {
+                mirrorFailure(failure)
+            }
         }
-        .failureAlert(message: $alertFailure)
+        .failureAlert(message: $alertFailure, token: alertToken)
         .fileImporter(isPresented: $importingPack, allowedContentTypes: [.zip, .data]) { result in
             importFailure = nil
             importCopying = true
@@ -138,11 +153,14 @@ public struct WallpapersCarPlayModuleView: View {
                 do {
                     let directory = services.storageDirectory
                         .appendingPathComponent("Imports", isDirectory: true)
-                    let copied = try appearanceCopyPickedFile(
-                        result,
-                        into: directory,
-                        limit: CustomizationFiles.maximumFile
-                    )
+                    let picked = try result.get()
+                    let copied = try await Task.detached(priority: .userInitiated) {
+                        try appearanceCopyPickedFile(
+                            .success(picked),
+                            into: directory,
+                            limit: CustomizationFiles.maximumFile
+                        )
+                    }.value
                     defer { try? FileManager().removeItem(at: copied) }
                     await packageModel.importArchive(at: copied)
                     importFailure = packageModel.failure
@@ -162,11 +180,16 @@ public struct WallpapersCarPlayModuleView: View {
                 do {
                     let directory = services.storageDirectory
                         .appendingPathComponent("VideoImports", isDirectory: true)
-                    let copied = try appearanceCopyPickedFiles(
-                        result,
-                        into: directory,
-                        limit: CustomizationFiles.maximumFile
-                    )
+                    let picked = try result.get()
+                    let copied = try await Task.detached(priority: .userInitiated) {
+                        try appearanceCopyPickedFiles(
+                            .success(picked),
+                            into: directory,
+                            limit: CustomizationFiles.maximumFile,
+                            maxCount: WallpaperVideoBounds.maxVideosPerBatch,
+                            maxTotalBytes: CustomizationFiles.maximumTotal
+                        )
+                    }.value
                     await videoModel.addClips(copied)
                     importFailure = videoModel.failure
                 } catch {
@@ -178,13 +201,20 @@ public struct WallpapersCarPlayModuleView: View {
         }
         .fileImporter(isPresented: $importingSlotImage, allowedContentTypes: [.image]) { result in
             importFailure = nil
-            do {
-                let (name, data) = try appearanceReadPickedData(result, limit: 24 * 1024 * 1024)
-                carPlayModel.setImage(data, name: name)
-                importFailure = nil
-            } catch {
-                if !isUserCancelledError(error) {
-                    importFailure = appearanceErrorText(error)
+            importCopying = true
+            Task {
+                defer { importCopying = false }
+                do {
+                    let url = try result.get()
+                    let (name, data) = try await Task.detached(priority: .userInitiated) {
+                        try appearanceReadPickedData(.success(url), limit: 24 * 1024 * 1024)
+                    }.value
+                    carPlayModel.setImage(data, name: name)
+                    importFailure = nil
+                } catch {
+                    if !isUserCancelledError(error) {
+                        importFailure = appearanceErrorText(error)
+                    }
                 }
             }
         }
@@ -408,6 +438,9 @@ public struct WallpapersCarPlayModuleView: View {
             .accessibilityIdentifier("wallpapers.video.name")
 
             Button {
+                // Clear at presentation so a repeated identical
+                // failure re-alerts (same-turn nil-then-set coalesces).
+                importFailure = nil
                 importingVideo = true
             } label: {
                 Label("wallpapers.video.action.import", systemImage: "film")
@@ -460,6 +493,13 @@ public struct WallpapersCarPlayModuleView: View {
         Section("wallpapers.section.carplay") {
             LabeledContent("wallpapers.carplay.slots", value: "\(carPlayModel.slots.count)")
 
+            if carPlayModel.loaded && carPlayModel.slots.isEmpty && carPlayModel.failure == nil {
+                Text("wallpapers.carplay.empty")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("wallpapers.carplay.empty")
+            }
+
             Button {
                 Task {
                     await carPlayModel.rescan()
@@ -508,6 +548,7 @@ public struct WallpapersCarPlayModuleView: View {
             }
 
             Button {
+                importFailure = nil
                 importingSlotImage = true
             } label: {
                 Label("wallpapers.carplay.action.import_image", systemImage: "photo")
@@ -530,7 +571,10 @@ public struct WallpapersCarPlayModuleView: View {
             } label: {
                 Label("wallpapers.carplay.action.preview", systemImage: "eye")
             }
-            .disabled(busy || carPlayModel.draft.imageData == nil)
+            // Empty targets = plain empty state already on screen;
+            // preview must not red-popup like the gated Apply.
+            .disabled(busy || carPlayModel.draft.imageData == nil
+                      || carPlayModel.targetSlots.isEmpty)
             .accessibilityIdentifier("wallpapers.carplay.preview")
 
             ForEach(carPlayModel.slots) { slot in

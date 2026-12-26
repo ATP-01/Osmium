@@ -1,14 +1,17 @@
 import SwiftUI
 
-/// Files tab root: every place Osmium can open, privileged directories
-/// included, each with its absolute path and a real probe result. This is
-/// deliberately not the Documents browser reskinned — Documents is one
-/// location among the rest.
+/// Every place Osmium can open, privileged directories included, each
+/// with its absolute path and a real probe result. This is deliberately
+/// not the Documents browser reskinned — Documents is one location
+/// among the rest. Since 0.3.3 this is the Home tab body below the
+/// access-detection banner (Home keeps only the banner, Files
+/// content moves under it, the Files tab goes away).
 public struct FileLocationsView: View {
     private let container: AppContainer
     private let router: AppRouter
 
     @State private var model: FileLocationsModel
+    @State private var bannerRefreshToken = 0
 
     public init(container: AppContainer, router: AppRouter) {
         self.container = container
@@ -24,6 +27,7 @@ public struct FileLocationsView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                homeBanner
                 header
                 if model.allPrivilegedUnavailable {
                     privilegedUnavailableBanner
@@ -45,20 +49,29 @@ public struct FileLocationsView: View {
         }
         .background(Color(.systemGroupedBackground))
         .accessibilityIdentifier("files.locations.list")
-        .navigationTitle("tab.files")
+        .navigationTitle("Osmium")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    // One refresh drives both scopes (serialized by
+                    // the probe-turn chain) so banner and rows can
+                    // not contradict for a TTL (stage 9).
+                    bannerRefreshToken += 1
                     Task { await model.probeAll(force: true) }
+                    // Local state too: error/recovery banners must
+                    // not lag a manual refresh (stage 10). Local
+                    // reads only, no daemon acquire.
+                    Task { await container.refreshAll() }
                 } label: {
                     if model.isProbing {
                         ProgressView()
                     } else {
-                        Label("files.locations.reprobe", systemImage: "arrow.clockwise")
+                        Text("common.refresh")
                     }
                 }
                 .disabled(model.isProbing)
+                .accessibilityLabel(Text("common.refresh"))
                 .accessibilityIdentifier("files.locations.reprobe")
             }
         }
@@ -67,6 +80,39 @@ public struct FileLocationsView: View {
             // isEmpty guard made stale verdicts immortal per model.
             await model.probeAll()
         }
+    }
+
+    /// The one Home element kept above Files: the access-detection
+    /// box. Blocked-recovery entry stays reachable here too — it only
+    /// appears while a journal is blocked, and hiding it would strand
+    /// manual recovery with no entry point.
+    private var homeBanner: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PrivilegedAccessBanner(
+                documentsRootURL: container.documentsRootURL,
+                refreshToken: bannerRefreshToken,
+                onReprobe: { Task { await model.probeAll(force: true) } }
+            )
+            ForEach(container.displayErrorMessages, id: \.self) { error in
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("home.containerError")
+            }
+            if !container.blockedJournals.isEmpty {
+                RecoveryBannerView(journals: container.blockedJournals) { journal in
+                    container.selectedRecoveryJournal = journal
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home.accessBanner")
     }
 
     private var header: some View {
@@ -174,6 +220,15 @@ public struct FileLocationsView: View {
     @ViewBuilder
     private func probeLine(for location: FileLocation) -> some View {
         switch model.probes[location.id] ?? .notProbed {
+        case .notProbed where model.isProbing:
+            // Queued behind the banner round: probing, not idle.
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("files.locations.probe.probing")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         case .notProbed:
             badge("files.locations.probe.not_probed", tone: .neutral)
         case .probing:
@@ -252,11 +307,11 @@ public struct FileLocationsView: View {
         else { return }
         switch location.access {
         case .documents:
-            router.push(.fileDirectory(relativePath: ""), in: .files)
+            router.push(.fileDirectory(relativePath: ""), in: .home)
         case .privateDirectory, .passes, .appGroup:
             router.push(
                 .privilegedDirectory(access: location.access, path: location.displayPath),
-                in: .files
+                in: .home
             )
         }
     }

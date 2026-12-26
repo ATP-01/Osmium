@@ -40,41 +40,76 @@ public actor CarPlaySlotEngine: CarPlaySlotEngineProtocol {
 
     public func listSlots() async throws -> [CarPlaySlot] {
         let backupDir = backupDirectory
-        return try await authorizer.withAuthorizedRoot(for: .carPlayWallpaperCache) { cacheDir in
-            guard let regex = try? NSRegularExpression(pattern: Self.filePattern) else {
-                return []
-            }
-            let fm = FileManager()
-            let names = try fm.contentsOfDirectory(atPath: cacheDir.path).sorted()
-            var slots: [CarPlaySlot] = []
-            for name in names {
-                let range = NSRange(name.startIndex..., in: name)
-                guard regex.firstMatch(in: name, range: range) != nil else { continue }
-                let fileURL = cacheDir.appendingPathComponent(name)
-                var st = stat()
-                guard lstat(fileURL.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
-                let appearance: CarPlayAppearance =
-                    name.contains("-Dark") ? .dark : (name.contains("-Light") ? .light : .unknown)
-                var width: Int?
-                var height: Int?
-                if let raw = try? AppearanceFileIO.readOptional(at: fileURL),
-                   let size = CPBitmapTemplate.pixelSize(raw) {
-                    width = Int(size.width)
-                    height = Int(size.height)
+        do {
+            return try await authorizer.withAuthorizedRoot(for: .carPlayWallpaperCache) { cacheDir in
+                guard let regex = try? NSRegularExpression(pattern: Self.filePattern) else {
+                    throw AppearanceError.ioFailed("CarPlay slot pattern invalid")
                 }
-                let hasBackup = fm.fileExists(atPath: backupDir.appendingPathComponent(name).path)
-                slots.append(
-                    CarPlaySlot(
-                        fileName: name,
-                        appearance: appearance,
-                        bytes: Int(st.st_size),
-                        width: width,
-                        height: height,
-                        hasBackup: hasBackup
+                let fm = FileManager()
+                let names: [String]
+                do {
+                    names = try fm.contentsOfDirectory(atPath: cacheDir.path).sorted()
+                } catch let error as NSError
+                    where error.domain == NSCocoaErrorDomain
+                        && error.code == NSFileReadNoSuchFileError {
+                    // Never used CarPlay wallpapers: the cache folder
+                    // simply does not exist yet. That is a normal empty
+                    // state, not a failure. Permission/read errors still
+                    // throw and surface honestly.
+                    return []
+                }
+                var slots: [CarPlaySlot] = []
+                var listingReadBudget = 256 * 1024 * 1024
+                for name in names {
+                    let range = NSRange(name.startIndex..., in: name)
+                    guard regex.firstMatch(in: name, range: range) != nil else { continue }
+                    let fileURL = cacheDir.appendingPathComponent(name)
+                    var st = stat()
+                    if lstat(fileURL.path, &st) != 0 {
+                        // Vanished between listing and stat: skip.
+                        // Anything else (permission shape) must not
+                        // collapse into the "never used" empty state.
+                        if errno == ENOENT { continue }
+                        throw AppearanceError.ioFailed(
+                            "CarPlay slot stat failed: \(name) errno \(errno)")
+                    }
+                    guard (st.st_mode & S_IFMT) == S_IFREG else { continue }
+                    let appearance: CarPlayAppearance =
+                        name.contains("-Dark") ? .dark : (name.contains("-Light") ? .light : .unknown)
+                    var width: Int?
+                    var height: Int?
+                    // Pixel size only: never load an oversized slot
+                    // file in full during listing (stage 9).
+                    if st.st_size <= 64 * 1024 * 1024,
+                       Int(st.st_size) <= listingReadBudget,
+                       let raw = try? AppearanceFileIO.readOptional(at: fileURL, maxBytes: 64 * 1024 * 1024) {
+                        // Charge actual bytes read whether or not the
+                        // header parses (stage 19): corrupt pattern
+                        // files must not read unbounded inside the lease.
+                        listingReadBudget -= raw.count
+                        if let size = CPBitmapTemplate.pixelSize(raw) {
+                            width = Int(size.width)
+                            height = Int(size.height)
+                        }
+                    }
+                    let hasBackup = fm.fileExists(atPath: backupDir.appendingPathComponent(name).path)
+                    guard slots.count < 64 else { break }
+                    slots.append(
+                        CarPlaySlot(
+                            fileName: name,
+                            appearance: appearance,
+                            bytes: Int(st.st_size),
+                            width: width,
+                            height: height,
+                            hasBackup: hasBackup
+                        )
                     )
-                )
+                }
+                return slots
             }
-            return slots
+        } catch AppearanceError.carPlayCacheNotFound {
+            // Container/cache absent = never used CarPlay wallpapers.
+            return []
         }
     }
 
@@ -88,7 +123,7 @@ public actor CarPlaySlotEngine: CarPlaySlotEngineProtocol {
         let safeName = try validatedSlotFileName(slotFileName)
         let original = try await authorizer.withAuthorizedRoot(for: .carPlayWallpaperCache) { cacheDir -> Data in
             let fileURL = cacheDir.appendingPathComponent(safeName)
-            guard let data = try AppearanceFileIO.readOptional(at: fileURL), !data.isEmpty else {
+            guard let data = try AppearanceFileIO.readOptional(at: fileURL, maxBytes: 64 * 1024 * 1024), !data.isEmpty else {
                 throw AppearanceError.carPlayCacheNotFound
             }
             return data
@@ -138,12 +173,19 @@ public actor CarPlaySlotEngine: CarPlaySlotEngineProtocol {
         let preparedWrites: [PreparedSlotWrite] = try await authorizer.withAuthorizedRoot(
             for: .carPlayWallpaperCache
         ) { cacheDir in
+            // Aggregate bound (stage 18): many pattern-matching
+            // files must not load unbounded originals+payloads.
+            guard selectedSlots.count <= 64 else {
+                throw AppearanceError.sizeLimitExceeded(
+                    limit: 64, actual: selectedSlots.count)
+            }
             var prepared: [PreparedSlotWrite] = []
+            var preparedBytes = 0
             prepared.reserveCapacity(selectedSlots.count)
             for slot in selectedSlots {
                 let safeName = try Self.validateSlotNameStatic(slot.fileName)
                 let fileURL = cacheDir.appendingPathComponent(safeName)
-                guard let original = try AppearanceFileIO.readOptional(at: fileURL), !original.isEmpty else {
+                guard let original = try AppearanceFileIO.readOptional(at: fileURL, maxBytes: 64 * 1024 * 1024), !original.isEmpty else {
                     throw AppearanceError.carPlayCacheNotFound
                 }
                 let pixelSize: CGSize
@@ -169,6 +211,11 @@ public actor CarPlaySlotEngine: CarPlaySlotEngineProtocol {
                 guard CPBitmapTemplate.hasCPBitmapSignature(payload),
                       CPBitmapTemplate.pixelSize(payload) == pixelSize else {
                     throw AppearanceError.cpBitmapRenderFailed
+                }
+                preparedBytes += original.count + payload.count
+                guard preparedBytes <= 256 * 1024 * 1024 else {
+                    throw AppearanceError.sizeLimitExceeded(
+                        limit: 256 * 1024 * 1024, actual: preparedBytes)
                 }
                 prepared.append(
                     PreparedSlotWrite(
@@ -244,7 +291,7 @@ public actor CarPlaySlotEngine: CarPlaySlotEngineProtocol {
                 // Independent reread verification: SHA-256 + CPBitmap signature + pixel dimensions.
                 let verifiedHash = try await authorizer.withAuthorizedRoot(for: .carPlayWallpaperCache) { cacheDir -> String in
                     let targetURL = cacheDir.appendingPathComponent(item.fileName)
-                    guard let reread = try AppearanceFileIO.readOptional(at: targetURL) else {
+                    guard let reread = try AppearanceFileIO.readOptional(at: targetURL, maxBytes: 64 * 1024 * 1024) else {
                         throw AppearanceError.cpBitmapVerificationFailed(item.fileName)
                     }
                     let actualHash = AppearanceFileIO.sha256Hex(reread)
@@ -364,7 +411,7 @@ public actor CarPlaySlotEngine: CarPlaySlotEngineProtocol {
     public func restore(slotFileName: String) async throws {
         let safeName = try validatedSlotFileName(slotFileName)
         let backupURL = backupDirectory.appendingPathComponent(safeName)
-        guard let backupData = try AppearanceFileIO.readOptional(at: backupURL),
+        guard let backupData = try AppearanceFileIO.readOptional(at: backupURL, maxBytes: 64 * 1024 * 1024),
               !backupData.isEmpty,
               CPBitmapTemplate.hasCPBitmapSignature(backupData),
               CPBitmapTemplate.pixelSize(backupData) != nil else {
@@ -373,7 +420,7 @@ public actor CarPlaySlotEngine: CarPlaySlotEngineProtocol {
 
         let currentData = try await authorizer.withAuthorizedRoot(for: .carPlayWallpaperCache) { cacheDir -> Data in
             let url = cacheDir.appendingPathComponent(safeName)
-            guard let data = try AppearanceFileIO.readOptional(at: url), !data.isEmpty else {
+            guard let data = try AppearanceFileIO.readOptional(at: url, maxBytes: 64 * 1024 * 1024), !data.isEmpty else {
                 throw AppearanceError.carPlayCacheNotFound
             }
             return data
@@ -477,7 +524,7 @@ public actor CarPlaySlotEngine: CarPlaySlotEngineProtocol {
     ) async throws {
         try await authorizer.withAuthorizedRoot(for: .carPlayWallpaperCache) { cacheDir in
             let url = cacheDir.appendingPathComponent(fileName)
-            guard let actual = try AppearanceFileIO.readOptional(at: url) else {
+            guard let actual = try AppearanceFileIO.readOptional(at: url, maxBytes: 64 * 1024 * 1024) else {
                 throw AppearanceError.externalModificationDetected(fileName)
             }
             if actual == originalData {
@@ -567,6 +614,7 @@ public actor CarPlaySlotEngine: CarPlaySlotEngineProtocol {
               size.height >= 1,
               size.width <= CGFloat(CPBitmapTemplate.maxDimension),
               size.height <= CGFloat(CPBitmapTemplate.maxDimension),
+              size.width * size.height <= CGFloat(CPBitmapTemplate.maxPixelBytes / 4),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let photo = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,

@@ -44,11 +44,28 @@ public final class AppContainer {
     public private(set) var lastRecoveryReport: RecoveryScanReport?
     public private(set) var storageUsage: StorageUsageInfo?
     public private(set) var lastErrorMessage: String?
+    /// Storage-fallback warning: separate channel so a successful
+    /// recovery scan cannot erase it before the user sees it.
+    public private(set) var storageFallbackWarning: String?
+    private enum ErrorSource { case recovery, refresh }
+    private var lastErrorSource: ErrorSource?
+    private var refreshGeneration = 0
+    private var isBootstrapping = false
+    /// Both channels: fallback warning must not mask later errors.
+    /// Deduped: identical text twice is noise and would give the
+    /// ForEach(id: \.self) consumers duplicate identities.
+    public var displayErrorMessages: [String] {
+        var seen: Set<String> = []
+        return [storageFallbackWarning, lastErrorMessage]
+            .compactMap { $0 }
+            .filter { seen.insert($0).inserted }
+    }
     public private(set) var isBootstrapped: Bool = false
     /// Active theme package, consumed as the accent tint by the Settings
     /// tab and theme library. `nil` is the default (system accent).
     public private(set) var activeTheme: ThemePackage?
     private var themeChangeObserver: NSObjectProtocol?
+    private var taskObserverID: UUID?
 
     public var selectedRecoveryJournal: WriteTransactionJournal?
 
@@ -317,14 +334,15 @@ public final class AppContainer {
                 intentDispatcher: intentDispatcher,
                 importInboxes: importInboxes
             )
-            container.lastErrorMessage = error.localizedDescription
+            container.storageFallbackWarning = error.localizedDescription
             return container
         }
     }
 
     public func bootstrap() async {
-        guard !isBootstrapped else { return }
-        isBootstrapped = true
+        guard !isBootstrapped, !isBootstrapping else { return }
+        isBootstrapping = true
+        defer { isBootstrapping = false }
 
         #if canImport(AppIntents)
         ConnectivityIntentRuntime.shared.installDispatcher(intentDispatcher)
@@ -343,12 +361,19 @@ public final class AppContainer {
         }
         await refreshActiveTheme()
 
-        _ = await taskCoordinator.addObserver { [weak self] in
-            guard let self else { return }
-            await self.refreshAll()
+        // Install once: a cancelled bootstrap is retryable, and a
+        // second observer would double every refresh for life.
+        if taskObserverID == nil {
+            taskObserverID = await taskCoordinator.addObserver { [weak self] in
+                guard let self else { return }
+                await self.refreshAll()
+            }
         }
 
         await runRecoveryScan()
+        // Only latch on completion: a cancelled bootstrap must be
+        // retryable or the observer may never install.
+        if !Task.isCancelled { isBootstrapped = true }
     }
 
     /// Seeds the built-in themes (first launch) and reloads the active
@@ -368,9 +393,13 @@ public final class AppContainer {
         do {
             let report = try await recoveryUseCase.scanAndRecover()
             lastRecoveryReport = report
-            lastErrorMessage = nil
+            if lastErrorSource == .recovery {
+                lastErrorMessage = nil; lastErrorSource = nil
+            }
+        } catch is CancellationError {
         } catch {
             lastErrorMessage = error.localizedDescription
+            lastErrorSource = .recovery
         }
         await refreshAll()
     }
@@ -382,6 +411,18 @@ public final class AppContainer {
     }
 
     public func refreshAll() async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        // Shielded: a cancelled newer refresh must not invalidate
+        // an older in-flight one and leave state stale with no
+        // error. The work runs unstructured; caller cancellation
+        // does not reach it (stage 13).
+        await Task { @MainActor in
+            await self.performRefresh(generation: generation)
+        }.value
+    }
+
+    private func performRefresh(generation: Int) async {
         do {
             async let loadedTasks = taskStore.allTasks()
             async let loadedVersions = versionStore.allVersions()
@@ -389,13 +430,28 @@ public final class AppContainer {
             async let loadedBlocked = journalStore.blockedJournals()
             async let loadedStorage = documentFileService.storageUsage()
 
-            self.tasks = try await loadedTasks
-            self.versions = try await loadedVersions
-            self.validationFiles = try await loadedFiles
-            self.blockedJournals = try await loadedBlocked
-            self.storageUsage = try? await loadedStorage
+            // Gather first, publish atomically, latest only: a slow
+            // older refresh must not regress newer state.
+            let newTasks = try await loadedTasks
+            let newVersions = try await loadedVersions
+            let newFiles = try await loadedFiles
+            let newBlocked = try await loadedBlocked
+            let newStorage = try? await loadedStorage
+            guard generation == refreshGeneration else { return }
+            self.tasks = newTasks
+            self.versions = newVersions
+            self.validationFiles = newFiles
+            self.blockedJournals = newBlocked
+            if let newStorage { self.storageUsage = newStorage }
+            if lastErrorSource == .refresh {
+                lastErrorMessage = nil; lastErrorSource = nil
+            }
+        } catch is CancellationError {
+            return
         } catch {
+            guard generation == refreshGeneration else { return }
             lastErrorMessage = error.localizedDescription
+            lastErrorSource = .refresh
         }
     }
 

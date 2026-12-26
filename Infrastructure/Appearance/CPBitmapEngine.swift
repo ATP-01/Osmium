@@ -37,7 +37,11 @@ public struct CPBitmapTemplate: Sendable {
             return word(4) == magic &&
                 word(8) == 1 &&
                 width > 0 && width <= maxDimension &&
-                height > 0 && height <= maxDimension
+                height > 0 && height <= maxDimension &&
+                // Product cap (stage 19): a forged header claiming
+                // 16384x16384 must not drive a ~1GB bitmap alloc in
+                // apply/decode paths that only consult pixelSize.
+                width * height <= maxPixelBytes / 4
         }
     }
 

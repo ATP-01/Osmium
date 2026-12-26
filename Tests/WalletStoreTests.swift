@@ -38,6 +38,10 @@ private actor FaultInjectingWalletFileAccess: WalletFileAccessAdapter {
         try await base.readRegularFile(at: url, within: rootURL)
     }
 
+    func readRegularFile(at url: URL, within rootURL: URL, maxBytes: Int) async throws -> Data? {
+        try await base.readRegularFile(at: url, within: rootURL, maxBytes: maxBytes)
+    }
+
     func rereadRegularFileUncached(at url: URL, within rootURL: URL) async throws -> Data? {
         let name = url.lastPathComponent
         if tamperRereadFileNames.remove(name) != nil {
@@ -255,6 +259,126 @@ final class WalletStoreTests: XCTestCase {
         )
         let simCap = await simStore.probeCapability()
         XCTAssertFalse(simCap.canClaimRealDeviceSupport)
+    }
+
+    func testPrimaryArtworkThumbnailsBatchHonestAbsence() async throws {
+        try createPassFixture(
+            cardID: "card-thumb-png",
+            organization: "Acme Bank",
+            logoText: "Thumb PNG",
+            passTypeIdentifier: "paymentpass.com.acme",
+            serialNumber: "SN-THUMB-1",
+            network: "Visa",
+            artworks: [("cardBackgroundCombined@2x.png", makeSolidPNG(width: 1024, height: 646, color: .systemBlue))],
+            caches: [:]
+        )
+        try createPassFixture(
+            cardID: "card-thumb-none",
+            organization: "Apple",
+            logoText: "No Artwork",
+            passTypeIdentifier: "paymentpass.com.apple",
+            serialNumber: "SN-THUMB-2",
+            network: "Apple Pay",
+            artworks: [],
+            caches: [:]
+        )
+        let scan = try await store.scanCards()
+        let thumbs = await store.readPrimaryArtworkThumbnails(for: scan.cards, maxDimension: 256).thumbnails
+        let png = try XCTUnwrap(thumbs["card-thumb-png"], "PNG card face thumbnail should render")
+        let image = try XCTUnwrap(UIImage(data: png))
+        XCTAssertLessThanOrEqual(max(image.size.width, image.size.height), 256)
+        XCTAssertNil(thumbs["card-thumb-none"], "No-artwork card must be absent, never a fake face")
+
+        // Face changed after scan: digest guard omits it instead of
+        // showing a half-read or stale thumbnail.
+        let faceURL = cardsRoot
+            .appendingPathComponent("card-thumb-png.pkpass", isDirectory: true)
+            .appendingPathComponent("cardBackgroundCombined@2x.png")
+        try makeSolidPNG(width: 1024, height: 646, color: .systemRed).write(to: faceURL)
+        let afterChange = await store.readPrimaryArtworkThumbnails(for: scan.cards, maxDimension: 256).thumbnails
+        XCTAssertNil(afterChange["card-thumb-png"])
+
+        // Through the existential the batch must dispatch to the real
+        // store implementation, not the protocol default.
+        let existential: any WalletStoreProtocol = store
+        let rescan = try await store.scanCards()
+        let viaExistential = await existential.readPrimaryArtworkThumbnails(
+            for: rescan.cards, maxDimension: 256
+        ).thumbnails
+        XCTAssertNotNil(viaExistential["card-thumb-png"])
+    }
+
+    func testTailDigitsParsedOnlyWhenPublishedSuffix() async throws {
+        try createPassFixture(
+            cardID: "card-tail",
+            organization: "Acme Bank",
+            logoText: "Tail Card",
+            passTypeIdentifier: "paymentpass.com.acme",
+            serialNumber: "SN-TAIL-1",
+            network: "Visa",
+            artworks: [],
+            caches: [:]
+        )
+        // Rewrite pass.json with a published suffix, plus a second
+        // card whose suffix field is over-long (must be rejected).
+        for (cardID, suffix) in [("card-tail", "1234")] {
+            let url = cardsRoot.appendingPathComponent("\(cardID).pkpass/pass.json")
+            var json = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+            )
+            json["paymentInformation"] = ["network": "Visa", "primaryAccountNumberSuffix": suffix]
+            try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]).write(to: url)
+        }
+        try createPassFixture(
+            cardID: "card-tail-long",
+            organization: "Acme Bank",
+            logoText: "Tail Card",
+            passTypeIdentifier: "paymentpass.com.acme",
+            serialNumber: "SN-TAIL-2",
+            network: "Visa",
+            artworks: [],
+            caches: [:]
+        )
+        let longURL = cardsRoot.appendingPathComponent("card-tail-long.pkpass/pass.json")
+        var longJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: longURL)) as? [String: Any]
+        )
+        longJSON["paymentInformation"] = ["network": "Visa", "primaryAccountNumberSuffix": "1234567890123456"]
+        try JSONSerialization.data(withJSONObject: longJSON, options: [.sortedKeys]).write(to: longURL)
+
+        let scan = try await store.scanCards()
+        XCTAssertEqual(scan.cards.first { $0.id == "card-tail" }?.tailDigits, "1234")
+        XCTAssertNil(scan.cards.first { $0.id == "card-tail-long" }?.tailDigits,
+                     "Over-long suffix must never be exposed")
+        XCTAssertNotNil(scan.cards.first { $0.id == "card-tail" }?.directoryModifiedAt)
+    }
+
+    /// Stage 15: long digit runs in pass-derived display text are
+    /// redacted; short runs (dates, tail digits) survive.
+    func testRedactLongDigitRuns() {
+        XCTAssertEqual(
+            WalletStore.redactLongDigitRuns("Card 1234 5678 9012 3456 end"),
+            "Card \u{2022}\u{2022}\u{2022}\u{2022} end")
+        XCTAssertEqual(WalletStore.redactLongDigitRuns("Tail 1234"), "Tail 1234")
+        XCTAssertFalse(
+            WalletStore.redactLongDigitRuns("4111x1111x1111x1111").contains("4111"))
+        XCTAssertFalse(WalletStore.redactLongDigitRuns("2026-12-26").contains("2026"))
+        XCTAssertFalse(
+            WalletStore.redactLongDigitRuns("1234567890123456").contains("1234"))
+        XCTAssertFalse(
+            WalletStore.redactLongDigitRuns("4111xx1111xx1111xx1111").contains("4111"))
+        XCTAssertFalse(
+            WalletStore.redactLongDigitRuns("4111 x 1111 x 1111").contains("4111"))
+        XCTAssertEqual(
+            WalletStore.redactLongDigitRuns("Bank 1234567, branch"),
+            "Bank \u{2022}\u{2022}\u{2022}\u{2022}, branch")
+        // Wide separators cannot smuggle a full number (stage 20).
+        XCTAssertFalse(
+            WalletStore.redactLongDigitRuns(
+                "4111     1111     1111     1111").contains("4111"))
+        XCTAssertFalse(
+            WalletStore.redactLongDigitRuns(
+                "4111 - - 1111 - - 1111").contains("4111"))
     }
 
     // MARK: - 2. Single-Card Replacement (PNG scales + PDF + pass.json untouched + journal coexistence)

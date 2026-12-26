@@ -24,6 +24,17 @@ public struct RootView: View {
         .sheet(item: $container.selectedRecoveryJournal) { journal in
             RecoveryResolutionSheet(journal: journal, container: container)
         }
+        .alert(
+            "common.error",
+            isPresented: Binding(
+                get: { router.navigationRefusal != nil },
+                set: { if !$0 { router.navigationRefusal = nil } }
+            )
+        ) {
+            Button("common.done", role: .cancel) { router.navigationRefusal = nil }
+        } message: {
+            Text(router.navigationRefusal ?? "")
+        }
     }
 
     private var compactTabLayout: some View {
@@ -38,17 +49,6 @@ public struct RootView: View {
                 Label(AppTab.home.titleKey, systemImage: AppTab.home.systemImage)
             }
             .tag(AppTab.home)
-
-            TabNavigationHost(
-                tab: .files,
-                path: $router.filesPath,
-                container: container,
-                router: router
-            )
-            .tabItem {
-                Label(AppTab.files.titleKey, systemImage: AppTab.files.systemImage)
-            }
-            .tag(AppTab.files)
 
             TabNavigationHost(
                 tab: .personalization,
@@ -82,25 +82,42 @@ public struct RootView: View {
                 Label(AppTab.settings.titleKey, systemImage: AppTab.settings.systemImage)
             }
             .tag(AppTab.settings)
+            // Phone-visible task signal (sidebar badge is iPad-only).
+            .badge(container.blockedCount > 0
+                   ? container.blockedCount : container.activeTaskCount)
         }
     }
 
     private var regularSplitLayout: some View {
         NavigationSplitView {
-            List(selection: sidebarSelectionBinding) {
+            List {
                 Section {
                     ForEach(AppTab.allCases) { tab in
-                        HStack {
-                            Label(tab.titleKey, systemImage: tab.systemImage)
-                            Spacer()
-                            if tab == .home && container.blockedCount > 0 {
-                                StatusBadge(LocalizedStringKey("\(container.blockedCount)"), tone: .critical)
-                            } else if tab == .home && container.activeTaskCount > 0 {
-                                StatusBadge(LocalizedStringKey("\(container.activeTaskCount)"), tone: .accent)
+                        Button {
+                            if tab == router.selectedTab {
+                                router.popToRoot(tab: tab)
+                            } else {
+                                router.selectedTab = tab
                             }
+                        } label: {
+                            HStack {
+                                Label(tab.titleKey, systemImage: tab.systemImage)
+                                Spacer()
+                                if tab == .settings && container.blockedCount > 0 {
+                                    StatusBadge(LocalizedStringKey("\(container.blockedCount)"), tone: .critical)
+                                } else if tab == .settings && container.activeTaskCount > 0 {
+                                    StatusBadge(LocalizedStringKey("\(container.activeTaskCount)"), tone: .accent)
+                                }
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        .frame(minHeight: 44)
-                        .tag(tab)
+                        .buttonStyle(.plain)
+                        .listRowBackground(
+                            tab == router.selectedTab
+                                ? Color.accentColor.opacity(0.15) : Color.clear)
+                        .accessibilityAddTraits(
+                            tab == router.selectedTab ? .isSelected : [])
                     }
                 }
 
@@ -118,8 +135,6 @@ public struct RootView: View {
             switch router.selectedTab {
             case .home:
                 TabNavigationHost(tab: .home, path: $router.homePath, container: container, router: router)
-            case .files:
-                TabNavigationHost(tab: .files, path: $router.filesPath, container: container, router: router)
             case .personalization:
                 TabNavigationHost(tab: .personalization, path: $router.personalizationPath, container: container, router: router)
             case .toolbox:
@@ -143,19 +158,6 @@ public struct RootView: View {
         )
     }
 
-    private var sidebarSelectionBinding: Binding<AppTab?> {
-        Binding(
-            get: { router.selectedTab },
-            set: { newValue in
-                guard let newTab = newValue else { return }
-                if newTab == router.selectedTab {
-                    router.popToRoot(tab: newTab)
-                } else {
-                    router.selectedTab = newTab
-                }
-            }
-        )
-    }
 }
 
 private struct TabNavigationHost: View {
@@ -164,8 +166,29 @@ private struct TabNavigationHost: View {
     let container: AppContainer
     let router: AppRouter
 
+    /// System-driven pops (native tab-retap pop-to-root, accessibility
+    /// escape) write the path directly, bypassing the router's dirty
+    /// veto. Refuse a shrink that would remove an editor route while
+    /// this tab holds a dirty/applying editor (stage 15); router
+    /// methods mutate the path themselves and are unaffected.
+    private var guardedPath: Binding<[AppRoute]> {
+        Binding(
+            get: { path },
+            set: { newPath in
+                if newPath.count < path.count,
+                   router.removalBlocked(
+                       tab: tab, removedRoutes: path[newPath.count...]) {
+                    router.navigationRefusal = NSLocalizedString(
+                        "editor.dirty_navigation_blocked", comment: "")
+                    return
+                }
+                path = newPath
+            }
+        )
+    }
+
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: guardedPath) {
             rootContent
                 .navigationDestination(for: AppRoute.self) { route in
                     destinationView(for: route)
@@ -178,8 +201,6 @@ private struct TabNavigationHost: View {
         switch tab {
         case .home:
             HomeView(container: container, router: router)
-        case .files:
-            FilesTabView(container: container, router: router)
         case .personalization:
             PersonalizationTabView(router: router)
         case .toolbox:
@@ -197,13 +218,14 @@ private struct TabNavigationHost: View {
         case .privilegedDirectory(let access, let path):
             PrivilegedDirectoryView(access: access, path: path, router: router)
         case .fileEditor(let relativePath):
-            FileTextEditorView(relativePath: relativePath, container: container, router: router)
+            FileTextEditorView(relativePath: relativePath, container: container, router: router, owningTab: tab)
         case .fileViewer(let location, let mode):
             FileViewerView(
                 location: location,
                 requestedMode: mode,
                 container: container,
-                router: router
+                router: router,
+                owningTab: tab
             )
         case .fileInspector(let relativePath):
             FileInspectorView(relativePath: relativePath, container: container, router: router)

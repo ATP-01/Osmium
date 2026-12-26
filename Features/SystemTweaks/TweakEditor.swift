@@ -151,7 +151,15 @@ struct TweakForm<Value: Equatable, Content: View>: View {
         .modifier(OptionalAccessibilityIdentifier(identifier: formIdentifier))
         .disabled(editor.busy)
         .safeAreaInset(edge: .bottom) {
-            if let text = editor.failure ?? editor.message {
+            if editor.dirty && !editor.canApply && !editor.busy
+                && editor.failure == nil && editor.message == nil {
+                Text(tweakString("tweaks.apply.hint_blocked"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding().background(.regularMaterial)
+                    .accessibilityIdentifier("tweaks.applyHint")
+            } else if let text = editor.failure ?? editor.message {
                 Text(text)
                     .font(.callout)
                     .foregroundStyle((editor.failure == nil ? StatusTone.positive : .critical).foregroundColor)
@@ -175,7 +183,7 @@ struct TweakForm<Value: Equatable, Content: View>: View {
                         .disabled(!editor.canApply || alertFailure != nil)
                         .accessibilityIdentifier("tweaks.apply")
                 } else if editor.loaded {
-                    Button(tweakString("tweaks.reload"), systemImage: "arrow.clockwise") {
+                    Button(tweakString("common.refresh")) {
                         Task { await editor.load(read) }
                     }
                     .disabled(alertFailure != nil)

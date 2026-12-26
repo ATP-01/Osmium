@@ -62,6 +62,55 @@ final class Stage2GateFixTests: XCTestCase {
         XCTAssertEqual(scanned["com.apple.PosterBoard"]?.path, container.path)
     }
 
+    /// 0.3.3 gate stage 2: a listing failure must be distinguishable
+    /// from a genuinely absent container, so CarPlay never-used
+    /// empty state cannot mask a permission failure.
+    func testContainerIdentityScanDetailedDistinguishesListingFailure() throws {
+        let missing = ContainerIdentity.scanDetailed(
+            root: "/nonexistent/osmium-scan-\(UUID().uuidString)")
+        XCTAssertTrue(missing.listingFailed)
+        XCTAssertTrue(missing.containers.isEmpty)
+
+        let root = try makeTempDir()
+        let empty = ContainerIdentity.scanDetailed(root: root.path)
+        XCTAssertFalse(empty.listingFailed)
+        XCTAssertFalse(empty.identitiesUnreadable)
+        XCTAssertTrue(empty.containers.isEmpty)
+
+        // Children exist but no identity is readable: permission
+        // shape, not absence.
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent(UUID().uuidString),
+            withIntermediateDirectories: true)
+        let unreadable = ContainerIdentity.scanDetailed(root: root.path)
+        XCTAssertFalse(unreadable.listingFailed)
+        XCTAssertTrue(unreadable.identitiesUnreadable)
+        XCTAssertEqual(unreadable.unreadableCount, 1)
+
+        // Mixed readable + unreadable: absence of a target is not
+        // proven while any child identity is unreadable (stage 3).
+        let readable = root.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: readable, withIntermediateDirectories: true)
+        let plist: [String: Any] = ["MCMMetadataIdentifier": "com.example.readable"]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+            .write(to: readable.appendingPathComponent(
+                ".com.apple.mobile_container_manager.metadata.plist"))
+        let mixed = ContainerIdentity.scanDetailed(root: root.path)
+        XCTAssertEqual(mixed.containers.count, 1)
+        XCTAssertFalse(mixed.identitiesUnreadable)
+        XCTAssertEqual(mixed.unreadableCount, 1)
+
+        // Stage 9: a non-UUID junk directory is not a container
+        // candidate and must not count as unreadable.
+        let junkRoot = try makeTempDir()
+        try FileManager.default.createDirectory(
+            at: junkRoot.appendingPathComponent("junk-dir"),
+            withIntermediateDirectories: true)
+        let junk = ContainerIdentity.scanDetailed(root: junkRoot.path)
+        XCTAssertEqual(junk.unreadableCount, 0)
+        XCTAssertFalse(junk.identitiesUnreadable)
+    }
+
     func testWalletOverwritePreservesInode() async throws {
         let root = try makeTempDir()
         let target = root.appendingPathComponent("artwork.png")

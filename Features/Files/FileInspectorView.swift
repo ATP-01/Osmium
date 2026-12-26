@@ -97,7 +97,7 @@ public struct FileInspectorView: View {
                                             location: .documents(relativePath: item.relativePath),
                                             mode: mode
                                         ),
-                                        in: .files
+                                        in: .home
                                     )
                                 } label: {
                                     Label(LocalizedStringKey(mode.titleKey), systemImage: mode.systemImage)

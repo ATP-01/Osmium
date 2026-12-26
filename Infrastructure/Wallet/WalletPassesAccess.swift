@@ -122,12 +122,22 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
             isSymbolicLink: fileType == S_IFLNK,
             size: Int64(st.st_size),
             posixPermissions: UInt16(st.st_mode & 0o777),
-            fileID: "\(st.st_dev):\(st.st_ino)"
+            fileID: "\(st.st_dev):\(st.st_ino)",
+            modificationDate: Date(
+                timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec)
+                    + TimeInterval(st.st_mtimespec.tv_nsec) / 1_000_000_000
+            )
         )
     }
 
     public func readRegularFile(at url: URL, within rootURL: URL) async throws -> Data? {
         try readFileInternal(at: url, within: rootURL, uncached: false)
+    }
+
+    public func readRegularFile(
+        at url: URL, within rootURL: URL, maxBytes: Int
+    ) async throws -> Data? {
+        try readFileInternal(at: url, within: rootURL, uncached: false, maxBytes: maxBytes)
     }
 
     public func rereadRegularFileUncached(at url: URL, within rootURL: URL) async throws -> Data? {
@@ -327,7 +337,7 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
 
     // MARK: - Internal POSIX Helpers
 
-    private func readFileInternal(at url: URL, within rootURL: URL, uncached: Bool) throws -> Data? {
+    private func readFileInternal(at url: URL, within rootURL: URL, uncached: Bool, maxBytes: Int? = nil) throws -> Data? {
         let validated = try validatePath(url, within: rootURL, requireExistingDirectory: false)
         let fd = Darwin.open(validated.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 {
@@ -356,6 +366,9 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
         }
 
         let expectedSize = Int(st.st_size)
+        if let maxBytes, expectedSize > maxBytes {
+            return nil
+        }
         guard expectedSize >= 0 else {
             throw WalletError.ioFailed("Negative file size for \(validated.lastPathComponent).")
         }
@@ -381,6 +394,9 @@ public struct LocalWalletFileAccessAdapter: WalletFileAccessAdapter, Sendable {
                 break
             }
             data.append(buffer, count: count)
+            if let maxBytes, data.count > maxBytes {
+                return nil
+            }
         }
 
         return data

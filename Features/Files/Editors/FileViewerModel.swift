@@ -11,6 +11,9 @@ public final class FileViewerModel {
     public let location: EditorFileLocation
     public let services: EditorEngineServices
     public let handle = EditorPageHandle()
+    /// Stable per cached model: view recreation must reuse the
+    /// same veto token or the old one leaks in the router set.
+    public let vetoToken = UUID()
 
     public private(set) var isLoading = false
     public private(set) var resolveFailure: String?

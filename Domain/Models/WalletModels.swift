@@ -540,6 +540,12 @@ public struct WalletCard: Codable, Sendable, Hashable, Identifiable {
     public let cacheRegeneratedAt: Date?
     public let displayRefreshState: WalletDisplayRefreshState
     public let isBlockedForRecovery: Bool
+    /// Last digits from pass.json payment info when present (never a
+    /// full card number); nil when the pass does not publish them.
+    public let tailDigits: String?
+    /// Pass directory modification time — distinguishes duplicate
+    /// cards; labelled honestly as an update time, not an add date.
+    public let directoryModifiedAt: Date?
 
     public init(
         identity: WalletCardIdentity,
@@ -557,7 +563,9 @@ public struct WalletCard: Codable, Sendable, Hashable, Identifiable {
         appliedAt: Date?,
         cacheRegeneratedAt: Date?,
         displayRefreshState: WalletDisplayRefreshState,
-        isBlockedForRecovery: Bool
+        isBlockedForRecovery: Bool,
+        tailDigits: String? = nil,
+        directoryModifiedAt: Date? = nil
     ) {
         self.identity = identity
         self.passDirectoryName = passDirectoryName
@@ -575,13 +583,15 @@ public struct WalletCard: Codable, Sendable, Hashable, Identifiable {
         self.cacheRegeneratedAt = cacheRegeneratedAt
         self.displayRefreshState = displayRefreshState
         self.isBlockedForRecovery = isBlockedForRecovery
+        self.tailDigits = tailDigits
+        self.directoryModifiedAt = directoryModifiedAt
     }
 
     public var displayName: String {
         if !title.isEmpty { return title }
         if !descriptionText.isEmpty { return descriptionText }
         if !organization.isEmpty { return organization }
-        return identity.cardID
+        return String(identity.cardID.suffix(6))
     }
 
     public var asset: Asset {
@@ -1158,52 +1168,58 @@ public enum WalletError: Error, Sendable, Equatable, LocalizedError {
     case ioFailed(String)
 
     public var errorDescription: String? {
+        // Stage 19: descriptions reach the screen (issues/alerts);
+        // never carry a full cardID or full path, suffix only.
+        func shortID(_ id: String) -> String { "\u{2026}\(id.suffix(6))" }
+        func shortPath(_ path: String) -> String {
+            (path as NSString).lastPathComponent
+        }
         switch self {
         case .capabilityUnavailable(let reason):
             return "Wallet access unavailable: \(reason)"
         case .cardNotFound(let cardID):
-            return "Wallet card not found: \(cardID)"
+            return "Wallet card not found: \(shortID(cardID))"
         case .invalidCardIdentifier(let cardID):
-            return "Invalid Wallet card identifier: \(cardID)"
+            return "Invalid Wallet card identifier: \(shortID(cardID))"
         case .invalidPassBundle(let cardID, let reason):
-            return "Invalid Wallet pass bundle \(cardID): \(reason)"
+            return "Invalid Wallet pass bundle \(shortID(cardID)): \(reason)"
         case .noReplaceableArtwork(let cardID, let isRealtimeMetal):
             if isRealtimeMetal {
-                return "Wallet card \(cardID) renders in real time with Metal and has no static replaceable artwork."
+                return "Wallet card \(shortID(cardID)) renders in real time with Metal and has no static replaceable artwork."
             }
-            return "Wallet card \(cardID) has no replaceable card face artwork files."
+            return "Wallet card \(shortID(cardID)) has no replaceable card face artwork files."
         case .cardIdentityMismatch(let expected, let actual, let reason):
-            return "Wallet card identity mismatch (expected \(expected), actual \(actual)): \(reason)"
+            return "Wallet card identity mismatch (expected \(shortID(expected)), actual \(shortID(actual))): \(reason)"
         case .baselineMismatch(let cardID, let expected, let actual):
-            return "Wallet card \(cardID) changed on disk (expected \(expected.prefix(12)), actual \(actual.prefix(12)))."
+            return "Wallet card \(shortID(cardID)) changed on disk (expected \(expected.prefix(12)), actual \(actual.prefix(12)))."
         case .disallowedTargetPath(let path):
-            return "Target path is outside the Wallet artwork/cache whitelist: \(path)"
+            return "Target path is outside the Wallet artwork/cache whitelist: \(shortPath(path))"
         case .nonRegularFileDetected(let path):
-            return "Refused non-regular file or symbolic link at \(path)"
+            return "Refused non-regular file or symbolic link at \(shortPath(path))"
         case .pathOutsideAuthorizedRoot(let path):
-            return "Target path escapes authorized Passes root: \(path)"
+            return "Target path escapes authorized Passes root: \(shortPath(path))"
         case .imageDecodeFailed(let reason):
             return "Failed to decode source artwork image: \(reason)"
         case .artworkRenderFailed(let fileName, let reason):
             return "Failed to render \(fileName): \(reason)"
         case .backupManifestNotFound(let cardID, let versionID):
-            return "Backup manifest not found for card \(cardID) version \(versionID.uuidString)"
+            return "Backup manifest not found for card \(shortID(cardID)) version \(versionID.uuidString)"
         case .backupManifestInvalid(let reason):
             return "Invalid Wallet backup manifest: \(reason)"
         case .backupBlobCorrupted(let target, let expected, let actual):
             return "Backup blob integrity failed for \(target) (expected \(expected.prefix(12)), actual \(actual?.prefix(12) ?? "missing"))"
         case .regeneratedCacheRequiresReview(let cardID, let entries):
-            return "Wallet card \(cardID) has \(entries.count) system-regenerated cache file(s) requiring review before overwrite."
+            return "Wallet card \(shortID(cardID)) has \(entries.count) system-regenerated cache file(s) requiring review before overwrite."
         case .rereadVerificationFailed(let target, let reason):
             return "Post-write independent reread verification failed for \(target): \(reason)"
         case .cardBlockedForRecovery(let cardID, let txID):
-            return "Wallet card \(cardID) is locked pending manual recovery of transaction \(txID.uuidString)."
+            return "Wallet card \(shortID(cardID)) is locked pending manual recovery of transaction \(txID.uuidString)."
         case .transactionNotFound(let id):
             return "Wallet transaction journal not found: \(id.uuidString)"
         case .transactionNotBlocked(let id):
             return "Wallet transaction \(id.uuidString) does not require manual recovery."
         case .rollbackFailed(let cardID, let original, let rollback):
-            return "Wallet card \(cardID) write failed (\(original)) and rollback failed (\(rollback)); manual recovery required."
+            return "Wallet card \(shortID(cardID)) write failed (\(original)) and rollback failed (\(rollback)); manual recovery required."
         case .ioFailed(let detail):
             return "Wallet I/O failed: \(detail)"
         }

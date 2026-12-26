@@ -6,11 +6,19 @@ import SwiftUI
 /// shows the current bundle ID for comparison.
 public struct PrivilegedAccessBanner: View {
     @State private var model: PrivilegedAccessModel
+    private let refreshToken: Int
+    private let onReprobe: (() -> Void)?
 
-    public init(documentsRootURL: URL) {
+    public init(
+        documentsRootURL: URL,
+        refreshToken: Int = 0,
+        onReprobe: (() -> Void)? = nil
+    ) {
         let model = PrivilegedAccessModel(documentsRootURL: documentsRootURL)
         model.probeCache = .shared
         self._model = State(initialValue: model)
+        self.refreshToken = refreshToken
+        self.onReprobe = onReprobe
     }
 
     public var body: some View {
@@ -39,9 +47,12 @@ public struct PrivilegedAccessBanner: View {
                     .font(.subheadline.weight(.medium))
                     Spacer()
                     Button {
-                        Task { await model.check(force: true) }
+                        onReprobe?(); Task { await model.check(force: true) }
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Text("files.locations.reprobe")
+                            .font(.subheadline)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text("files.locations.reprobe"))
@@ -95,7 +106,7 @@ public struct PrivilegedAccessBanner: View {
                         .foregroundStyle(.secondary)
                     }
                     Button("files.locations.reprobe") {
-                        Task { await model.check(force: true) }
+                        onReprobe?(); Task { await model.check(force: true) }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -132,7 +143,7 @@ public struct PrivilegedAccessBanner: View {
                             .textSelection(.enabled)
                     }
                     Button("files.locations.reprobe") {
-                        Task { await model.check(force: true) }
+                        onReprobe?(); Task { await model.check(force: true) }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -161,7 +172,7 @@ public struct PrivilegedAccessBanner: View {
                             .textSelection(.enabled)
                     }
                     Button("files.locations.reprobe") {
-                        Task { await model.check(force: true) }
+                        onReprobe?(); Task { await model.check(force: true) }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -170,6 +181,9 @@ public struct PrivilegedAccessBanner: View {
         }
         .task {
             await model.check()
+        }
+        .onChange(of: refreshToken) { _, token in
+            if token > 0 { Task { await model.check(force: true) } }
         }
     }
 }

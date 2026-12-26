@@ -898,6 +898,41 @@ final class FileLocationsTests: XCTestCase {
         XCTAssertGreaterThan(forcedCount, firstCount)
     }
 
+    /// Stage 4: banner/locations rounds on one cache serialize
+    /// through the probe-turn chain (never interleave acquires),
+    /// and a later claim after the chain drains still runs.
+    @MainActor
+    func testProbeTurnChainSerializesRounds() async {
+        let cache = PrivilegedProbeCache()
+        // Reference box: a captured var in @MainActor escaping
+        // closures is a Swift 6 concurrent-capture error.
+        final class Events { var list: [String] = [] }
+        let eventsBox = Events()
+        var events: [String] { eventsBox.list }
+        let first = cache.claimBannerTask {
+            eventsBox.list.append("banner-start")
+            try? await Task.sleep(for: .milliseconds(50))
+            eventsBox.list.append("banner-end")
+        }
+        let second = cache.claimLocationsTask {
+            eventsBox.list.append("locations-start")
+            eventsBox.list.append("locations-end")
+        }
+        XCTAssertTrue(first.claimed)
+        XCTAssertTrue(second.claimed)
+        await first.task.value
+        await second.task.value
+        XCTAssertEqual(
+            events,
+            ["banner-start", "banner-end", "locations-start", "locations-end"])
+        cache.clearBannerTask(id: first.id)
+        cache.clearLocationsTask(id: second.id)
+        // Chain drained: a fresh claim runs (tail was released).
+        let third = cache.claimBannerTask { eventsBox.list.append("again") }
+        await third.task.value
+        XCTAssertEqual(events.last, "again")
+    }
+
     func testIsTransientCodes() {
         XCTAssertTrue(PrivilegedAccessModel.isTransient(SystemAccessError.timedOut))
         for code in [-2, -6, -44] {
@@ -907,5 +942,115 @@ final class FileLocationsTests: XCTestCase {
         XCTAssertFalse(PrivilegedAccessModel.isTransient(SystemAccessError.permissionDenied))
         XCTAssertFalse(PrivilegedAccessModel.isTransient(
             SystemAccessError.acquisitionFailed(route: .hotd0g, code: -5, reason: "x")))
+    }
+}
+
+/// 0.3.3: Files merged into Home — four tabs, directory navigation
+/// lands on the Home stack.
+final class HomeFilesMergeRouterTests: XCTestCase {
+    @MainActor
+    func testFourTabsAndDirectoryNavigationUsesHomeStack() {
+        XCTAssertEqual(AppTab.allCases, [.home, .personalization, .toolbox, .settings])
+        let router = AppRouter()
+        router.selectedTab = .settings
+        router.navigateToDirectory("a/b")
+        XCTAssertEqual(router.selectedTab, .home)
+        XCTAssertEqual(router.homePath, [
+            .fileDirectory(relativePath: ""),
+            .fileDirectory(relativePath: "a"),
+            .fileDirectory(relativePath: "a/b"),
+        ])
+        router.popToRoot(tab: .home)
+        XCTAssertTrue(router.homePath.isEmpty)
+        // Pop identity: only the route still on top pops.
+        router.navigateToDirectory("a")
+        router.pop(in: .home, ifTop: .fileDirectory(relativePath: "zzz"))
+        XCTAssertEqual(router.homePath.count, 2)
+        router.pop(in: .home, ifTop: .fileDirectory(relativePath: "a"))
+        XCTAssertEqual(router.homePath, [.fileDirectory(relativePath: "")])
+    }
+
+    /// Stage 10: FileViewer close pops the real stack route;
+    /// via .fileEditor a synthesized .fileViewer never matches.
+    @MainActor
+    func testFileEditorRoutePopsByRealRouteOnly() {
+        let router = AppRouter()
+        router.push(.fileEditor(relativePath: "a.txt"), in: .home)
+        router.pop(in: .home, ifTop: .fileViewer(
+            location: .documents(relativePath: "a.txt"), mode: .text))
+        XCTAssertEqual(router.homePath, [.fileEditor(relativePath: "a.txt")])
+        router.pop(in: .home, ifTop: .fileEditor(relativePath: "a.txt"))
+        XCTAssertTrue(router.homePath.isEmpty)
+    }
+
+    /// Stage 13: dirty veto tokens refuse stack replacement with
+    /// an explanation; one editor's token removal does not clear
+    /// another's; duplicate-top push is ignored.
+    @MainActor
+    func testDirtyVetoTokensAndDuplicatePush() {
+        let router = AppRouter()
+        router.push(.fileEditor(relativePath: "a.txt"), in: .home)
+        router.push(.fileEditor(relativePath: "a.txt"), in: .home)
+        XCTAssertEqual(router.homePath.count, 1)
+        let tokenA = UUID()
+        let tokenB = UUID()
+        router.dirtyEditorTokens[.home] = [tokenA, tokenB]
+        router.popToRoot(tab: .home)
+        XCTAssertEqual(router.homePath.count, 1)
+        XCTAssertNotNil(router.navigationRefusal)
+        router.dirtyEditorTokens[.home]?.remove(tokenA)
+        router.navigateToDirectory("x")
+        XCTAssertEqual(router.homePath, [.fileEditor(relativePath: "a.txt")])
+        router.dirtyEditorTokens[.home]?.remove(tokenB)
+        router.popToRoot(tab: .home)
+        XCTAssertTrue(router.homePath.isEmpty)
+    }
+
+    /// Stage 15: page disappear (tab switch) must not clear the
+    /// handle's dirty state — that dropped the veto and let
+    /// another tab replace the stack under a live draft. Discard
+    /// refreshes the handle synchronously via the state provider.
+    @MainActor
+    func testHandleUnregisterKeepsDirtyAndDiscardRefreshes() async {
+        final class Box { var dirty = true }
+        let box = Box()
+        let handle = EditorPageHandle()
+        handle.register(
+            pageKey: "text",
+            apply: {},
+            discard: { box.dirty = false },
+            state: { (isDirty: box.dirty, isApplying: false, canApply: box.dirty) }
+        )
+        handle.update(isDirty: true, isApplying: false, canApply: true)
+        handle.unregister(pageKey: "text")
+        XCTAssertTrue(handle.isDirty, "tab-switch disappear keeps dirty veto state")
+        XCTAssertFalse(handle.canApply)
+
+        handle.register(
+            pageKey: "text",
+            apply: {},
+            discard: { box.dirty = false },
+            state: { (isDirty: box.dirty, isApplying: false, canApply: box.dirty) }
+        )
+        handle.update(isDirty: true, isApplying: false, canApply: true)
+        await handle.performDiscard()
+        XCTAssertFalse(handle.isDirty, "discard refreshes handle without waiting for onChange")
+    }
+
+    /// Stage 15: reopening an already-open file pops to its
+    /// existing editor instead of stacking a second draft.
+    @MainActor
+    func testOpenDocumentFilePopsToExistingEditor() {
+        let router = AppRouter()
+        let item = FileItem(
+            name: "a.txt", relativePath: "a.txt",
+            url: URL(fileURLWithPath: "/tmp/a.txt"),
+            isDirectory: false, size: 1, modifiedAt: Date())
+        router.openDocumentFile(item, in: .toolbox)
+        XCTAssertEqual(router.selectedTab, .toolbox)
+        XCTAssertEqual(router.toolboxPath.count, 1)
+        router.push(.module(.storageAnalysis), in: .toolbox)
+        router.openDocumentFile(item, in: .toolbox)
+        XCTAssertEqual(router.toolboxPath.count, 1, "pop-to-existing, no duplicate editor")
     }
 }

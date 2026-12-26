@@ -11,7 +11,7 @@ final class OsmiumUITests: XCTestCase {
         app.launch()
         let tabs = app.tabBars.firstMatch
         XCTAssertTrue(tabs.waitForExistence(timeout: 10))
-        tabs.buttons.element(boundBy: 2).tap()
+        tabs.buttons.element(boundBy: 1).tap()
         let elements = app.descendants(matching: .any)
         let row = elements["module.row.wallet"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -27,18 +27,21 @@ final class OsmiumUITests: XCTestCase {
     }
 
     @MainActor
-    func testFiveTabsHomePracticalityFilesCreationAndModuleDetails() throws {
+    func testFourTabsHomeFilesCreationAndModuleDetails() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // 1. Verify 5-tab bar is present and Home does NOT expose Safe Write Validation as a primary entry.
+        // 1. Verify 4-tab bar （首页/个性化/工具箱/设置）: Home is only the
+        // access banner plus the former Files content, no Files tab.
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 10), "Tab bar should exist on launch")
-        XCTAssertEqual(tabBar.buttons.count, 5, "Osmium should display 5 primary tabs")
+        XCTAssertEqual(tabBar.buttons.count, 4, "Osmium should display 4 primary tabs")
 
-        let homeList = app.descendants(matching: .any)["home.list"].firstMatch
-        XCTAssertTrue(homeList.waitForExistence(timeout: 5), "Home list should be visible")
-        XCTAssertTrue(app.buttons["home.toolbar.tasks"].exists, "Tasks shortcut should be in Home toolbar")
+        let homeBanner = app.descendants(matching: .any)["home.accessBanner"].firstMatch
+        XCTAssertTrue(homeBanner.waitForExistence(timeout: 5), "Home access banner should be visible")
+        let locationsList = app.descendants(matching: .any)["files.locations.list"].firstMatch
+        XCTAssertTrue(locationsList.waitForExistence(timeout: 5), "Files locations should live on Home")
+        XCTAssertFalse(app.buttons["home.toolbar.tasks"].exists, "Home keeps only banner + Files")
 
         XCTAssertFalse(
             app.staticTexts["Safe Write Validation"].exists || app.staticTexts["安全写入验证"].exists,
@@ -46,10 +49,11 @@ final class OsmiumUITests: XCTestCase {
         )
         attachScreenshot(named: "01-Home")
 
-        // 2. Switch to Files tab, create a real text file, verify it appears and opens in editor.
-        tabBar.buttons.element(boundBy: 1).tap()
-        // Files opens on the locations list; Documents is one location.
-        let documentsLocation = app.descendants(matching: .any)["files.location.documents"].firstMatch
+        // 2. From Home's locations list, create a real text file in
+        // Documents, verify it appears and opens in editor.
+        let documentsLocation = scrollToElement(
+            identifier: "files.location.documents", in: app, list: locationsList
+        )
         XCTAssertTrue(documentsLocation.waitForExistence(timeout: 5), "Locations list should be visible")
         documentsLocation.tap()
         let filesList = app.descendants(matching: .any)["files.list"].firstMatch
@@ -115,7 +119,7 @@ final class OsmiumUITests: XCTestCase {
         navigateBack(in: app)
 
         // 3. Switch to Personalization tab and verify all modules open structured non-empty detail pages.
-        tabBar.buttons.element(boundBy: 2).tap()
+        tabBar.buttons.element(boundBy: 1).tap()
         let personalizationList = app.descendants(matching: .any)["personalization.list"].firstMatch
         XCTAssertTrue(personalizationList.waitForExistence(timeout: 5), "Personalization list should be visible")
         attachScreenshot(named: "05-Personalization")
@@ -164,7 +168,7 @@ final class OsmiumUITests: XCTestCase {
         )
 
         // 4. Switch to Toolbox tab and verify all modules open structured non-empty detail pages.
-        tabBar.buttons.element(boundBy: 3).tap()
+        tabBar.buttons.element(boundBy: 2).tap()
         let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
         XCTAssertTrue(toolboxList.waitForExistence(timeout: 5), "Toolbox list should be visible")
         attachScreenshot(named: "08-Toolbox")
@@ -220,7 +224,7 @@ final class OsmiumUITests: XCTestCase {
         )
 
         // 5. Switch to Settings tab and verify modules + Advanced/Diagnostics links exist.
-        tabBar.buttons.element(boundBy: 4).tap()
+        tabBar.buttons.element(boundBy: 3).tap()
         let settingsList = app.descendants(matching: .any)["settings.list"].firstMatch
         XCTAssertTrue(settingsList.waitForExistence(timeout: 5), "Settings list should be visible")
         attachScreenshot(named: "11-Settings")
@@ -261,7 +265,7 @@ final class OsmiumUITests: XCTestCase {
 
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
-        tabBar.buttons.element(boundBy: 4).tap()
+        tabBar.buttons.element(boundBy: 3).tap()
 
         let settingsList = app.descendants(matching: .any)["settings.list"].firstMatch
         XCTAssertTrue(settingsList.waitForExistence(timeout: 5))
@@ -311,7 +315,7 @@ final class OsmiumUITests: XCTestCase {
 
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
-        tabBar.buttons.element(boundBy: 4).tap()
+        tabBar.buttons.element(boundBy: 3).tap()
 
         let settingsList = app.descendants(matching: .any)["settings.list"].firstMatch
         XCTAssertTrue(settingsList.waitForExistence(timeout: 5))
@@ -373,7 +377,7 @@ final class OsmiumUITests: XCTestCase {
 
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
-        tabBar.buttons.element(boundBy: 4).tap()
+        tabBar.buttons.element(boundBy: 3).tap()
 
         let settingsList = app.descendants(matching: .any)["settings.list"].firstMatch
         XCTAssertTrue(settingsList.waitForExistence(timeout: 5))
@@ -424,7 +428,7 @@ final class OsmiumUITests: XCTestCase {
 
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
-        tabBar.buttons.element(boundBy: 3).tap()
+        tabBar.buttons.element(boundBy: 2).tap()
 
         let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
         XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
@@ -515,7 +519,7 @@ final class OsmiumUITests: XCTestCase {
 
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
-        tabBar.buttons.element(boundBy: 3).tap()
+        tabBar.buttons.element(boundBy: 2).tap()
 
         let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
         XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
@@ -547,7 +551,7 @@ final class OsmiumUITests: XCTestCase {
 
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
-        tabBar.buttons.element(boundBy: 3).tap()
+        tabBar.buttons.element(boundBy: 2).tap()
 
         let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
         XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
@@ -674,8 +678,36 @@ final class OsmiumUITests: XCTestCase {
         if ["statusAppearance", "mobileGestalt", "systemTweaks", "camera"].contains(detailKey) {
             let inspect = app.buttons["gestalt.inspect"].firstMatch
             if detailKey == "mobileGestalt" {
-                XCTAssertTrue(inspect.waitForExistence(timeout: 5))
-                XCTAssertTrue(inspect.isEnabled && inspect.isHittable)
+                XCTAssertTrue(inspect.waitForExistence(timeout: 10),
+                              "gestalt.inspect should exist; buttons: \(app.buttons.debugDescription)")
+                // Simulator load fails by design and the failure
+                // alert covers the page + disables cover-opening
+                // toolbar actions until dismissed (CI run3: the
+                // button existed but was never enabled/hittable
+                // behind the alert). Dismiss like a user, then
+                // wait for enabled+hittable on a fresh query.
+                let deadline = Date().addingTimeInterval(15)
+                var ready = false
+                while Date() < deadline {
+                    let alert = app.alerts.firstMatch
+                    if alert.exists {
+                        let ok = alert.buttons.allElementsBoundByIndex
+                            .first { $0.exists && $0.isHittable }
+                        ok?.tap()
+                        continue
+                    }
+                    let fresh = app.buttons["gestalt.inspect"].firstMatch
+                    if fresh.exists && fresh.isEnabled && fresh.isHittable {
+                        ready = true
+                        break
+                    }
+                    let probe = app.buttons["gestalt.inspect"].firstMatch
+                    let wait = XCTNSPredicateExpectation(
+                        predicate: NSPredicate(format: "isHittable == true"),
+                        object: probe)
+                    _ = XCTWaiter.wait(for: [wait], timeout: 1)
+                }
+                XCTAssertTrue(ready, "gestalt.inspect should become enabled and hittable after dismissing the failure alert")
             } else {
                 XCTAssertFalse(inspect.exists)
             }
@@ -732,21 +764,127 @@ final class OsmiumUITests: XCTestCase {
 
     @MainActor
     private func navigateBack(in app: XCUIApplication) {
-        let backButton = app.navigationBars.buttons.element(boundBy: 0)
-        guard backButton.waitForExistence(timeout: 3) else {
-            XCTFail("navigateBack: no navigation bar button to tap")
+        // During a push/pop transition the outgoing page's back button
+        // still exists but is not hittable and swallows taps; a stale
+        // element snapshot can also pin the predicate to the outgoing
+        // button forever. Poll a FRESH query until the current back
+        // button is hittable, then tap a fresh query. No fixed sleeps:
+        // the wait ends as soon as the transition settles.
+        // Fresh query per poll; no NSPredicate block capturing the
+        // @MainActor app (Swift 6 isolation risk, stage 11).
+        // CI run2: the back button stayed non-hittable for the
+        // full 15s. Two real causes beyond transitions: (1) a
+        // failure alert (0.3.2/0.3.3 popups fire on simulator
+        // access failures) covers the page and makes everything
+        // under it non-hittable; (2) boundBy:0 is not guaranteed
+        // to be the back button when a page adds leading toolbar
+        // items. So: dismiss any alert first (a user would),
+        // pick the leading hittable nav button by position/label
+        // from a fresh query, and fall back to the interactive
+        // pop edge-swipe + a coordinate tap on the leading nav
+        // area before giving up. Callers still assert the parent
+        // list becomes hittable, so this does not weaken checks.
+        func freshBackButton() -> XCUIElement? {
+            let buttons = app.navigationBars.buttons.allElementsBoundByIndex
+                .filter { $0.exists && $0.isHittable }
+            if let labelled = buttons.first(where: {
+                $0.label.contains("Back") || $0.label.contains("返回")
+            }) {
+                return labelled
+            }
+            return buttons
+                .filter { $0.frame.minX < 120 }
+                .min { $0.frame.minX < $1.frame.minX }
+        }
+        func dismissAlertIfPresent() -> Bool {
+            let alert = app.alerts.firstMatch
+            guard alert.exists else { return false }
+            let buttons = alert.buttons.allElementsBoundByIndex
+                .filter { $0.exists && $0.isHittable }
+            guard let ok = buttons.first(where: {
+                ["OK", "确定", "好", "Close", "关闭"].contains($0.label)
+            }) ?? buttons.first else { return false }
+            ok.tap()
+            return true
+        }
+
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if dismissAlertIfPresent() {
+                continue
+            }
+            if let button = freshBackButton() {
+                button.tap()
+                return
+            }
+            // Predicate completion only wakes the loop; the exact
+            // element tapped is re-queried and re-verified, never
+            // trusted from a stale/outgoing snapshot (stage 13).
+            let probe = app.navigationBars.buttons.element(boundBy: 0)
+            let wait = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "isHittable == true"),
+                object: probe)
+            _ = XCTWaiter.wait(for: [wait], timeout: 1)
+        }
+
+        // Fallbacks: interactive-pop edge swipe, then a
+        // coordinate tap where the back button lives. After each,
+        // success = a fresh back button for THIS page is gone or
+        // the parent became reachable (caller asserts the rest).
+        // A parent page can have its own back button, so "a back
+        // button exists" does not prove the pop failed; compare
+        // the nav-bar signature instead, or the fallback would
+        // pop a second level.
+        func pageSignature() -> String {
+            let bar = app.navigationBars.firstMatch
+            let back = app.navigationBars.buttons.element(boundBy: 0)
+            return "\(bar.identifier)|\(bar.label)|\(back.label)"
+        }
+        func waitForSignatureChange(from initial: String) -> Bool {
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline {
+                if pageSignature() != initial {
+                    return true
+                }
+                let probe = app.navigationBars.firstMatch
+                let wait = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "exists == true"),
+                    object: probe)
+                _ = XCTWaiter.wait(for: [wait], timeout: 0.5)
+            }
+            return pageSignature() != initial
+        }
+        let initialSignature = pageSignature()
+        let window = app.windows.firstMatch
+        if window.exists {
+            let start = window.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+            let end = window.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            if waitForSignatureChange(from: initialSignature) {
+                return
+            }
+            if dismissAlertIfPresent(), let button = freshBackButton() {
+                button.tap()
+                return
+            }
+        }
+        let navBar = app.navigationBars.firstMatch
+        if navBar.exists {
+            navBar.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.06, dy: 0.5)).tap()
+            if waitForSignatureChange(from: initialSignature) {
+                return
+            }
+        }
+        if let button = freshBackButton() {
+            button.tap()
             return
         }
-        // Existence alone is not enough: during a push/pop transition the
-        // outgoing page's back button still exists but swallows taps.
-        // Wait until it is actually hittable before tapping.
-        let hittable = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "isHittable == true"),
-            object: backButton
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed,
-                       "Back button should become hittable")
-        backButton.tap()
+        XCTFail(
+            "Back button should become hittable; nav buttons: "
+                + app.navigationBars.buttons.debugDescription)
     }
 
     @MainActor

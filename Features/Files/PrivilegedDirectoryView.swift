@@ -278,10 +278,10 @@ public struct PrivilegedDirectoryView: View {
         if entry.isDirectory {
             router.push(
                 .privilegedDirectory(access: model.locationAccess, path: entry.absolutePath),
-                in: .files
+                in: .home
             )
         } else {
-            router.openFile(atPath: entry.absolutePath, in: .files)
+            router.openFile(atPath: entry.absolutePath, in: .home)
         }
     }
 }

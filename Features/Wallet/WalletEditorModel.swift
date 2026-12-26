@@ -30,20 +30,30 @@ func walletMessage(_ error: Error) -> String {
 }
 
 private enum WalletPreview {
+    // Detached: validate+decode+render+PNG-encode must not block
+    // the main actor per selected card (stage 15).
     static func thumbnail(_ data: Data, format: WalletArtworkFormat) async throws -> Data {
-        guard let png = CoreGraphicsWalletArtworkCodec().renderThumbnail(
-            artworkData: data, format: format, maxDimension: 800
-        ) else { throw WalletError.imageDecodeFailed("无法预览卡面") }
-        return png
+        try await Task.detached(priority: .userInitiated) {
+            guard let png = CoreGraphicsWalletArtworkCodec().renderThumbnail(
+                artworkData: data, format: format, maxDimension: 800
+            ) else { throw WalletError.imageDecodeFailed(NSLocalizedString("wallet.face.cannot_preview", comment: "")) }
+            return png
+        }.value
     }
 
     static func render(_ source: Data, resource: WalletArtworkResource) async throws -> Data {
-        let codec = CoreGraphicsWalletArtworkCodec()
-        _ = try codec.validateSourceImage(source)
-        let rendered = try codec.renderReplacement(
-            sourceImageData: source, format: resource.format, targetSize: resource.targetRenderSize
-        )
-        return try await thumbnail(rendered, format: resource.format)
+        try await Task.detached(priority: .userInitiated) {
+            let codec = CoreGraphicsWalletArtworkCodec()
+            _ = try codec.validateSourceImage(source)
+            let rendered = try codec.renderReplacement(
+                sourceImageData: source, format: resource.format,
+                targetSize: resource.targetRenderSize
+            )
+            guard let png = codec.renderThumbnail(
+                artworkData: rendered, format: resource.format, maxDimension: 800
+            ) else { throw WalletError.imageDecodeFailed(NSLocalizedString("wallet.face.cannot_preview", comment: "")) }
+            return png
+        }.value
     }
 }
 
@@ -52,8 +62,13 @@ private enum WalletPreview {
 final class WalletEditorModel {
     struct Item: Identifiable {
         let card: WalletCard
-        let resource: WalletArtworkResource
-        let current: Data
+        /// Nil for no-artwork cards: detail/backup still opens,
+        /// editing/restore honestly unavailable (stage 13).
+        let resource: WalletArtworkResource?
+        /// Nil when the current face cannot preview (corrupt or
+        /// changed mid-read); restore-original stays reachable.
+        let current: Data?
+        let previewError: String?
         var id: String { card.id }
     }
 
@@ -74,12 +89,17 @@ final class WalletEditorModel {
     private(set) var items: [Item] = []
     private(set) var history: [WalletBackupManifest] = []
     private(set) var original: WalletBackupManifest?
-    private(set) var historyError: String?
+    private(set) var historyError: String? {
+        didSet { if historyError != nil { failureToken &+= 1 } }
+    }
+    private(set) var failureToken = 0
     private(set) var draft: Draft?
     private(set) var previews: [String: Data] = [:]
     private(set) var results: [String: Result] = [:]
     private(set) var busy = false
-    private(set) var errorMessage: String?
+    private(set) var errorMessage: String? {
+        didSet { if errorMessage != nil { failureToken &+= 1 } }
+    }
     var restoreCache = false
 
     init(store: any WalletStoreProtocol, blobs: any BlobStoreProtocol, selection: [WalletCard]) {
@@ -92,7 +112,8 @@ final class WalletEditorModel {
     var canApply: Bool { !busy && draft != nil && !pending.isEmpty }
     var canEdit: Bool {
         !items.isEmpty && items.allSatisfy {
-            $0.card.replaceability.isReplaceable && !$0.card.isBlockedForRecovery
+            $0.resource != nil
+                && $0.card.replaceability.isReplaceable && !$0.card.isBlockedForRecovery
         } && results.isEmpty
     }
 
@@ -106,33 +127,59 @@ final class WalletEditorModel {
             var loaded: [Item] = []
             for selected in selection {
                 let card = try await store.readCard(cardID: selected.id)
-                guard selected.identity.matchesCoreIdentity(card.identity),
-                      let resource = card.artworkResources.first(where: { $0.fileName == card.primaryArtworkFileName })
-                else { throw WalletError.ioFailed("卡片已变化或没有可预览的卡面，请重新扫描。") }
-                let data = try await store.readArtworkData(cardID: card.id, fileName: resource.fileName)
-                guard TextDiffEngine.sha256Hex(data) == resource.sha256 else {
-                    throw WalletError.ioFailed("读取期间卡面已变化，请重新加载。")
+                // Identity mismatch stays fatal; missing/corrupt
+                // preview degrades per item instead of dead-ending
+                // the whole sheet (and blocking restore, the remedy
+                // for a corrupt face) — stage 13.
+                guard selected.identity.matchesCoreIdentity(card.identity) else {
+                    throw WalletError.ioFailed(NSLocalizedString("wallet.error.card_changed_rescan", comment: ""))
                 }
-                let png = try await WalletPreview.thumbnail(data, format: resource.format)
-                loaded.append(Item(card: card, resource: resource, current: png))
+                guard let resource = card.artworkResources.first(
+                    where: { $0.fileName == card.primaryArtworkFileName })
+                else {
+                    loaded.append(Item(
+                        card: card, resource: nil, current: nil,
+                        previewError: NSLocalizedString("wallet.face.no_static_file", comment: "")))
+                    continue
+                }
+                do {
+                    let data = try await store.readArtworkData(
+                        cardID: card.id, fileName: resource.fileName)
+                    guard TextDiffEngine.sha256Hex(data) == resource.sha256 else {
+                        throw WalletError.ioFailed(NSLocalizedString("wallet.error.face_changed_reload", comment: ""))
+                    }
+                    let png = try await WalletPreview.thumbnail(data, format: resource.format)
+                    loaded.append(Item(
+                        card: card, resource: resource, current: png, previewError: nil))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    loaded.append(Item(
+                        card: card, resource: resource, current: nil,
+                        previewError: walletMessage(error)))
+                }
             }
             items = loaded
-            if loaded.count == 1, let card = loaded.first?.card {
-                do {
-                    history = try await store.backups(forCardID: card.id)
-                        .filter { card.identity.matchesCoreIdentity($0.cardIdentity) }
-                        .sorted { $0.createdAt > $1.createdAt }
-                    if let backup = try await store.originalBackup(forCardID: card.id),
-                       backup.pinnedOriginal, card.identity.matchesCoreIdentity(backup.cardIdentity) {
-                        original = backup
-                    }
-                } catch is CancellationError {
-                    // Navigation cancelled the load; not a failure.
-                } catch { historyError = walletMessage(error) }
-            }
         } catch is CancellationError {
             // Navigation cancelled the work; not a failure.
+            return
         } catch { errorMessage = walletMessage(error) }
+        // History/original load even when preview degraded or the
+        // card has no artwork: "查看卡面与备份" must not dead-end.
+        if selection.count == 1, let selected = selection.first {
+            let card = items.first?.card ?? selected
+            do {
+                history = try await store.backups(forCardID: card.id)
+                    .filter { card.identity.matchesCoreIdentity($0.cardIdentity) }
+                    .sorted { $0.createdAt > $1.createdAt }
+                if let backup = try await store.originalBackup(forCardID: card.id),
+                   backup.pinnedOriginal, card.identity.matchesCoreIdentity(backup.cardIdentity) {
+                    original = backup
+                }
+            } catch is CancellationError {
+                // Navigation cancelled the load; not a failure.
+            } catch { historyError = walletMessage(error) }
+        }
     }
 
     func prepareImage(_ read: @MainActor () async throws -> Data) async {
@@ -144,7 +191,10 @@ final class WalletEditorModel {
             let source = try await read()
             var rendered: [String: Data] = [:]
             for item in items {
-                rendered[item.id] = try await WalletPreview.render(source, resource: item.resource)
+                guard let resource = item.resource else {
+                    throw WalletError.ioFailed(NSLocalizedString("wallet.error.no_replaceable_face", comment: ""))
+                }
+                rendered[item.id] = try await WalletPreview.render(source, resource: resource)
             }
             previews = rendered
             draft = .replace(source)
@@ -155,20 +205,27 @@ final class WalletEditorModel {
     }
 
     func prepareRestore() async {
-        guard canEdit, !busy, items.count == 1, let item = items.first, let original else { return }
+        guard !busy, items.count == 1, let item = items.first,
+              let resource = item.resource, let original,
+              item.card.replaceability.isReplaceable,
+              !item.card.isBlockedForRecovery, results.isEmpty
+        else { return }
         busy = true
         defer { busy = false }
         errorMessage = nil
         do {
-            guard let entry = original.artworkEntries.first(where: { $0.target == item.resource.fileName }),
+            guard let entry = original.artworkEntries.first(where: { $0.target == resource.fileName }),
                   entry.existed, let digest = entry.storage else {
                 throw WalletError.ioFailed("原始备份中缺少对应卡面。")
             }
-            let data = try await blobs.read(digest: digest)
+            guard entry.size <= 32 * 1024 * 1024 else {
+                throw WalletError.ioFailed(NSLocalizedString("wallet.error.original_face_oversize", comment: ""))
+            }
+            let data = try await blobs.read(digest: digest, maxBytes: 32 * 1024 * 1024)
             guard TextDiffEngine.sha256Hex(data) == entry.sha256 else {
                 throw WalletError.ioFailed("原始卡面校验失败。")
             }
-            let png = try await WalletPreview.thumbnail(data, format: item.resource.format)
+            let png = try await WalletPreview.thumbnail(data, format: resource.format)
             previews = [item.id: png]
             draft = .restore(original.id)
         } catch is CancellationError {
