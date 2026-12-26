@@ -150,8 +150,6 @@
 "draft.status.backend_not_connected" = "Backend Not Connected";
 "draft.action.apply_to_device" = "Apply to Device";
 "draft.action.reset" = "Reset Local Draft";
-"draft.backend_unavailable.title" = "Device Backend Unavailable";
-"draft.backend_unavailable.default_message" = "Device access backend is not connected in this build. Your changes are saved locally as a draft only.";
 
 /* Write Validation (Diagnostics) */
 "write_validation.title" = "Safe Write Validation";
@@ -2016,7 +2014,7 @@
 "config.store.tools.stored_only" = "Imported tool configurations are stored for migration and export only; they are not applied to Osmium's own settings.";
 
 "home.access.partial.title" = "Privileged access is partial";
-"home.access.partial.message" = "The signing certificate does grant access, but not every system area is fully usable. Reinstalling with a different bundle ID is not the fix; the areas below say exactly what works and what does not.";
+"home.access.partial.message" = "The signing certificate does grant access, but not every system area is confirmed fully usable. Reinstalling with a different bundle ID is not the fix; the areas below say exactly what works and what does not.";
 "home.access.partial.granted_format" = "Granted and listable: %@";
 "home.access.partial.reachable_format" = "Granted but listing failed: %@";
 "home.access.partial.denied_format" = "Denied: %@";
