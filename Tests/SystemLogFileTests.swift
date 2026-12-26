@@ -63,9 +63,70 @@ final class SystemLogFileTests: XCTestCase {
             scan.text.split(separator: "\n").count)
     }
 
+    func testByteCapSingleEnormousLineRendersNoPartialLine() throws {
+        // No newline anywhere near the byte-cap window: the scan
+        // must not render the window (or the post-drop remainder)
+        // as "last 1 of 1", nor split a UTF-8 scalar.
+        let body = String(repeating: "蛙", count: 4000)
+        let scan = SystemLogFile.tailScan(
+            url: try makeLog(body), lineCap: 3000, byteCap: 1024)
+        XCTAssertTrue(scan.exists)
+        XCTAssertTrue(scan.byteTruncated)
+        XCTAssertEqual(scan.totalLines, 1)
+        XCTAssertEqual(scan.renderedLines, 0)
+        XCTAssertEqual(scan.text, "")
+    }
+
+    func testByteCapEnormousLineThenTailLines() throws {
+        // After the dropped enormous line ends, following lines
+        // render normally.
+        let body = String(repeating: "x", count: 5000)
+            + "\nlast one\n"
+        let scan = SystemLogFile.tailScan(
+            url: try makeLog(body), lineCap: 3000, byteCap: 1024)
+        XCTAssertTrue(scan.byteTruncated)
+        XCTAssertEqual(scan.totalLines, 2)
+        XCTAssertEqual(scan.text, "last one")
+        XCTAssertEqual(scan.renderedLines, 1)
+    }
+
+    func testByteCapAcrossChunksRecountsIncrementally() throws {
+        // >1MiB across several 256KiB read chunks with a small
+        // byte cap: the incremental recount must stay exact
+        // chunk after chunk, not just within one chunk.
+        let pad = String(repeating: "x", count: 50)
+        let body = (1...20000).map { "line \($0) \(pad)" }
+            .joined(separator: "\n") + "\n"
+        let scan = SystemLogFile.tailScan(
+            url: try makeLog(body), lineCap: 3000, byteCap: 4096)
+        XCTAssertTrue(scan.byteTruncated)
+        XCTAssertEqual(scan.totalLines, 20000)
+        XCTAssertEqual(scan.renderedLines, 66)
+        XCTAssertTrue(scan.text.hasPrefix("line 19935 "))
+        XCTAssertTrue(scan.text.hasSuffix("line 20000 \(pad)"))
+        XCTAssertEqual(
+            scan.renderedLines,
+            scan.text.split(separator: "\n").count)
+    }
+
+    func testUnreadableExistingPathReportsReadFailed() throws {
+        // A directory at the log path exists but cannot be read as
+        // a log: exists + readFailed, never missing/empty.
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osmium-log-dir-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let scan = SystemLogFile.tailScan(url: url, lineCap: 10)
+        XCTAssertTrue(scan.exists)
+        XCTAssertTrue(scan.readFailed)
+    }
+
     func testClearStartsFreshSegmentAndAppendIsAppendOnly() throws {
         let url = try makeLog("old line\n")
-        XCTAssertTrue(SystemLogFile.clear(at: url))
+        // isSessionLog: false — a temp file must not latch the
+        // process-global session-header flag for other tests.
+        XCTAssertTrue(SystemLogFile.clear(at: url, isSessionLog: false))
         var scan = SystemLogFile.tailScan(url: url, lineCap: 10)
         XCTAssertEqual(scan.totalLines, 1)
         XCTAssertTrue(scan.text.contains("session start"))

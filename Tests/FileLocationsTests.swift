@@ -12,6 +12,7 @@ private actor FileLocationsAccessSpy: SystemAccess {
     let cancellingTargetNames: Set<String>
     let listFailingTargetNames: Set<String>
     let listFailureError: SystemAccessError
+    let listFailureRootOnly: Bool
     let delay: Duration?
     private(set) var acquisitions: [String] = []
     private var failureOverride: SystemAccessError?
@@ -26,6 +27,7 @@ private actor FileLocationsAccessSpy: SystemAccess {
         cancellingTargetNames: Set<String> = [],
         listFailingTargetNames: Set<String> = [],
         listFailureError: SystemAccessError = .permissionDenied,
+        listFailureRootOnly: Bool = false,
         delay: Duration? = nil
     ) {
         self.root = root
@@ -34,6 +36,7 @@ private actor FileLocationsAccessSpy: SystemAccess {
         self.cancellingTargetNames = cancellingTargetNames
         self.listFailingTargetNames = listFailingTargetNames
         self.listFailureError = listFailureError
+        self.listFailureRootOnly = listFailureRootOnly
         self.delay = delay
     }
 
@@ -75,7 +78,8 @@ private actor FileLocationsAccessSpy: SystemAccess {
         let grant = try DirectoryGrant(source: route, url: root, directory: directory)
         let lease = DirectoryWorkspace(grant: grant, actions: actions, lifetime: lifetime)
         await lease.scheduleExpiry()
-        if listFailingTargetNames.contains(where: { key.contains($0) }) {
+        if (!listFailureRootOnly || directory.isEmpty),
+            listFailingTargetNames.contains(where: { key.contains($0) }) {
             return ListFailingLease(wrapping: lease, error: listFailureError)
         }
         return lease
@@ -682,6 +686,101 @@ final class FileLocationsTests: XCTestCase {
     }
 
     @MainActor
+    func testProbeCacheTTLTransientVsReachable() async throws {
+        let root = try makeTemporaryDirectory()
+        // Transient list failure: verdict caches 60s only, so a
+        // loaded daemon cannot pin an unverified banner for 300s.
+        let transient = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(
+                root: root,
+                listFailingTargetNames: ["Library"],
+                listFailureError: .timedOut,
+                // Root only: the MobileGestalt probe's directory
+                // also contains "Library"; isolate the Library
+                // root as the sole transient verdict.
+                listFailureRootOnly: true
+            ),
+            documentsRootURL: root
+        )
+        await transient.check()
+        // Isolation proof: Library is the sole transient verdict,
+        // so the 60s expiry can only come from its transient TTL
+        // (a regressed root-only spy would also fail MG's list
+        // and still expire at 60s, masking the branch).
+        guard case .partial(
+            _, let reachableAreas, let deniedAreas,
+            let unverifiedAreas
+        ) = transient.state else {
+            return XCTFail("expected partial, got \(transient.state)")
+        }
+        XCTAssertEqual(unverifiedAreas, ["Library"])
+        XCTAssertEqual(reachableAreas, [])
+        XCTAssertEqual(deniedAreas, [])
+        XCTAssertNotNil(transient.probeCache.bannerState(
+            now: Date().addingTimeInterval(30)))
+        XCTAssertNil(transient.probeCache.bannerState(
+            now: Date().addingTimeInterval(61)))
+
+        // Permission refusal is structural evidence: reachable
+        // caches the full 300s.
+        let reachable = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(
+                root: root,
+                listFailingTargetNames: ["Library", "systemGroup"]
+            ),
+            documentsRootURL: root
+        )
+        await reachable.check()
+        XCTAssertNotNil(reachable.probeCache.bannerState(
+            now: Date().addingTimeInterval(61)))
+        XCTAssertNil(reachable.probeCache.bannerState(
+            now: Date().addingTimeInterval(301)))
+    }
+
+    @MainActor
+    func testLocationsFallbackFromUnverifiedCachesBriefly() async throws {
+        let root = try makeTemporaryDirectory()
+        // Library list times out (unverified) while children work:
+        // fallback shows partial, but transient evidence must not
+        // pin the locations cache for the full TTL.
+        let locations = FileLocationsModel(
+            documentsRootURL: root,
+            appGroupIdentifier: "group.atp01.osmium",
+            access: FileLocationsAccessSpy(
+                root: root,
+                listFailingTargetNames: ["Library"],
+                listFailureError: .timedOut,
+                // Root only: SpringBoard/Preferences acquire at the
+                // Library ancestor with a subdirectory, so without
+                // this they list-fail too and their unverified
+                // verdicts would mask the fallback TTL branch.
+                listFailureRootOnly: true
+            )
+        )
+        await locations.probeAll()
+        guard case .partial = locations.probes["mobile-library"]
+            ?? .notProbed else {
+            return XCTFail(
+                "expected fallback partial, got "
+                    + "\(String(describing: locations.probes["mobile-library"]))")
+        }
+        // Isolation proof: children really worked, so the brief
+        // TTL can only come from fallback-from-unverified.
+        for child in ["springboard", "preferences"] {
+            guard case .available = locations.probes[child]
+                ?? .notProbed else {
+                return XCTFail(
+                    "expected \(child) available, got "
+                        + "\(String(describing: locations.probes[child]))")
+            }
+        }
+        XCTAssertNotNil(locations.probeCache.locationProbes(
+            now: Date().addingTimeInterval(30)))
+        XCTAssertNil(locations.probeCache.locationProbes(
+            now: Date().addingTimeInterval(61)))
+    }
+
+    @MainActor
     func testListPermissionRefusalTable() {
         // Only permission refusals prove reachable-not-listable.
         XCTAssertTrue(PrivilegedAccessModel.isListPermissionRefusal(
@@ -698,12 +797,11 @@ final class FileLocationsTests: XCTestCase {
         }
         XCTAssertFalse(PrivilegedAccessModel.isListPermissionRefusal(
             CancellationError()))
-        // Retained-only is unverified, never a partial with no
-        // granted/reachable line to back it.
+        // No fresh granted/reachable: unverified, never a partial
+        // with no granted/reachable line to back it.
         XCTAssertEqual(
             PrivilegedAccessModel.aggregate(
                 granted: [], denied: [], unverified: ["Library"],
-                retained: ["Library"],
                 routeName: "hotd0g", firstFailure: "x"),
             .unverified(deniedAreas: [], unverifiedAreas: ["Library"],
                         message: "x"))
@@ -753,7 +851,7 @@ final class FileLocationsTests: XCTestCase {
     }
 
     @MainActor
-    func testTransientFailureRetainsGrantedAreas() async throws {
+    func testTransientFailureIsUnverifiedNotNotGranted() async throws {
         let root = try makeTemporaryDirectory()
         let spy = FileLocationsAccessSpy(root: root)
         let model = PrivilegedAccessModel(access: spy, documentsRootURL: root)
@@ -766,11 +864,8 @@ final class FileLocationsTests: XCTestCase {
         await spy.setFailureOverride(
             .acquisitionFailed(route: .hotd0g, code: -2, reason: "did not answer"))
         await model.check(force: true)
-        switch model.state {
-        case .unverified, .partial:
-            break
-        default:
-            XCTFail("transient failure flipped banner to \(model.state)")
+        guard case .unverified = model.state else {
+            return XCTFail("transient failure flipped banner to \(model.state)")
         }
     }
 
