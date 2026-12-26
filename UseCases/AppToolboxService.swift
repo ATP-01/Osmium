@@ -175,17 +175,23 @@ public struct AppCacheScanRequest: Sendable, Hashable {
     public let includeCrashLogs: Bool
     public let exclusions: CacheExclusionPolicy
     public let minimumDisplayBytes: UInt64
+    /// Post-clean rescan scope: only these instances are walked
+    /// again; deselected containers keep their scanned sizes
+    /// instead of being re-measured for nothing.
+    public let onlyInstanceIDs: Set<String>?
 
     public init(
         customTargets: [CacheCustomTarget] = [],
         includeCrashLogs: Bool = false,
         exclusions: CacheExclusionPolicy = CacheExclusionPolicy(),
-        minimumDisplayBytes: UInt64 = 0
+        minimumDisplayBytes: UInt64 = 0,
+        onlyInstanceIDs: Set<String>? = nil
     ) {
         self.customTargets = customTargets
         self.includeCrashLogs = includeCrashLogs
         self.exclusions = exclusions
         self.minimumDisplayBytes = minimumDisplayBytes
+        self.onlyInstanceIDs = onlyInstanceIDs
     }
 }
 
@@ -397,6 +403,17 @@ public final class AppToolboxService: Sendable {
         session: AppAuthorizedSession,
         instance: AppInstance
     ) throws -> AppInstanceBackupState {
+        try backupHistory(instance: instance)
+    }
+
+    /// Sandbox-only history read: backup records live in the app's
+    /// own backup root, so listing them must never acquire the
+    /// privileged app roots (an acquire per target selection also
+    /// churns/evicts the ancestor grant cache for nothing).
+    public func backupHistory(
+        instance: AppInstance,
+        cancellation: AppCancellationToken? = nil
+    ) throws -> AppInstanceBackupState {
         let directory = BackupImporter.isolatedBackupDirectory(root: backupRootURL, instance: instance)
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else {
@@ -405,6 +422,9 @@ public final class AppToolboxService: Sendable {
 
         var records: [AppBackupRecord] = []
         for name in names.sorted() where !name.hasPrefix(".") {
+            if cancellation?.isCancelled == true {
+                throw AppEngineError.cancelled
+            }
             let url = directory.appendingPathComponent(name, isDirectory: true)
             guard let manifest = try? importer.loadAndValidateNativeManifest(
                 at: url,
@@ -414,7 +434,12 @@ public final class AppToolboxService: Sendable {
                 continue
             }
             var seen = Set<FileIdentityKey>()
-            let measured = HardLinkDeduplicatingWalker.measureTree(at: url.path, seenIdentities: &seen)
+            let measured = HardLinkDeduplicatingWalker.measureTree(
+                at: url.path, seenIdentities: &seen,
+                cancellation: cancellation)
+            if measured.cancelled || cancellation?.isCancelled == true {
+                throw AppEngineError.cancelled
+            }
             records.append(AppBackupRecord(
                 id: "\(instance.id)::\(name)",
                 url: url,
@@ -433,7 +458,8 @@ public final class AppToolboxService: Sendable {
         instance: AppInstance,
         reason: String?,
         note: String?,
-        tolerateChangingSource: Bool
+        tolerateChangingSource: Bool,
+        cancellation: AppCancellationToken? = nil
     ) async throws -> AppBackupCreationReceipt {
         let outcome = try await importer.createNativeBackup(
             for: instance,
@@ -442,7 +468,8 @@ public final class AppToolboxService: Sendable {
             reason: reason,
             note: note,
             tolerateChangingSource: tolerateChangingSource,
-            versionLedger: versionLedger
+            versionLedger: versionLedger,
+            cancellation: cancellation
         )
 
         let reread = try importer.loadAndValidateNativeManifest(
@@ -745,11 +772,14 @@ public final class AppToolboxService: Sendable {
         request: AppCacheScanRequest,
         cancellation: AppCancellationToken? = nil
     ) async throws -> AppCacheScanOutcome {
-        let instances = try session.resolver.resolveAllInstances(
+        let resolved = try session.resolver.resolveAllInstances(
             includeExtensions: false,
             includeGroups: false,
             cancellation: cancellation
         )
+        let instances = request.onlyInstanceIDs.map { only in
+            resolved.filter { only.contains($0.id) }
+        } ?? resolved
         let scanned = session.cacheScanner.scan(
             instances: instances,
             customTargets: request.customTargets,

@@ -1048,7 +1048,7 @@ final class HomeFilesMergeRouterTests: XCTestCase {
         router.openDocumentFile(item, in: .toolbox)
         XCTAssertEqual(router.selectedTab, .toolbox)
         XCTAssertEqual(router.toolboxPath.count, 1)
-        router.push(.module(.storageAnalysis), in: .toolbox)
+        router.push(.module(.cleaner), in: .toolbox)
         router.openDocumentFile(item, in: .toolbox)
         XCTAssertEqual(router.toolboxPath.count, 1, "pop-to-existing, no duplicate editor")
     }

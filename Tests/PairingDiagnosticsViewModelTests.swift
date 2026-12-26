@@ -37,8 +37,11 @@ private final class UnavailableDeviceConsoleBackend: DeviceConsoleBackend {
 private final class RecoveryScanProbe {
     private(set) var count = 0
 
-    func run() {
+    var succeeds = true
+
+    func run() -> Bool {
         count += 1
+        return succeeds
     }
 }
 
@@ -154,6 +157,7 @@ final class PairingDiagnosticsViewModelTests: XCTestCase {
         XCTAssertNil(model.localCheckError)
         XCTAssertNotNil(model.lastCheckDate)
         XCTAssertEqual(recovery.count, 1)
+        XCTAssertEqual(model.recoveryScanState, .completed)
         let remainingProbes = try FileManager.default.contentsOfDirectory(atPath: documentsRoot.path)
             .filter { $0.hasPrefix(".osmium-diagnostics-") }
         XCTAssertTrue(remainingProbes.isEmpty)
@@ -176,6 +180,22 @@ final class PairingDiagnosticsViewModelTests: XCTestCase {
         XCTAssertNotNil(model.localCheckError)
         XCTAssertNotNil(model.lastCheckDate)
         XCTAssertEqual(recovery.count, 1)
+    }
+
+    @MainActor
+    func testLocalChecksMarkFailedRecoveryScanNotCompleted() async throws {
+        let recovery = RecoveryScanProbe()
+        recovery.succeeds = false
+        let model = PairingDiagnosticsViewModel(
+            session: makeSession(),
+            documentsRootURL: documentsRoot,
+            runRecoveryScan: { recovery.run() }
+        )
+
+        await model.runLocalChecks()
+
+        XCTAssertEqual(model.recoveryScanState, .failed)
+        XCTAssertNotNil(model.localCheckError)
     }
 
     func testClassicImportFailureKeepsPreviousFile() async throws {

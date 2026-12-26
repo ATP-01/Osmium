@@ -12,6 +12,9 @@ public struct FileLocationsView: View {
 
     @State private var model: FileLocationsModel
     @State private var bannerRefreshToken = 0
+    @State private var showRespringConfirmation = false
+    @State private var isRespringing = false
+    @State private var respringFailure: String?
 
     public init(container: AppContainer, router: AppRouter) {
         self.container = container
@@ -28,7 +31,7 @@ public struct FileLocationsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 homeBanner
-                header
+                respringCard
                 if model.allPrivilegedUnavailable {
                     privilegedUnavailableBanner
                 }
@@ -115,16 +118,6 @@ public struct FileLocationsView: View {
         .accessibilityIdentifier("home.accessBanner")
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("files.locations.title")
-                .font(.title2.weight(.bold))
-            Text("files.locations.subtitle")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-    }
-
     /// Shown only when every privileged probe really failed. The common
     /// cause on a certificate install is a bundle ID that does not match
     /// the certificate's application-identifier, which leaves the
@@ -150,6 +143,85 @@ public struct FileLocationsView: View {
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
         .accessibilityIdentifier("files.locations.unavailableBanner")
+    }
+
+    /// 重启 SpringBoard (0.3.5): confirm first, honest failure if
+    /// FrontBoard ignores the request on this install.
+    private var respringCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                showRespringConfirmation = true
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(
+                            Color.orange,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("home.respring.title")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text("home.respring.subtitle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if isRespringing {
+                        ProgressView()
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isRespringing)
+            .accessibilityIdentifier("home.respring")
+            if let respringFailure {
+                Text(respringFailure)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("home.respring.error")
+            }
+        }
+        .confirmationDialog(
+            "home.respring.confirm.title",
+            isPresented: $showRespringConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("home.respring.title", role: .destructive) {
+                Task { await performRespring() }
+            }
+            Button("common.cancel", role: .cancel) {}
+        } message: {
+            Text("home.respring.confirm.message")
+        }
+    }
+
+    private func performRespring() async {
+        isRespringing = true
+        respringFailure = nil
+        defer { isRespringing = false }
+        do {
+            try await SpringBoardRespring.restart()
+        } catch is CancellationError {
+            // View went away during the wait: not a failure.
+            respringFailure = nil
+        } catch SpringBoardRespring.Failure.unavailable {
+            respringFailure = NSLocalizedString(
+                "home.respring.unavailable", comment: "")
+        } catch {
+            respringFailure = NSLocalizedString(
+                "home.respring.failed", comment: "")
+        }
     }
 
     @ViewBuilder

@@ -215,19 +215,6 @@ final class AppToolboxNoProviderTests: XCTestCase {
     }
 
     @MainActor
-    func testDirectoryViewModelReportsAuthorizationRequired() async {
-        let model = AppDirectoryViewModel(service: harness.service)
-        XCTAssertTrue(model.requiresAuthorization)
-        XCTAssertFalse(model.isAuthorized)
-
-        await model.scan(measureSizes: false)
-
-        XCTAssertNil(model.snapshot, "No container may be enumerated without authorization")
-        XCTAssertNotNil(model.errorMessage)
-        XCTAssertTrue(model.entries.isEmpty)
-    }
-
-    @MainActor
     func testBackupViewModelBlocksPrivateOperationsButAllowsOfflineInspect() async throws {
         let model = DataBackupViewModel(service: harness.service)
         XCTAssertTrue(model.requiresAuthorization)

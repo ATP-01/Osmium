@@ -174,22 +174,8 @@ final class OsmiumUITests: XCTestCase {
         attachScreenshot(named: "08-Toolbox")
 
         verifyModuleDetail(
-            rowID: "module.row.storageAnalysis",
-            detailID: "module.detail.storageAnalysis",
-            screenshotName: "09-Toolbox-StorageAnalysis",
-            in: app,
-            list: toolboxList
-        )
-        verifyModuleDetail(
             rowID: "module.row.cleaner",
             detailID: "module.detail.cleaner",
-            screenshotName: nil,
-            in: app,
-            list: toolboxList
-        )
-        verifyModuleDetail(
-            rowID: "module.row.appDirectory",
-            detailID: "module.detail.appDirectory",
             screenshotName: nil,
             in: app,
             list: toolboxList
@@ -251,9 +237,10 @@ final class OsmiumUITests: XCTestCase {
             list: settingsList
         )
 
-        // Confirm diagnostics entries were relocated under Settings -> Advanced & Diagnostics.
-        let writeValidationRow = scrollToElement(identifier: "settings.row.writeValidation", in: app, list: settingsList)
-        XCTAssertTrue(writeValidationRow.exists, "Safe Write Validation should live under Settings -> Advanced & Diagnostics")
+        // 0.3.5: internal ledger pages are gone; the log stays.
+        let logRow = scrollToElement(identifier: "settings.row.systemLog", in: app, list: settingsList)
+        XCTAssertTrue(logRow.exists, "Log should live under Settings -> Advanced & Diagnostics")
+        XCTAssertFalse(app.descendants(matching: .any)["settings.row.writeValidation"].exists)
     }
 
     // MARK: - Settings preferences draft + Apply contract
@@ -306,10 +293,10 @@ final class OsmiumUITests: XCTestCase {
         attachScreenshot(named: "13-Settings-Preferences-Verified")
     }
 
-    // MARK: - Local theme library
+    // MARK: - Removed settings sections (0.3.5)
 
     @MainActor
-    func testThemeLibraryPageExposesRealLocalOperations() throws {
+    func testSettingsHidesThemeAndConfigTransferRows() throws {
         let app = XCUIApplication()
         app.launch()
 
@@ -320,101 +307,19 @@ final class OsmiumUITests: XCTestCase {
         let settingsList = app.descendants(matching: .any)["settings.list"].firstMatch
         XCTAssertTrue(settingsList.waitForExistence(timeout: 5))
 
-        let row = scrollToElement(identifier: "module.row.themeLibrary", in: app, list: settingsList)
-        XCTAssertTrue(row.exists, "Settings must expose the local theme library")
-        row.tap()
+        // Language row stays and shows the current language.
+        let language = scrollToElement(
+            identifier: "settings.row.language", in: app, list: settingsList)
+        XCTAssertTrue(language.exists, "Language row must remain")
 
-        let detail = app.descendants(matching: .any)["module.detail.themeLibrary"].firstMatch
-        XCTAssertTrue(detail.waitForExistence(timeout: 8), "Theme library page should load")
-
-        // Read-only inspection is immediate; a real library state is either empty or installed.
-        // Refresh/restore live below the library section in a lazy list, so
-        // they must be scrolled into the rendered window before asserting.
-        let emptyState = app.descendants(matching: .any)["themes.empty"].firstMatch
-        let refresh = scrollToElement(identifier: "themes.refresh", in: app, list: detail)
-        XCTAssertTrue(refresh.waitForExistence(timeout: 5), "Refresh must be a real operation")
-        refresh.tap()
-
-        if emptyState.waitForExistence(timeout: 5) {
-            XCTAssertFalse(
-                app.buttons["themes.apply"].exists,
-                "An unmodified page must not offer Apply"
-            )
-        }
-
-        // With no staged draft there is nothing to submit.
-        XCTAssertFalse(
-            app.buttons["themes.apply"].exists,
-            "Apply must only appear for a modified draft"
+        // Local theme / config transfer sections were removed.
+        XCTAssertFalse(app.descendants(matching: .any)["module.row.themeLibrary"].exists,
+            "Theme library row must be gone from Settings"
         )
-
-        // Staging a real restore-to-default draft reveals Apply without writing anything.
-        let restoreDefault = scrollToElement(identifier: "themes.restoreDefault", in: app, list: detail)
-        XCTAssertTrue(restoreDefault.waitForExistence(timeout: 5))
-        restoreDefault.tap()
-
-        let apply = app.buttons["themes.apply"].firstMatch
-        XCTAssertTrue(apply.waitForExistence(timeout: 5), "Staging a write must reveal Apply")
-
-        let discard = scrollToElement(identifier: "themes.discard", in: app, list: detail)
-        XCTAssertTrue(discard.waitForExistence(timeout: 5))
-        discard.tap()
-        XCTAssertFalse(
-            app.buttons["themes.apply"].waitForExistence(timeout: 2),
-            "Discarding the draft must remove Apply"
+        XCTAssertFalse(app.descendants(matching: .any)["module.row.configTransfer"].exists,
+            "Config transfer row must be gone from Settings"
         )
-
-        attachScreenshot(named: "14-Settings-ThemeLibrary")
-        navigateBack(in: app)
-    }
-
-    // MARK: - Configuration transfer
-
-    @MainActor
-    func testConfigTransferPageExposesRealStoreInspectionAndExport() throws {
-        let app = XCUIApplication()
-        app.launch()
-
-        let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
-        tabBar.buttons.element(boundBy: 3).tap()
-
-        let settingsList = app.descendants(matching: .any)["settings.list"].firstMatch
-        XCTAssertTrue(settingsList.waitForExistence(timeout: 5))
-
-        let row = scrollToElement(identifier: "module.row.configTransfer", in: app, list: settingsList)
-        XCTAssertTrue(row.exists, "Settings must expose configuration transfer")
-        row.tap()
-
-        let detail = app.descendants(matching: .any)["module.detail.configTransfer"].firstMatch
-        XCTAssertTrue(detail.waitForExistence(timeout: 8), "Configuration transfer page should load")
-
-        // Store inspection is a real read-only operation.
-        let refresh = app.buttons["config.refresh"].firstMatch
-        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
-        refresh.tap()
-
-        // No imported draft means no Apply and no preview claimed as success.
-        XCTAssertFalse(
-            app.buttons["config.apply"].exists,
-            "Apply must only appear for a modified draft"
-        )
-
-        // Export is immediate and real: scroll the lazy list until the action is rendered.
-        let exportOsmium = scrollToElement(identifier: "config.exportOsmium", in: app, list: detail)
-        XCTAssertTrue(exportOsmium.waitForExistence(timeout: 5))
-        exportOsmium.tap()
-
-        let share = scrollToElement(identifier: "config.share", in: app, list: detail)
-        let exportError = app.descendants(matching: .any)["config.exportError"].firstMatch
-        let exportFailure = exportError.exists ? exportError.label : ""
-        XCTAssertTrue(
-            share.waitForExistence(timeout: 10),
-            "Export must produce a real shareable package. \(exportFailure)"
-        )
-
-        attachScreenshot(named: "15-Settings-ConfigTransfer")
-        navigateBack(in: app)
+        attachScreenshot(named: "14-Settings-NoThemeTransfer")
     }
 
     // MARK: - Toolbox Real-Engine Paths (simulator-safe)
@@ -433,30 +338,6 @@ final class OsmiumUITests: XCTestCase {
         let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
         XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
 
-        // App Directory
-        let directoryRow = scrollToElement(identifier: "module.row.appDirectory", in: app, list: toolboxList)
-        XCTAssertTrue(directoryRow.exists)
-        directoryRow.tap()
-
-        let directoryDetail = app.descendants(matching: .any)["module.detail.appDirectory"].firstMatch
-        XCTAssertTrue(directoryDetail.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["apps.scan"].firstMatch.exists, "App Directory must expose a real catalog scan")
-        // Provider presence is not authorization: before any successful
-        // authorized operation the page must say access is required (no
-        // provider) or not yet verified (per-root grants pending a scan).
-        XCTAssertTrue(
-            app.descendants(matching: .any)["apps.authorizationRequired"].firstMatch.exists
-                || app.descendants(matching: .any)["apps.authorizationUnverified"].firstMatch.exists,
-            "App Directory must honestly report required or unverified container authorization"
-        )
-        XCTAssertFalse(
-            app.descendants(matching: .any)["apps.outcome.verified"].firstMatch.exists,
-            "No verified device result may be shown without authorization"
-        )
-        attachScreenshot(named: "13-Toolbox-AppDirectory")
-        navigateBack(in: app)
-        XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
-
         // Data & Backups
         let backupRow = scrollToElement(identifier: "module.row.dataBackup", in: app, list: toolboxList)
         XCTAssertTrue(backupRow.exists)
@@ -464,8 +345,11 @@ final class OsmiumUITests: XCTestCase {
 
         let backupDetail = app.descendants(matching: .any)["module.detail.dataBackup"].firstMatch
         XCTAssertTrue(backupDetail.waitForExistence(timeout: 5))
+        // Source selection lives in Restore mode; the page opens
+        // in Create mode, where chooseSource is intentionally hidden.
+        switchBackupToRestore(in: app)
         XCTAssertTrue(
-            app.buttons["backup.chooseSource"].firstMatch.exists,
+            app.buttons["backup.chooseSource"].firstMatch.waitForExistence(timeout: 5),
             "Data & Backups must open a real document importer"
         )
         // Provider presence is not authorization: before any successful
@@ -560,6 +444,7 @@ final class OsmiumUITests: XCTestCase {
         XCTAssertTrue(backupRow.exists)
         backupRow.tap()
 
+        switchBackupToRestore(in: app)
         let chooseSource = app.buttons["backup.chooseSource"].firstMatch
         XCTAssertTrue(chooseSource.waitForExistence(timeout: 5))
         chooseSource.tap()
@@ -575,6 +460,19 @@ final class OsmiumUITests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    @MainActor
+    private func switchBackupToRestore(in app: XCUIApplication) {
+        let restore = app.buttons.matching(
+            NSPredicate(
+                format: "label IN %@",
+                ["Restore From Backup", "从备份恢复"])
+        ).firstMatch
+        XCTAssertTrue(
+            restore.waitForExistence(timeout: 5),
+            "Backup operation picker should offer Restore")
+        restore.tap()
+    }
 
     @MainActor
     private func verifyModuleDetail(

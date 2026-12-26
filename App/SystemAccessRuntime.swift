@@ -294,12 +294,50 @@ final class SystemAccessRouteStore: @unchecked Sendable {
     ) {
         self.defaults = defaults
         self.key = key
+        var migratedDeadRoute = false
         if let raw = defaults.string(forKey: key), let stored = AccessRoute(rawValue: raw), stored.isSystemRoute {
-            selected = stored
+            // Migrate stored routes that are unavailable on this
+            // device (worse_query / container_manager): the picker
+            // no longer offers them, so keeping one as the applied
+            // route strands the user on a dead backend with a
+            // picker selection that matches no tag. hotd0g is the
+            // usable backend the draft already proposed.
+            if stored == .worseQuery || stored == .containerManager {
+                migratedDeadRoute = true
+                selected = .hotd0g
+                defaults.set(AccessRoute.hotd0g.rawValue, forKey: key)
+            } else {
+                selected = stored
+            }
         } else {
             selected = .auto
         }
         self.resetBackend = resetBackend
+        if migratedDeadRoute, defaults === UserDefaults.standard {
+            // Migration above rewrote a dead stored route: run
+            // the same invalidation a set() switch would, so no
+            // grant/probe verdict from the old backend survives.
+            // Only the real (standard-defaults) store touches
+            // global state, and the bridge reset keeps set()'s
+            // semaphore discipline instead of blocking init.
+            AncestorGrantCache.shared.removeAll()
+            TweakHandleCache.shared.clear()
+            PrivilegedProbeCache.shared.clear()
+            let reset = resetBackend
+            let backoffAtSwitch = OSMSystemAccessBackoffSnapshot()
+            DispatchQueue.global(qos: .utility).async {
+                guard AuthorizedSystemAccess.bridgeSemaphore
+                    .wait(timeout: .now() + 20) == .success else {
+                    // Skipped reset must not be silent: stale
+                    // backend state may outlive the route switch.
+                    SystemLogFile.appendLine(
+                        "route reset skipped: bridge busy >20s")
+                    return
+                }
+                reset(backoffAtSwitch)
+                AuthorizedSystemAccess.bridgeSemaphore.signal()
+            }
+        }
     }
 
     private let resetBackend: @Sendable (Date?) -> Void
@@ -312,6 +350,11 @@ final class SystemAccessRouteStore: @unchecked Sendable {
 
     func set(_ route: AccessRoute) {
         guard route.isSystemRoute else { return }
+        // Unoffered dead routes migrate to hotd0g here too: the
+        // picker can never display one thing while the backend
+        // runs another.
+        let route = (route == .worseQuery || route == .containerManager)
+            ? .hotd0g : route
         lock.lock()
         let changed = selected != route
         selected = route
@@ -341,7 +384,13 @@ final class SystemAccessRouteStore: @unchecked Sendable {
             let backoffAtSwitch = OSMSystemAccessBackoffSnapshot()
             DispatchQueue.global(qos: .utility).async {
                 guard AuthorizedSystemAccess.bridgeSemaphore
-                    .wait(timeout: .now() + 20) == .success else { return }
+                    .wait(timeout: .now() + 20) == .success else {
+                    // Skipped reset must not be silent: stale
+                    // backend state may outlive the route switch.
+                    SystemLogFile.appendLine(
+                        "route reset skipped: bridge busy >20s")
+                    return
+                }
                 reset(backoffAtSwitch)
                 AuthorizedSystemAccess.bridgeSemaphore.signal()
             }

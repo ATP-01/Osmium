@@ -34,6 +34,31 @@ enum SystemLogFile {
             to: url(documentsRootURL: documents))
     }
 
+    /// One O_APPEND line for events that must not vanish silently
+    /// (e.g. a skipped backend reset). Best-effort, never throws.
+    static func appendLine(_ line: String) {
+        guard let documents = defaultDocumentsURL else { return }
+        let url = url(documentsRootURL: documents)
+        let text = "[osmium] \(line)\n"
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        text.withCString { base in
+            var offset = 0
+            let total = strlen(base)
+            while offset < total {
+                let written = write(
+                    fd, base.advanced(by: offset), total - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                if written == 0 { break }
+                offset += written
+            }
+        }
+    }
+
     private static let headerLock = NSLock()
     // Guarded by headerLock on every access.
     private nonisolated(unsafe) static var headerWritten = false
@@ -275,6 +300,9 @@ struct SystemLogView: View {
     @State private var copied = false
     @State private var copiedGeneration = 0
     @State private var reloadGeneration = 0
+    /// Bumped only when new text is applied, so the representable
+    /// never consumes a generation on the pre-reload text.
+    @State private var textGeneration = 0
     @State private var isCopying = false
     @State private var isReloading = false
     @State private var reloadTask: Task<Void, Never>?
@@ -315,51 +343,42 @@ struct SystemLogView: View {
                             "settings.log.empty.message", comment: ""))
                 )
             } else {
-                ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if readFailed {
-                            // Partial scan: totalLines is only what
-                            // was read before the failure, not the
-                            // file's real total.
-                            Text("settings.log.copy.failed")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else if renderedLines < totalLines || byteTruncated {
-                            Text(
-                                String(
-                                    format: NSLocalizedString(
-                                        "settings.log.truncated_format",
-                                        comment: ""),
-                                    renderedLines, totalLines)
-                            )
+                VStack(alignment: .leading, spacing: 8) {
+                    if readFailed {
+                        Text("settings.log.copy.failed")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        }
-                        if let inlineFailure,
-                            !(readFailed && inlineFailureSource == .read) {
-                            Text(inlineFailure)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                        }
-                        Text(renderedText)
-                            .font(.caption2.monospaced())
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Color.clear
-                            .frame(height: 1)
-                            .id("settings.log.bottom")
+                            .padding(.horizontal, 12)
+                    } else if renderedLines < totalLines || byteTruncated {
+                        Text(
+                            String(
+                                format: NSLocalizedString(
+                                    "settings.log.truncated_format",
+                                    comment: ""),
+                                renderedLines, totalLines)
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
                     }
-                    .padding(12)
+                    if let inlineFailure,
+                        !(readFailed && inlineFailureSource == .read) {
+                        Text(inlineFailure)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 12)
+                    }
+                    // UITextView, not one giant SwiftUI Text: a
+                    // 3000-line selectable Text lays out as a blank
+                    // page on device (0.3.4 log page was white even
+                    // though the file had content).
+                    LogTextView(
+                        text: renderedText,
+                        generation: textGeneration)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("settings.log.text")
                 }
-                .accessibilityIdentifier("settings.log.text")
-                .onAppear {
-                    proxy.scrollTo("settings.log.bottom", anchor: .bottom)
-                }
-                .onChange(of: totalLines) { _, _ in
-                    proxy.scrollTo("settings.log.bottom", anchor: .bottom)
-                }
-                }
+                .padding(.top, 8)
             }
         }
         .navigationTitle("settings.log.title")
@@ -475,6 +494,7 @@ struct SystemLogView: View {
         isReloading = false
         fileExists = result.exists
         renderedText = result.text
+        textGeneration += 1
         totalLines = result.totalLines
         renderedLines = result.renderedLines
         byteTruncated = result.byteTruncated
@@ -583,5 +603,94 @@ struct SystemLogView: View {
                 "settings.log.clear.failed", comment: ""), source: .clear)
             startReload()
         }
+    }
+}
+
+
+/// Read-only selectable monospaced log surface. Scrolls to the
+/// bottom whenever new text arrives (tail view).
+private struct LogTextView: UIViewRepresentable {
+    let text: String
+    /// Reload generation from the owner: identity without ever
+    /// hashing/comparing the whole (multi-MB) string on the main
+    /// thread (`hashValue` is a full scan).
+    let generation: Int
+
+    final class Coordinator {
+        var lastGeneration = -1
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> TailScrollingTextView {
+        let view = TailScrollingTextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        view.textColor = .label
+        view.backgroundColor = .systemBackground
+        view.textContainerInset = UIEdgeInsets(
+            top: 8, left: 12, bottom: 8, right: 12)
+        view.alwaysBounceVertical = true
+        return view
+    }
+
+    /// Take every point SwiftUI offers: without this the
+    /// UITextView's intrinsic size collapses inside the VStack
+    /// and internal scrolling never engages.
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: TailScrollingTextView,
+        context: Context
+    ) -> CGSize? {
+        CGSize(
+            width: proposal.width.flatMap {
+                $0.isFinite && $0 > 0 ? $0 : nil
+            } ?? 320,
+            height: proposal.height.flatMap {
+                $0.isFinite && $0 > 0 ? $0 : nil
+            } ?? 400)
+    }
+
+    func updateUIView(_ view: TailScrollingTextView, context: Context) {
+        let coordinator = context.coordinator
+        guard coordinator.lastGeneration != generation else { return }
+        coordinator.lastGeneration = generation
+        view.text = text
+        view.scrollToTailWhenLaidOut()
+    }
+}
+
+/// UITextView that defers the tail scroll until it has real
+/// bounds: `updateUIView` can run before layout (zero bounds),
+/// where `layoutIfNeeded` + `scrollRangeToVisible` silently do
+/// nothing and the log opens at the top instead of the tail.
+private final class TailScrollingTextView: UITextView {
+    private var pendingTailScroll = false
+
+    func scrollToTailWhenLaidOut() {
+        pendingTailScroll = true
+        setNeedsLayout()
+        layoutIfNeeded()
+        performPendingTailScroll()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        performPendingTailScroll()
+    }
+
+    private func performPendingTailScroll() {
+        guard pendingTailScroll,
+              bounds.width > 0, bounds.height > 0
+        else { return }
+        pendingTailScroll = false
+        let nsText = text as NSString
+        guard nsText.length > 0 else { return }
+        // Whole composed character: a length-1 range at the end
+        // can split a surrogate pair / grapheme cluster.
+        let last = nsText.rangeOfComposedCharacterSequence(
+            at: nsText.length - 1)
+        scrollRangeToVisible(last)
     }
 }

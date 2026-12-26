@@ -121,8 +121,6 @@
 "files.inspector.actions" = "Actions";
 "files.kind.folder" = "Folder";
 "files.kind.file" = "File";
-"files.locations.title" = "Locations";
-"files.locations.subtitle" = "Every directory Osmium can open, including privileged system directories. Access is probed for real; a location is only called readable after a listing succeeds.";
 "files.locations.section.sandbox" = "App Sandbox";
 "files.locations.section.privileged" = "Privileged Directories";
 "files.locations.footer" = "Privileged access depends on the signing certificate. If every privileged location is unavailable, reinstall Osmium with a bundle ID that matches the certificate's application-identifier.";
@@ -264,6 +262,9 @@
 "recovery.status.clean" = "Verified";
 "recovery.status.recovered" = "Recovered";
 "recovery.status.blocked" = "Action Needed";
+"recovery.status.not_scanned" = "Not Scanned";
+"recovery.status.failed" = "Check Failed";
+"diagnostics.recovery_scan_failed" = "The recovery scan did not complete; transaction integrity is unverified.";
 "recovery.sheet.title" = "External Change Detected";
 "recovery.sheet.conflict" = "Digest Comparison";
 "recovery.sheet.before_sha" = "Expected Before";
@@ -310,16 +311,11 @@
 "settings.advanced.version_index" = "Version & Backup Index";
 "settings.version" = "Version";
 "settings.bundle_id" = "Bundle ID";
-"settings.license" = "License";
 
-"module.c1.apps" = "App Directory";
-"module.c1.apps.subtitle" = "Native and LiveContainer filtering preferences";
 "module.c2.data_backup" = "Data & Backups";
-"module.c2.data_backup.subtitle" = "Restore policies and local version history";
+"module.c2.data_backup.subtitle" = "Pick an app to back up or restore";
 "module.c3.cleaner" = "Cleaner";
-"module.c3.cleaner.subtitle" = "Clear app temp files and cache cleanup options";
-"module.c4.storage_analysis" = "Storage Analysis";
-"module.c4.storage_analysis.subtitle" = "Disk capacity, workspace usage, and large files";
+"module.c3.cleaner.subtitle" = "Scan and clean other apps’ caches";
 "module.d1.wallet" = "Wallet Cards";
 "module.d1.wallet.subtitle" = "Preview, replace and restore card artwork";
 "module.d2.mobilegestalt" = "MobileGestalt";
@@ -624,12 +620,12 @@
 "cleaner.section.device_scope" = "Device Cache Scan";
 "cleaner.section.results" = "Cache Candidates";
 "cleaner.section.selection" = "Selection";
-"cleaner.action.scan" = "Scan App Caches";
+"cleaner.action.scan" = "Scan";
 "cleaner.action.rescan" = "Rescan";
 "cleaner.action.cancel" = "Cancel";
 "cleaner.action.select_all" = "Select All Selectable";
 "cleaner.action.clear_selection" = "Clear Selection";
-"cleaner.action.apply" = "Apply";
+"cleaner.action.apply" = "Clean";
 "cleaner.confirm.message_format" = "This permanently deletes the contents of %lld selected cache entries (about %@). Items modified after the scan are kept.";
 "cleaner.confirm.delete" = "Delete";
 "cleaner.confirm.title" = "Delete selected caches?";
@@ -900,6 +896,7 @@
 "diagnostics.log.clear" = "Clear";
 "diagnostics.log.empty" = "No session log entries.";
 "diagnostics.log.footer" = "The log is capped at 1,200 lines and 512 KB. Pairing codes, tokens, identifiers, and private paths are redacted before storage or export.";
+"diagnostics.log.display_truncated" = "Showing the latest part of the log; Copy and Share include the full log.";
 "diagnostics.log.confirm_clear" = "Clear the current session log?";
 "diagnostics.log.copied" = "Redacted log copied.";
 "diagnostics.log.copy_failed" = "The pasteboard contents did not match the redacted log.";
@@ -997,8 +994,8 @@
 /* Settings Transfer Modules */
 "module.e5.theme_library" = "Local Themes";
 "module.e5.theme_library.subtitle" = "Install, verify, export and restore .wqtheme packages";
-"module.e6.config_transfer" = "Configuration Transfer";
-"module.e6.config_transfer.subtitle" = "Inspect, preview, migrate and export portable settings";
+"module.e6.config_transfer" = "Configuration Export";
+"module.e6.config_transfer.subtitle" = "Export your Osmium configuration";
 
 "settings.section.transfer" = "Themes & Configuration Transfer";
 "settings.footer.preferences" = "Changes stay on this page until you tap Apply. Apply writes the values and rereads them before reporting success.";
@@ -2053,3 +2050,12 @@
 "home.access.unverified.message" = "The check was interrupted before every area answered, so this is not a verdict on your signing certificate. Run the check again.";
 
 "settings.recovery.blocked_format" = "%lld interrupted transaction(s) need manual resolution.";
+
+/* 0.3.5 */
+"cleaner.scanning" = "Scanning app caches…";
+"home.respring.title" = "Restart SpringBoard";
+"home.respring.subtitle" = "Home Screen goes black briefly and reloads; no logout, no reboot";
+"home.respring.confirm.title" = "Restart SpringBoard?";
+"home.respring.confirm.message" = "The Home Screen will go black briefly and reload; unsaved work may be lost.";
+"home.respring.failed" = "Restart failed: the system ignored the request (this install may lack the required entitlement).";
+"home.respring.unavailable" = "Restart unavailable: the system service for respring is not reachable from this install.";

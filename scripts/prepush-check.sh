@@ -153,6 +153,23 @@ if mismatch:
 if not (only_en or only_zh or mismatch or en_dupes or zh_dupes):
     print("OK: localization parity, no duplicates, specifiers match")
 
+# Every shipped language pack must match en exactly too.
+for path in sorted(glob.glob("Resources/*.lproj/Localizable.strings")):
+    if path in ("Resources/en.lproj/Localizable.strings",
+                "Resources/zh-Hans.lproj/Localizable.strings"):
+        continue
+    pack, pack_dupes = load_strings(path)
+    missing = sorted(set(en) - set(pack))
+    extra = sorted(set(pack) - set(en))
+    pack_mismatch = [k for k in set(en) & set(pack)
+                     if specifiers(en[k]) != specifiers(pack[k])]
+    print(f"{path}: {len(pack)} keys")
+    if pack_dupes or missing or extra or pack_mismatch:
+        fail = True
+        print(f"FAIL: {path} dupes={pack_dupes[:5]} "
+              f"missing={missing[:5]} extra={extra[:5]} "
+              f"specifier mismatch={pack_mismatch[:5]}")
+
 # --- accessibility identifiers ---------------------------------------------
 # Positive references must resolve to app code. An identifier that only ever
 # appears inside XCTAssertFalse(...) is a deliberate "must be absent" check

@@ -39,10 +39,8 @@ public enum ModuleDestination: String, CaseIterable, Hashable, Sendable {
     case launchKeypads
 
     // Toolbox
-    case appDirectory
     case dataBackup
     case cleaner
-    case storageAnalysis
     case mobileGestalt
     case systemTweaks
     case camera

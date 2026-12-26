@@ -8,7 +8,6 @@ public struct SettingsTabView: View {
     private let router: AppRouter
 
     @State private var preferences: SettingsPreferencesViewModel
-    @State private var isScanning = false
 
     public init(container: AppContainer, router: AppRouter) {
         self.container = container
@@ -21,13 +20,24 @@ public struct SettingsTabView: View {
     }
 
     private var appVersionString: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.3"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "5"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.5"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "7"
         return "\(short) (\(build))"
     }
 
     private var bundleIdentifierString: String {
         Bundle.main.bundleIdentifier ?? "atp01.osmium"
+    }
+
+    /// The localization actually in effect, in its own name
+    /// (e.g. 简体中文 / Español), so the row never hides which
+    /// language pack is active. Falls back to the raw identifier.
+    private var currentLanguageName: String {
+        guard let identifier = Bundle.main.preferredLocalizations.first
+        else { return "" }
+        let locale = Locale(identifier: identifier)
+        return locale.localizedString(forIdentifier: identifier)
+            ?? identifier
     }
 
     public var body: some View {
@@ -95,7 +105,8 @@ public struct SettingsTabView: View {
                     ModuleRow(
                         "settings.language",
                         systemImage: "globe",
-                        tint: .blue
+                        tint: .blue,
+                        trailingText: currentLanguageName
                     )
                 }
                 .buttonStyle(.plain)
@@ -106,28 +117,6 @@ public struct SettingsTabView: View {
                 Text("settings.footer.preferences")
             }
             .disabled(preferences.isApplying)
-
-            Section("settings.section.transfer") {
-                NavigationLink(value: AppRoute.module(.themeLibrary)) {
-                    ModuleRow(
-                        "module.e5.theme_library",
-                        subtitle: "module.e5.theme_library.subtitle",
-                        systemImage: "paintbrush.pointed.fill",
-                        tint: .pink
-                    )
-                }
-                .accessibilityIdentifier("module.row.themeLibrary")
-
-                NavigationLink(value: AppRoute.module(.configTransfer)) {
-                    ModuleRow(
-                        "module.e6.config_transfer",
-                        subtitle: "module.e6.config_transfer.subtitle",
-                        systemImage: "arrow.left.arrow.right.square.fill",
-                        tint: .teal
-                    )
-                }
-                .accessibilityIdentifier("module.row.configTransfer")
-            }
 
             Section("settings.section.system_extensions") {
                 NavigationLink(value: AppRoute.module(.systemAccess)) {
@@ -162,16 +151,6 @@ public struct SettingsTabView: View {
             }
 
             Section("settings.section.advanced_diagnostics") {
-                NavigationLink(value: AppRoute.taskCenter) {
-                    ModuleRow(
-                        "settings.advanced.task_log",
-                        systemImage: "list.bullet.rectangle",
-                        tint: .orange,
-                        trailingText: "\(container.tasks.count)"
-                    )
-                }
-                .accessibilityIdentifier("settings.row.taskCenter")
-
                 NavigationLink(value: AppRoute.systemLog) {
                     ModuleRow(
                         "settings.log.title",
@@ -182,67 +161,6 @@ public struct SettingsTabView: View {
                 }
                 .accessibilityIdentifier("settings.row.systemLog")
 
-                NavigationLink(value: AppRoute.versionLibrary(assetID: nil)) {
-                    ModuleRow(
-                        "settings.advanced.version_index",
-                        systemImage: "clock.arrow.circlepath",
-                        tint: .green,
-                        trailingText: "\(container.versions.count)"
-                    )
-                }
-                .accessibilityIdentifier("settings.row.versionLibrary")
-
-                NavigationLink(value: AppRoute.writeValidationWorkspace) {
-                    ModuleRow(
-                        "write_validation.title",
-                        systemImage: "checkmark.shield",
-                        tint: .accentColor,
-                        trailingText: "\(container.validationFiles.count)"
-                    )
-                }
-                .accessibilityIdentifier("settings.row.writeValidation")
-
-                Button {
-                    Task {
-                        isScanning = true
-                        await container.runRecoveryScan()
-                        isScanning = false
-                    }
-                } label: {
-                    HStack {
-                        ModuleRow(
-                            "recovery.action.scan",
-                            systemImage: "arrow.triangle.2.circlepath.circle",
-                            tint: .accentColor
-                        )
-                        if isScanning {
-                            ProgressView()
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(isScanning)
-
-                // The scan outcome belongs on the page where it was
-                // tapped, not only on Home.
-                ForEach(container.displayErrorMessages, id: \.self) { error in
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .accessibilityIdentifier("settings.recoveryScanError")
-                }
-                if !container.blockedJournals.isEmpty {
-                    Label(
-                        String(
-                            format: NSLocalizedString("settings.recovery.blocked_format", comment: ""),
-                            container.blockedJournals.count
-                        ),
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-                    .accessibilityIdentifier("settings.recoveryBlocked")
-                }
             }
 
             Section("settings.section.about") {
@@ -257,7 +175,6 @@ public struct SettingsTabView: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
-                LabeledContent("settings.license", value: "GPLv3")
             }
         }
         .listStyle(.insetGrouped)

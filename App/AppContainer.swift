@@ -389,10 +389,15 @@ public final class AppContainer {
         }
     }
 
-    public func runRecoveryScan() async {
+    /// True only when the scan actually completed; callers must
+    /// not report a clean recovery state on a swallowed failure.
+    @discardableResult
+    public func runRecoveryScan() async -> Bool {
+        var completed = false
         do {
             let report = try await recoveryUseCase.scanAndRecover()
             lastRecoveryReport = report
+            completed = true
             if lastErrorSource == .recovery {
                 lastErrorMessage = nil; lastErrorSource = nil
             }
@@ -402,6 +407,7 @@ public final class AppContainer {
             lastErrorSource = .recovery
         }
         await refreshAll()
+        return completed
     }
 
     public func refreshStorageUsage() async {

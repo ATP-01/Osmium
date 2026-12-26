@@ -7,14 +7,18 @@ options:
   knownRegions:
     - en
     - zh-Hans
+    - zh-Hant
+    - es
+    - ja
+    - ko
   createIntermediateGroups: true
   defaultConfig: Release
 
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.3.4"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "0.3.5"
+    CURRENT_PROJECT_VERSION: "7"
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEVELOPMENT_TEAM: ""

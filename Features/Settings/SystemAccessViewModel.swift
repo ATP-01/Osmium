@@ -45,12 +45,35 @@ final class SystemAccessViewModel {
         self.routes = routes
         self.hasActiveTasks = hasActiveTasks
         let current = routes.route
-        draftRoute = current
         appliedRoute = current
+        // A stored route that is unavailable on this device
+        // (worse_query / container_manager) is not offered any
+        // more; draft the usable backend so Apply can fix it.
+        // (The store also migrates such values on load; this
+        // covers a route set programmatically after load.)
+        draftRoute = Self.offeredRoute(current)
         refreshStatus()
     }
 
     var dirty: Bool { draftRoute != appliedRoute }
+
+    /// Applied route as stored. Auto's backend is resolved by
+    /// the bridge per acquisition, so naming one here would be
+    /// a guess that can contradict the real backend.
+    var appliedRouteDisplay: String {
+        appliedRoute == .auto
+            ? NSLocalizedString(
+                "system_access.strategy.auto", comment: "")
+            : appliedRoute.displayName
+    }
+
+    /// Re-read the store: the route may have changed outside
+    /// this page while the view model lived on.
+    func refreshAppliedRoute() {
+        let wasDirty = dirty
+        appliedRoute = routes.route
+        if !wasDirty { draftRoute = Self.offeredRoute(appliedRoute) }
+    }
     var canApply: Bool { dirty && !isProbing }
 
     func applyRoute() {
@@ -69,8 +92,17 @@ final class SystemAccessViewModel {
         message = NSLocalizedString("system_access.route_saved", comment: "")
     }
 
+    /// Routes the picker actually offers; anything else drafts
+    /// as hotd0g so the picker selection always matches a tag.
+    static func offeredRoute(_ route: AccessRoute) -> AccessRoute {
+        (route == .auto || route == .hotd0g) ? route : .hotd0g
+    }
+
     func discardRouteChange() {
-        draftRoute = appliedRoute
+        // Never draft an unoffered route back into the picker:
+        // its selection would match no tag and Apply (dirty-only)
+        // could not fix it.
+        draftRoute = Self.offeredRoute(appliedRoute)
         errorMessage = nil
         message = nil
     }

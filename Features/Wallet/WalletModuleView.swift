@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct WalletModuleView: View {
     private struct Selection: Identifiable {
