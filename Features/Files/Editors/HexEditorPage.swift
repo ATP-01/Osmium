@@ -285,10 +285,16 @@ public struct HexEditorPage: View {
     }
 
     private func syncHandle() {
+        let model = model
         handle.register(
             pageKey: Self.pageKey,
             apply: { await model.apply() },
-            discard: { await model.discard() }
+            discard: { await model.discard() },
+            state: {
+                (isDirty: model.controller.isDirty,
+                 isApplying: model.controller.isApplying,
+                 canApply: model.controller.canApply)
+            }
         )
         handle.update(
             isDirty: model.controller.isDirty,

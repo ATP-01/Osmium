@@ -6,6 +6,8 @@ import UIKit
 public struct FileViewerView: View {
     private let container: AppContainer
     private let router: AppRouter
+    private let owningTab: AppTab
+    private let route: AppRoute
 
     @State private var model: FileViewerModel
     @State private var showClosePrompt = false
@@ -19,17 +21,30 @@ public struct FileViewerView: View {
         location: EditorFileLocation,
         requestedMode: EditorOpenMode,
         container: AppContainer,
-        router: AppRouter
+        router: AppRouter,
+        owningTab: AppTab = .home,
+        owningRoute: AppRoute? = nil
     ) {
         self.container = container
         self.router = router
+        self.owningTab = owningTab
+        // Close must pop the route actually on the stack: via
+        // .fileEditor the top is not .fileViewer, and pop(ifTop:)
+        // against a synthesized route would no-op forever (stage 10).
+        self.route = owningRoute ?? .fileViewer(location: location, mode: requestedMode)
+        // Model cached in the router: view-identity teardown (tab
+        // switch, sidebar, size-class change) must not destroy a
+        // memory-only draft (stage 13).
+        let route = self.route
         self._model = State(
-            initialValue: FileViewerModel(
-                location: location,
-                requestedMode: requestedMode,
-                services: container.editorServices,
-                resolver: EditorFileResolver(service: container.documentFileService)
-            )
+            initialValue: router.editorModel(tab: owningTab, route: route) {
+                FileViewerModel(
+                    location: location,
+                    requestedMode: requestedMode,
+                    services: container.editorServices,
+                    resolver: EditorFileResolver(service: container.documentFileService)
+                )
+            }
         )
     }
 
@@ -37,9 +52,26 @@ public struct FileViewerView: View {
         content
             .navigationTitle(model.fileName)
             .navigationBarTitleDisplayMode(.inline)
-            .navigationBarBackButtonHidden(model.handle.isDirty)
+            .navigationBarBackButtonHidden(model.handle.isDirty || model.handle.isApplying)
+            .background(InteractivePopGate(blocked: model.handle.isDirty || model.handle.isApplying))
             .toolbar { toolbarContent }
             .task { await model.load() }
+            .onAppear { syncVeto() }
+            .onChange(of: model.handle.isDirty) { _, _ in syncVeto() }
+            .onChange(of: model.handle.isApplying) { _, _ in syncVeto() }
+            .onDisappear {
+                // Tab switch / layout teardown while dirty: keep the
+                // veto and the cached model. Only a clean editor, or
+                // one whose route already left the stack, releases.
+                if model.handle.isDirty || model.handle.isApplying {
+                    if router.path(for: owningTab).contains(route) {
+                        syncVeto()
+                        return
+                    }
+                }
+                router.dirtyEditorTokens[owningTab]?.remove(model.vetoToken)
+                router.releaseEditorModel(tab: owningTab, route: route)
+            }
             .confirmationDialog(
                 "editor.close.title",
                 isPresented: $showClosePrompt,
@@ -52,12 +84,17 @@ public struct FileViewerView: View {
                     let switchTarget = pendingMode
                     pendingMode = nil
                     Task {
+                        // Apply in flight: discard would no-op and the
+                        // write would still land — never close/pop as
+                        // if discarded (stage 14).
+                        guard !model.handle.isApplying else { return }
                         await model.handle.performDiscard()
+                        guard !model.handle.isDirty else { return }
                         if let switchTarget {
                             model.requestMode(switchTarget)
                         } else {
                             await model.close()
-                            router.popCurrent()
+                            router.pop(in: owningTab, ifTop: route)
                         }
                     }
                 }
@@ -263,6 +300,7 @@ public struct FileViewerView: View {
 
             if model.handle.isDirty {
                 Button("common.close") { requestClose() }
+                    .disabled(model.handle.isApplying)
                     .accessibilityIdentifier("files.editor.closeButton")
             }
         }
@@ -382,8 +420,9 @@ public struct FileViewerView: View {
     /// A dirty page keeps its edits until the user chooses: the system back button is
     /// hidden, and the explicit Close action asks for discard or keep editing.
     private func requestClose() {
+        guard !model.handle.isApplying else { return }
         guard model.handle.isDirty else {
-            router.popCurrent()
+            router.pop(in: owningTab, ifTop: route)
             return
         }
         pendingMode = nil
@@ -391,6 +430,7 @@ public struct FileViewerView: View {
     }
 
     private func requestMode(_ mode: EditorOpenMode) {
+        guard !model.handle.isApplying else { return }
         guard model.activeMode != mode else { return }
         if model.handle.isDirty {
             pendingMode = mode
@@ -426,6 +466,55 @@ private struct StagedQuickLookPage: View {
             } catch {
                 failure = error.localizedDescription
             }
+        }
+    }
+}
+
+
+extension FileViewerView {
+    fileprivate func syncVeto() {
+        router.adoptEditorModel(tab: owningTab, route: route, model: model)
+        if model.handle.isDirty || model.handle.isApplying {
+            router.dirtyEditorTokens[owningTab, default: []].insert(model.vetoToken)
+        } else {
+            router.dirtyEditorTokens[owningTab]?.remove(model.vetoToken)
+        }
+    }
+}
+
+/// Hiding the back button does not stop the edge-swipe pop, which
+/// would silently discard a dirty draft (stage 13).
+private struct InteractivePopGate: UIViewControllerRepresentable {
+    let blocked: Bool
+
+    final class GateController: UIViewController {
+        var blocked = false
+        // Only the visible (top) editor drives the recognizer:
+        // a covered dirty editor must not disable swipe-pop of a
+        // clean editor above it (stage 19).
+        var isVisible = false
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            isVisible = true
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = !blocked
+        }
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            isVisible = false
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+        }
+    }
+
+    func makeUIViewController(context: Context) -> GateController {
+        let controller = GateController()
+        controller.blocked = blocked
+        return controller
+    }
+
+    func updateUIViewController(_ controller: GateController, context: Context) {
+        controller.blocked = blocked
+        if controller.isVisible, controller.viewIfLoaded?.window != nil {
+            controller.navigationController?.interactivePopGestureRecognizer?.isEnabled = !blocked
         }
     }
 }

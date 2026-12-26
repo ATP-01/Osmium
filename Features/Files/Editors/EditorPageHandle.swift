@@ -14,6 +14,10 @@ public final class EditorPageHandle {
 
     private var applyAction: (@MainActor () async -> Void)?
     private var discardAction: (@MainActor () async -> Void)?
+    /// Live draft state from the owning page. Apply/discard refresh
+    /// from this synchronously: the page's onChange sync may not
+    /// have run yet when the close guard reads isDirty (stage 15).
+    private var stateProvider: (@MainActor () -> (isDirty: Bool, isApplying: Bool, canApply: Bool))?
 
     public init() {}
 
@@ -22,10 +26,12 @@ public final class EditorPageHandle {
     public func register(
         pageKey: String,
         apply: @escaping @MainActor () async -> Void,
-        discard: @escaping @MainActor () async -> Void
+        discard: @escaping @MainActor () async -> Void,
+        state: (@MainActor () -> (isDirty: Bool, isApplying: Bool, canApply: Bool))? = nil
     ) {
         applyAction = apply
         discardAction = discard
+        stateProvider = state
         registeredPageKey = pageKey
     }
 
@@ -35,15 +41,22 @@ public final class EditorPageHandle {
         guard registeredPageKey == pageKey else { return }
         applyAction = nil
         discardAction = nil
+        stateProvider = nil
         registeredPageKey = nil
-        isDirty = false
-        isApplying = false
+        // isDirty/isApplying deliberately survive: a tab switch
+        // disappears the page while the draft lives in the cached
+        // model, and clearing them here dropped the dirty veto so
+        // another tab could replace the stack and destroy the
+        // draft (stage 15). Reappear syncHandle overwrites with
+        // controller truth; unregisterAll (close/mode switch after
+        // discard) still resets.
         canApply = false
     }
 
     public func unregisterAll() {
         applyAction = nil
         discardAction = nil
+        stateProvider = nil
         registeredPageKey = nil
         isDirty = false
         isApplying = false
@@ -58,12 +71,22 @@ public final class EditorPageHandle {
 
     /// Runs the page's real commit. Duplicate submissions are refused while one is running.
     public func performApply() async {
+        refreshFromProvider()
         guard isDirty, canApply, !isApplying, let applyAction else { return }
         await applyAction()
+        refreshFromProvider()
     }
 
     public func performDiscard() async {
+        refreshFromProvider()
         guard isDirty, !isApplying, let discardAction else { return }
         await discardAction()
+        refreshFromProvider()
+    }
+
+    private func refreshFromProvider() {
+        guard let stateProvider else { return }
+        let state = stateProvider()
+        update(isDirty: state.isDirty, isApplying: state.isApplying, canApply: state.canApply)
     }
 }
