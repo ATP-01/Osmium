@@ -160,6 +160,11 @@ final class WalletEditorModel {
                 }
             }
             items = loaded
+            // No read-evidence recording here: readCard carries no
+            // root-origin proof, so a fixture/non-device store
+            // could mint "read verified" for the banner. The
+            // module scan (real device, non-empty) and the banner
+            // probe already recorded it before the editor opens.
         } catch is CancellationError {
             // Navigation cancelled the work; not a failure.
             return
@@ -316,6 +321,11 @@ final class WalletEditorModel {
         #if targetEnvironment(simulator)
         results[id] = .nonDevice
         #else
+        if device {
+            // Receipt only issues after write + readback on the
+            // real device Passes root: write is now verified.
+            WalletAccessEvidence.recordWriteVerified()
+        }
         results[id] = device ? .verified(message) : .nonDevice
         #endif
     }

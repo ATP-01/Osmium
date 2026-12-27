@@ -158,6 +158,7 @@
 "files.privileged.create_in" = "Crear en";
 
 "home.access.checking" = "Comprobando el acceso privilegiado…";
+"home.access.previously_verified" = "Verificado antes (sin volver a comprobar): ";
 "home.access.granted" = "Las áreas principales dentro del alcance del exploit son utilizables (%@)";
 "home.access.not_granted.title" = "Acceso privilegiado no concedido";
 "home.access.not_granted.message" = "Osmium no pudo obtener acceso al sistema. Reinstala/firma la app usando el Bundle ID del certificado como Bundle ID de la app y vuelve a comprobarlo.";
@@ -576,6 +577,7 @@
 "backup.history.reason" = "Motivo";
 "backup.history.size" = "Tamaño";
 "backup.history.changing" = "Tomada mientras el origen cambiaba";
+"backup.history.skipped_specials_format" = "Archivos especiales omitidos al crear la copia: %d";
 "backup.journal.active" = "Hay un registro de restauración interrumpida. Recupéralo antes de iniciar una nueva restauración.";
 "backup.journal.none" = "Sin registro de restauración interrumpida.";
 "backup.recovery.result" = "Resultado de recuperación";
@@ -589,6 +591,7 @@
 "backup.plan.purge_parts" = "Partes para purgar";
 "backup.plan.no_purge" = "Ninguna";
 "backup.plan.groups" = "App Groups";
+"backup.plan.groups_dropped" = "Grupos de apps no restaurados (sin contenedor de destino)";
 "backup.plan.protected" = "Entradas protegidas";
 "backup.plan.safety" = "Copia de seguridad";
 "backup.plan.safety_keep" = "Conservada tras el éxito";
@@ -602,13 +605,19 @@
 "backup.plan.stale" = "La configuración cambió después de generar este plan. Previsualiza el plan de nuevo antes de aplicarlo.";
 "backup.staged.title" = "Importación preparada";
 "backup.staged.parts" = "Partes verificadas";
-"backup.staged.symlinks" = "Enlaces simbólicos omitidos";
+"backup.staged.symlinks" = "Entradas omitidas";
 "backup.staged.warnings" = "Advertencias";
 "backup.staged.footer" = "Una importación preparada no es una restauración. Nada en el dispositivo ha cambiado.";
 "backup.result.staged_format" = "Preparada y reverificada(s) %d parte(s): %@. No se cambió ningún dato del dispositivo.";
 "backup.result.exported_format" = "Exportadas y releídas %d entradas de archivo (%@).";
+"backup.result.exported_groups_omitted_format" = "Los datos de App Group no se incluyeron en este archivo: %@.";
+"backup.result.exported_skipped_format" = "%d entradas preparadas se omitieron durante la importación y no están en este archivo.";
+"backup.result.exported_parts_omitted_format" = "Las partes declaradas no se prepararon y no están en este archivo: %@.";
+"backup.result.exported_ignored_format" = "Las entradas ignoradas no están en este archivo: %@.";
+"backup.result.exported_keychain_omitted" = "Los elementos del llavero no están en este archivo.";
 "backup.result.planned_format" = "Plan listo. Restaurar %@; purgar %@. No se ha escrito nada.";
 "backup.result.created_format" = "Copia %@ creada y revalidada (%@).";
+"backup.result.created_skipped_specials_format" = "%d archivo(s) especial(es) no se pudieron respaldar.";
 "backup.result.restored_format" = "Restaurado y reverificado: %@. Purgado: %@.";
 "backup.result.partial_format" = "Verificado parcialmente. Releído %@; sin verificar %@. Revisa antes de reintentar.";
 
@@ -2057,5 +2066,53 @@
 "home.respring.subtitle" = "Recargar la pantalla de inicio (respring)";
 "home.respring.confirm.title" = "¿Reiniciar SpringBoard?";
 "home.respring.confirm.message" = "La pantalla de inicio se pondrá negra brevemente y se recargará; el trabajo sin guardar puede perderse.";
-"home.respring.failed" = "El reinicio falló: el sistema ignoró la solicitud (esta instalación puede carecer del entitlement requerido).";
-"home.respring.unavailable" = "Reinicio no disponible: el servicio del sistema para reiniciar SpringBoard no es accesible desde esta instalación.";
+"home.respring.running.title" = "Reiniciando SpringBoard…";
+"home.respring.running.message" = "El dispositivo puede volver brevemente a la pantalla de bloqueo.";
+"home.respring.timeout.title" = "El reinicio no se completó.";
+"home.respring.timeout.message" = "Esta versión del sistema puede no admitir la técnica. Puedes cerrar esta pantalla e intentar un reinicio manual más tarde.";
+"home.access.wallet.write_unverified" = "Wallet Passes: lectura verificada · escritura sin verificar";
+"files.locations.probe.readable_write_unverified" = "Legible · escritura sin verificar";
+
+/* Gemini R1 residuals: appearance/wallet errors + cleaner notes/failures */
+"appearance.error.container_unreadable_format" = "No se pudo leer el directorio del contenedor de %@.";
+"appearance.error.no_verified_container_format" = "No se encontró ningún contenedor de datos verificado para %@.";
+"appearance.error.unsupported_custom_location_format" = "Ubicación personalizada del sistema no compatible: %@";
+"appearance.error.bridge_busy" = "Puente ocupado: hay otra adquisición en curso.";
+"wallet.error.not_real_cards_directory" = "SystemAccess no abrió el directorio real de tarjetas de Wallet.";
+"cleaner.note.app_data_lease_ended" = "La concesión de App Data terminó durante el escaneo; los contenedores restantes no se comprobaron";
+"cleaner.note.livecontainer_guests_unchecked" = "LiveContainer está instalado; las cachés de las apps invitadas no se comprobaron";
+"cleaner.note.custom_targets_unmatched_format" = "%lld objetivo(s) personalizado(s) no coincidieron con ningún contenedor enumerado";
+"cleaner.note.rescan_skipped_cancelled" = "Reescaneo omitido tras cancelar la limpieza";
+"cleaner.note.rescan_failed_format" = "El reescaneo falló: %@";
+"cleaner.note.containers_listed_identity_unreadable_format" = "App Data: %lld contenedores enumerados, %lld con identidad ilegible";
+"cleaner.note.custom_target_skipped_invalid_format" = "Se omitió el objetivo personalizado no válido %@ de %@";
+"cleaner.note.root_unavailable_format" = "%@ (%@) no disponible: %@";
+"cleaner.note.access_denied" = "acceso denegado";
+"cleaner.failure.crash_log_lease_unavailable" = "Concesión de registros de fallos no disponible";
+"cleaner.failure.app_data_lease_unavailable" = "Concesión de App Data no disponible";
+"cleaner.failure.container_not_uuid" = "El nombre del contenedor no es un UUID";
+"cleaner.failure.target_not_cleanable" = "El objetivo no es un directorio de caché limpiable";
+"cleaner.failure.custom_target_invalid" = "Los metadatos del objetivo personalizado no son válidos";
+"cleaner.failure.custom_target_removed_format" = "El objetivo personalizado %@ se eliminó después del escaneo";
+"cleaner.failure.limited_access" = "La entrada tuvo acceso limitado durante el escaneo";
+"cleaner.failure.target_identity_unknown" = "Identidad del objetivo desconocida";
+"cleaner.failure.failed_to_remove_item" = "No se pudo eliminar el elemento";
+"cleaner.failure.modified_after_scan_format" = "%lld elemento(s) modificado(s) después del escaneo se conservaron";
+"cleaner.failure.lease_no_descriptor_access" = "La concesión no admite acceso por descriptor";
+"cleaner.failure.cannot_open_format" = "No se puede abrir %@: %@";
+"cleaner.failure.cannot_open_parent_format" = "No se puede abrir el directorio padre de %@: %@";
+"cleaner.failure.cannot_stat_format" = "No se puede obtener información de %@";
+"cleaner.failure.cannot_unlink_format" = "No se puede eliminar %@: %@";
+"files.create.readback_unconfirmed" = "Se creó, pero la relectura no lo confirmó. Actualiza para comprobarlo.";
+
+/* Gate stage 16: plain-path cleaner failures */
+"cleaner.failure.crash_target_invalid" = "Los metadatos del objetivo de registros de fallos no son válidos";
+"cleaner.failure.crash_target_not_in_grant" = "El objetivo de registros de fallos no está en la concesión actual";
+"cleaner.failure.unsafe_symlink_ancestry_format" = "%@ tiene una ascendencia de enlaces simbólicos insegura";
+"cleaner.failure.missing_container_identity" = "Falta la identidad del contenedor";
+"cleaner.failure.container_changed" = "El contenedor cambió en el disco desde el escaneo";
+"cleaner.failure.target_list_incomplete" = "La lista de objetivos de caché de la app está incompleta";
+"cleaner.failure.target_ancestry_failed_format" = "La ruta objetivo %@ no superó la comprobación de seguridad de ascendencia del contenedor";
+"cleaner.failure.target_no_longer_accessible_format" = "%@ ya no es accesible";
+"cleaner.failure.target_appeared_format" = "%@ apareció después del escaneo";
+"cleaner.failure.target_changed_identity_format" = "%@ cambió de identidad después del escaneo";

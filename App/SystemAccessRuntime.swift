@@ -10,7 +10,8 @@ enum ContainerIdentity {
     static func identifier(atContainerPath path: String) -> String? {
         let metadata = (path as NSString).appendingPathComponent(
             ".com.apple.mobile_container_manager.metadata.plist")
-        if let plist = NSDictionary(contentsOfFile: metadata) as? [String: Any],
+        // Bounded read (stage 33, see InstanceResolver).
+        if let plist = AppPathSafety.readPlistDictionary(atPath: metadata),
            let identifier = plist["MCMMetadataIdentifier"] as? String,
            !identifier.isEmpty {
             return identifier
@@ -54,10 +55,40 @@ enum ContainerIdentity {
         else { return ([:], true, false, 0) }
         var result: [String: URL] = [:]
         var unreadableCount = 0
-        for name in names {
+        // Sorted + case-folded dedupe (stage 52): bundle/group
+        // identifiers are case-insensitive in practice, so two
+        // containers claiming case-variant spellings of one
+        // identifier are one identity — the exact dictionary
+        // kept both (duplicate installed-app rows, and which
+        // container a folded lookup meant depended on listing
+        // order overwriting).
+        // Stage 53: first-in-sorted-order winning is still an
+        // arbitrary pick between two containers claiming one
+        // identity (a stale/forged PosterBoard/Phone/group
+        // container sorted first received the write, and the
+        // readback inside that same wrong container verified
+        // it). An ambiguous identity resolves to neither:
+        // excluded from the map and counted unreadable, so
+        // appearance/media lookups fail honestly instead of
+        // writing into a guessed container.
+        var ambiguous = Set<String>()
+        for name in names.sorted() {
             let container = (root as NSString).appendingPathComponent(name)
             if let identifier = identifier(atContainerPath: container) {
-                result[identifier] = URL(fileURLWithPath: container, isDirectory: true)
+                let folded = identifier.lowercased()
+                if ambiguous.contains(folded) {
+                    unreadableCount += 1
+                } else if let existing = result.keys.first(where: {
+                    $0.lowercased() == folded
+                }) {
+                    result.removeValue(forKey: existing)
+                    ambiguous.insert(folded)
+                    unreadableCount += 1
+                } else {
+                    result[identifier] = URL(
+                        fileURLWithPath: container,
+                        isDirectory: true)
+                }
             } else {
                 // Only directories can be containers; a stray file
                 // must not turn a benign absence into an auth error.
@@ -73,6 +104,22 @@ enum ContainerIdentity {
             }
         }
         return (result, false, unreadableCount > 0 && result.isEmpty, unreadableCount)
+    }
+
+    /// Case-folded identifier lookup (stage 52): the metadata
+    /// spelling can differ in case from the identifier an
+    /// engine names (PosterBoard, Phone, an app group), and
+    /// the exact dictionary lookup read that container as
+    /// absent/unavailable. Exact key first, then the folded
+    /// match in sorted-key order for determinism.
+    static func container(
+        in containers: [String: URL],
+        forIdentifier identifier: String
+    ) -> URL? {
+        if let exact = containers[identifier] { return exact }
+        return containers.keys.sorted().first {
+            $0.lowercased() == identifier.lowercased()
+        }.flatMap { containers[$0] }
     }
 }
 
@@ -138,18 +185,24 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
                     // A listing/identity failure is a permission
                     // shape, never a benign never-used empty state.
                     if scan.listingFailed || scan.identitiesUnreadable {
-                        throw AppearanceError.authorizationFailed(
-                            "Container directory could not be read for \(identifier).")
+                        throw AppearanceError.authorizationFailed(String(
+                            format: NSLocalizedString(
+                                "appearance.error.container_unreadable_format", comment: ""),
+                            identifier))
                     }
-                    guard let container = scan.containers[identifier]
+                    guard let container = ContainerIdentity.container(
+                        in: scan.containers,
+                        forIdentifier: identifier)
                     else {
                         // Partial unreadability: the target container
                         // may exist with an unreadable identity.
                         // Absence is only proven when every child
                         // identity was read.
                         if scan.unreadableCount > 0 {
-                            throw AppearanceError.authorizationFailed(
-                                "Container directory could not be read for \(identifier).")
+                            throw AppearanceError.authorizationFailed(String(
+                                format: NSLocalizedString(
+                                    "appearance.error.container_unreadable_format", comment: ""),
+                                identifier))
                         }
                         // No CarPlayWallpaper container at all means
                         // CarPlay wallpapers were never used: an
@@ -159,8 +212,10 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
                         if location == .carPlayWallpaperCache {
                             throw AppearanceError.carPlayCacheNotFound
                         }
-                        throw AppearanceError.authorizationFailed(
-                            "No verified data container was found for \(identifier).")
+                        throw AppearanceError.authorizationFailed(String(
+                            format: NSLocalizedString(
+                                "appearance.error.no_verified_container_format", comment: ""),
+                            identifier))
                     }
                     let root = location == .posterBoardContainer
                         ? container
@@ -235,7 +290,10 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
                 isDirectory: true
             )
         case .custom(let path):
-            throw AppearanceError.authorizationFailed("Unsupported custom system location: \(path)")
+            throw AppearanceError.authorizationFailed(String(
+                format: NSLocalizedString(
+                    "appearance.error.unsupported_custom_location_format", comment: ""),
+                path))
         }
     }
 
@@ -253,7 +311,7 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
                 // container-manager query concurrently with a grant.
                 guard AuthorizedSystemAccess.bridgeSemaphore.wait(timeout: .now() + 20) == .success else {
                     continuation.resume(throwing: AppearanceError.authorizationFailed(
-                        "Bridge busy: another acquisition is in flight."))
+                        NSLocalizedString("appearance.error.bridge_busy", comment: "")))
                     return
                 }
                 defer { AuthorizedSystemAccess.bridgeSemaphore.signal() }
@@ -269,7 +327,10 @@ struct SystemAppearanceLocationAuthorizer: AppearanceLocationAuthorizer {
                 OSMSystemAccessSetDeadline(0)
                 guard let path else {
                     let reason = failure?.localizedDescription
-                        ?? "No verified data container was found for \(identifier)."
+                        ?? String(
+                            format: NSLocalizedString(
+                                "appearance.error.no_verified_container_format", comment: ""),
+                            identifier)
                     continuation.resume(throwing: AppearanceError.authorizationFailed(reason))
                     return
                 }
@@ -442,7 +503,8 @@ actor SystemWalletRootAccess: WalletPassesRootAccess {
         guard WalletCacheConstants.isSystemPassesCardsPath(root.cardsRootURL.path) else {
             await lease.close()
             throw WalletError.capabilityUnavailable(
-                .backendUnavailable(detail: "SystemAccess did not open the real Wallet Cards directory.")
+                .backendUnavailable(detail: NSLocalizedString(
+                    "wallet.error.not_real_cards_directory", comment: ""))
             )
         }
         leases[root.id] = lease
@@ -766,39 +828,92 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
     func acquireAppRoots() async throws -> AppAuthorizedRootGrant {
         let route = routes.route
         var leases: [any AccessLease] = []
-        // Roots are independently optional: a refused application-data
-        // root must not discard a granted bundle/app-group root, and
-        // every refusal is carried on the grant with its reason.
-        let namedRoots: [(name: String, path: String)] = [
-            ("App Data", roots.applicationDataRoot),
-            ("Plug-ins", roots.pluginDataRoot),
-            ("App Groups", roots.appGroupRoot),
-            ("App Bundles", roots.bundleRoot)
+        // Only roots the engines actually walk: App Data (cleaner,
+        // catalog, backup) and App Groups (InstanceResolver matches
+        // group containers and finds the LiveContainer shared group
+        // by plain path under this lease, so it is not unused; the
+        // lease is exposed on the grant as appGroupLease).
+        // Plug-ins containers are
+        // never in the cleaner instance set (includeExtensions is
+        // false) and acquiring that root only burned the daemon
+        // and produced a -2 note that read as a scan failure
+        // (device 2026-12-27); the Bundle root is structurally
+        // refused as a whole and bundle paths come from the
+        // LaunchServices store, not a root lease.
+        // Identity keys off the enum case, never the display
+        // string; the name carried on root states is localized
+        // presentation for cleaner notes.
+        enum RootKind {
+            case appData, appGroups
+            var displayName: String {
+                switch self {
+                case .appData:
+                    return NSLocalizedString(
+                        "files.locations.app_data_containers", comment: "")
+                case .appGroups:
+                    return NSLocalizedString(
+                        "files.locations.app_group_containers", comment: "")
+                }
+            }
+        }
+        let namedRoots: [(kind: RootKind, path: String)] = [
+            (.appData, roots.applicationDataRoot),
+            (.appGroups, roots.appGroupRoot)
         ]
         var rootStates: [AppRootAccessState] = []
+        var appDataLease: (any AccessLease)?
+        var appGroupLease: (any AccessLease)?
+        // Med2: a transient acquisition failure (bridge busy /
+        // VoiceShortcuts not answering, -2; timeout; daemon load
+        // -6/-44) means the daemon cannot answer right now:
+        // acquiring the remaining roots (and CrashReporter below)
+        // this round only hammers it. Remaining roots are
+        // reported not granted with the transient reason — no
+        // verdict, not a hard denial — without an acquisition.
+        // Hard refusals (EPERM etc.) continue to the next root
+        // as before. A transient list failure after a landed
+        // grant stops the round too (Grok R2 Med4): list() goes
+        // through the same bridge, so -2/timeout there is the
+        // same not-answering daemon, grant or no grant.
+        var transientStopReason: String?
         for root in namedRoots {
-            // Bundle/Application root is structurally refused on
-            // iOS 27.3.1 (worse_query -6); FileLocations already
-            // treats it as unavailable. Do not hammer the daemon
-            // with a known refusal every time App Toolbox opens.
-            if root.path == "/private/var/containers/Bundle/Application"
-                || root.path == "/var/containers/Bundle/Application" {
+            if let transientStopReason {
                 rootStates.append(AppRootAccessState(
-                    name: root.name, path: root.path, granted: false,
-                    reason: NSLocalizedString("files.locations.probe.root_unavailable", comment: "")
+                    name: root.kind.displayName, path: root.path, granted: false,
+                    reason: transientStopReason
                 ))
                 continue
             }
             do {
-                leases.append(try await acquireRoot(root.path, route: route))
+                let lease = try await acquireRoot(root.path, route: route)
+                do {
+                    // A lease alone does not prove the root is
+                    // listable; claim granted only after listing.
+                    _ = try await lease.list()
+                } catch {
+                    await lease.close()
+                    throw error
+                }
+                leases.append(lease)
+                if root.kind == .appData { appDataLease = lease }
+                if root.kind == .appGroups { appGroupLease = lease }
                 rootStates.append(AppRootAccessState(
-                    name: root.name, path: root.path, granted: true
+                    name: root.kind.displayName, path: root.path, granted: true
                 ))
+            } catch is CancellationError {
+                // Cancellation is not a per-root denial: close
+                // what was granted and stop acquiring instead of
+                // hammering the remaining roots.
+                for lease in leases { await lease.close() }
+                throw CancellationError()
             } catch {
                 rootStates.append(AppRootAccessState(
-                    name: root.name, path: root.path, granted: false,
+                    name: root.kind.displayName, path: root.path, granted: false,
                     reason: error.localizedDescription
                 ))
+                if PrivilegedAccessModel.isTransient(error) {
+                    transientStopReason = error.localizedDescription
+                }
             }
         }
         guard rootStates.contains(where: \.granted) else {
@@ -815,36 +930,75 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
         // its toggle with a reason instead of scanning nothing.
         var crashLogPaths: [String] = []
         var crashLogUnavailableReason: String?
-        do {
-            let lease = try await acquireRoot(AppCrashLogLocation.directoryPath, route: route)
+        var crashLogLease: (any AccessLease)?
+        var crashLogLeafLease: (any AccessLease)?
+        if let transientStopReason {
+            // Med2: no CrashReporter acquisition this round
+            // either; report it unavailable with the same
+            // transient reason instead of asking again.
+            crashLogUnavailableReason = transientStopReason
+        } else {
             do {
-                _ = try await lease.list()
-                leases.append(lease)
-                crashLogPaths = [AppCrashLogLocation.directoryPath]
-            } catch {
-                await lease.close()
-                throw error
-            }
-        } catch {
-            do {
-                let lease = try await acquireRoot(AppCrashLogLocation.libraryRootPath, route: route)
+                let lease = try await acquireRoot(AppCrashLogLocation.directoryPath, route: route)
                 do {
-                    _ = try FileManager.default.contentsOfDirectory(
-                        atPath: AppCrashLogLocation.directoryPath
-                    )
+                    _ = try await lease.list()
                     leases.append(lease)
+                    crashLogLease = lease
+                    crashLogLeafLease = lease
                     crashLogPaths = [AppCrashLogLocation.directoryPath]
                 } catch {
                     await lease.close()
                     throw error
                 }
+            } catch is CancellationError {
+                for lease in leases { await lease.close() }
+                throw CancellationError()
             } catch {
-                crashLogUnavailableReason = error.localizedDescription
+                // Bridge-busy (-2) or timeout, at acquire OR at
+                // the list after a landed grant (Grok R2 Med4):
+                // the daemon did not answer; immediately
+                // acquiring the Library ancestor only queues
+                // behind it and hammers the daemon. Report crash
+                // logs unavailable instead of falling back. A
+                // refusal the daemon did answer (-6/-44/EPERM)
+                // keeps the designed ancestor fallback: refused
+                // Library leaves grant there.
+                if Self.isBridgeBusy(error) {
+                    crashLogUnavailableReason = error.localizedDescription
+                } else {
+                    do {
+                        let lease = try await acquireRoot(AppCrashLogLocation.libraryRootPath, route: route)
+                        do {
+                            // Verify through the lease descriptor, not a
+                            // plain path the extension may not cover.
+                            let child = try await lease.childLease(
+                                directory: ["Logs", "CrashReporter"])
+                            do {
+                                _ = try await child.list()
+                            } catch {
+                                await child.close()
+                                throw error
+                            }
+                            await child.close()
+                            leases.append(lease)
+                            crashLogLease = lease
+                            crashLogPaths = [AppCrashLogLocation.directoryPath]
+                        } catch {
+                            await lease.close()
+                            throw error
+                        }
+                    } catch is CancellationError {
+                        for lease in leases { await lease.close() }
+                        throw CancellationError()
+                    } catch {
+                        crashLogUnavailableReason = error.localizedDescription
+                    }
+                }
             }
         }
         let containerAccess = LeasedContainerAccess()
         heldLeases[ObjectIdentifier(containerAccess)] = leases
-        return AppAuthorizedRootGrant(
+        var grant = AppAuthorizedRootGrant(
             roots: roots,
             access: containerAccess,
             crashLogPaths: crashLogPaths,
@@ -852,6 +1006,11 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
             crashLogUnavailableReason: crashLogUnavailableReason,
             rootStates: rootStates
         )
+        grant.appDataLease = appDataLease
+        grant.appGroupLease = appGroupLease
+        grant.crashLogLease = crashLogLease
+        grant.crashLogLeafLease = crashLogLeafLease
+        return grant
     }
 
     func releaseAppRoots(_ grant: AppAuthorizedRootGrant) async {
@@ -861,6 +1020,26 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
         for lease in leases {
             await lease.close()
         }
+    }
+
+    /// Code -2 is the bridge-busy refusal: another acquisition
+    /// is already in flight on the serialized bridge, or
+    /// VoiceShortcuts did not answer under load. An acquire
+    /// timeout is the same not-answering shape, and descriptor
+    /// exhaustion (EMFILE/ENFILE) likewise gives the ancestor
+    /// fallback nothing to work with.
+    private static func isBridgeBusy(_ error: Error) -> Bool {
+        if case .timedOut = error as? SystemAccessError {
+            return true
+        }
+        if case .acquisitionFailed(_, let code, _) =
+            error as? SystemAccessError {
+            return code == -2
+        }
+        if case .posix(let code) = error as? SystemAccessError {
+            return code == EMFILE || code == ENFILE
+        }
+        return false
     }
 
     private func acquireRoot(_ path: String, route: AccessRoute) async throws -> any AccessLease {

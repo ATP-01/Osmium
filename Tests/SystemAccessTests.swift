@@ -498,6 +498,19 @@ final class SystemAccessTests: XCTestCase {
         XCTAssertTrue(grant.isReleased)
     }
 
+    func testDescriptorExhaustionClassification() {
+        // EMFILE/ENFILE from an ancestor walk must not fall
+        // through to a fresh daemon acquire (stage 11).
+        for code: Int32 in [24, 23] {  // EMFILE, ENFILE
+            XCTAssertTrue(AuthorizedSystemAccess
+                .isDescriptorExhaustion(SystemAccessError.posix(code)))
+        }
+        XCTAssertFalse(AuthorizedSystemAccess
+            .isDescriptorExhaustion(SystemAccessError.posix(13)))  // EACCES
+        XCTAssertFalse(AuthorizedSystemAccess
+            .isDescriptorExhaustion(SystemAccessError.permissionDenied))
+    }
+
     func testAncestorCoverageAndNegativeCache() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("CoverageTests-\(UUID().uuidString)", isDirectory: true)

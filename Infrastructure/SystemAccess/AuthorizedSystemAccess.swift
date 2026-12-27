@@ -157,7 +157,7 @@ actor AcquireGate {
 /// A sandbox extension consumed for an ancestor root covers its whole
 /// subtree, so a later acquire of the same root (or a directory under
 /// it, walked descriptor-by-descriptor) needs no new daemon call: the
-/// child grant dups the cached descriptor and retains the parent.
+/// child grant reopens the cached descriptor and retains the parent.
 /// Entries expire after ten minutes and the cache is capped, so held
 /// handles stay bounded instead of accumulating per probe/page.
 final class AncestorGrantCache: @unchecked Sendable {
@@ -549,6 +549,18 @@ struct AuthorizedSystemAccess: SystemAccess {
         }
     }
 
+    /// Descriptor exhaustion is local and transient: the cached
+    /// grant is not dead (never evict/negative-cache it), and a
+    /// fresh daemon acquisition needs descriptors too, so falling
+    /// through from a failed ancestor walk only burns a daemon
+    /// ask to fail the same way. Throw and let the caller stop.
+    static func isDescriptorExhaustion(_ error: any Error) -> Bool {
+        if case SystemAccessError.posix(let code) = error {
+            return code == EMFILE || code == ENFILE
+        }
+        return false
+    }
+
     /// Acquires a system grant, reusing a cached ancestor extension
     /// when one is live and otherwise consuming a new extension under
     /// the global gate. The timeout covers only the daemon attempt,
@@ -612,6 +624,11 @@ struct AuthorizedSystemAccess: SystemAccess {
                     if isDeadGrantError(error) {
                         cache.evict(path: hit.key, generation: hitGeneration)
                     }
+                    // EMFILE/ENFILE: a fresh daemon acquire
+                    // needs descriptors too; do not fall through.
+                    if isDescriptorExhaustion(error) {
+                        throw error
+                    }
                 }
             }
         }
@@ -654,9 +671,14 @@ struct AuthorizedSystemAccess: SystemAccess {
                         // errors so siblings don't repeat hit-fail ->
                         // daemon forever; keep it on deterministic
                         // ENOENT/ENOTDIR. Fall through to a fresh
-                        // acquire below either way.
+                        // acquire below — except EMFILE/ENFILE,
+                        // where a fresh acquire needs descriptors
+                        // too and only burns a daemon ask.
                         if isDeadGrantError(error) {
                             cache.evict(path: hit.key, generation: generation)
+                        }
+                        if isDescriptorExhaustion(error) {
+                            throw error
                         }
                     }
                 }
@@ -829,8 +851,9 @@ final class DirectoryGrant: @unchecked Sendable {
     let source: AccessRoute
     private let scopedURL: URL?
     private let extensionHandle: Int64
-    /// Cached ancestor grant this grant was dup'd from, retained until
-    /// this grant fully releases so the covering extension outlives it.
+    /// Cached ancestor grant this grant was reopened from, retained
+    /// until this grant fully releases so the covering extension
+    /// outlives it.
     private let parent: DirectoryGrant?
     // Guards `retainCount`. `fd`, `root`, `source` and `scopedURL` are
     // immutable after init. The count starts at one (the creator);
@@ -867,11 +890,21 @@ final class DirectoryGrant: @unchecked Sendable {
         self.parent = nil
     }
 
-    /// Child grant under a cached ancestor: dups the ancestor descriptor
-    /// and walks `directory` descriptor-by-descriptor, consuming no new
-    /// sandbox extension. Takes ownership of one retain on `parent`.
+    /// Child grant under a cached ancestor: reopens the ancestor
+    /// descriptor and walks `directory` descriptor-by-descriptor,
+    /// consuming no new sandbox extension. Takes ownership of one
+    /// retain on `parent`.
     init(parent: DirectoryGrant, directory: [String]) throws {
-        var current = Darwin.dup(parent.fd)
+        // openat(parent, ".") — the same osmOpenChild flags as every
+        // component walk (O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC),
+        // and the same reopen osmListDirectory already uses under a
+        // grant — instead of F_DUPFD_CLOEXEC: a dup shares the
+        // parent's open file description, so this grant and the
+        // cached ancestor would share one file offset (and status
+        // flags), and any offset-moving use of either descriptor
+        // would disturb the other. Reopening "." gives this grant
+        // an independent description of the same directory.
+        var current = osmOpenChild(parent.fd, ".")
         var location = parent.root
         do {
             guard current >= 0 else { throw SystemAccessError.system() }

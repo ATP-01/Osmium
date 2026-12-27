@@ -13,8 +13,8 @@ public struct FileLocationsView: View {
     @State private var model: FileLocationsModel
     @State private var bannerRefreshToken = 0
     @State private var showRespringConfirmation = false
-    @State private var isRespringing = false
-    @State private var respringFailure: String?
+    @State private var showNeoSpring = false
+    @State private var respringPresentTask: Task<Void, Never>?
 
     public init(container: AppContainer, router: AppRouter) {
         self.container = container
@@ -145,8 +145,11 @@ public struct FileLocationsView: View {
         .accessibilityIdentifier("files.locations.unavailableBanner")
     }
 
-    /// 重启 SpringBoard (0.3.5): confirm first, honest failure if
-    /// FrontBoard ignores the request on this install.
+    /// 重启 SpringBoard (0.3.6): confirm first, then NeoSpring
+    /// WebKit respring full-screen. The SBSRelaunchAction route was
+    /// silently ignored on a certificate-signed install (device
+    /// 2026-12-27); NeoSpring needs no entitlement and shows an
+    /// honest timeout state if the technique does not take.
     private var respringCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
@@ -171,9 +174,6 @@ public struct FileLocationsView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
-                    if isRespringing {
-                        ProgressView()
-                    }
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -183,14 +183,14 @@ public struct FileLocationsView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(isRespringing)
             .accessibilityIdentifier("home.respring")
-            if let respringFailure {
-                Text(respringFailure)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .accessibilityIdentifier("home.respring.error")
-            }
+        }
+        .fullScreenCover(isPresented: $showNeoSpring) {
+            NeoSpringView()
+        }
+        .onDisappear {
+            respringPresentTask?.cancel()
+            respringPresentTask = nil
         }
         .confirmationDialog(
             "home.respring.confirm.title",
@@ -198,7 +198,21 @@ public struct FileLocationsView: View {
             titleVisibility: .visible
         ) {
             Button("home.respring.title", role: .destructive) {
-                Task { await performRespring() }
+                // Presenting the full-screen cover in the same runloop
+                // turn that dismisses this dialog drops the cover
+                // (same conflict presentAfterSourceDialog in
+                // HomeIconsModuleView works around). Wait out the
+                // dismissal, then present only if nothing else — a
+                // re-opened confirmation, an already-shown cover —
+                // has claimed the presentation meanwhile.
+                respringPresentTask?.cancel()
+                respringPresentTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled,
+                          !showRespringConfirmation,
+                          !showNeoSpring else { return }
+                    showNeoSpring = true
+                }
             }
             Button("common.cancel", role: .cancel) {}
         } message: {
@@ -206,23 +220,6 @@ public struct FileLocationsView: View {
         }
     }
 
-    private func performRespring() async {
-        isRespringing = true
-        respringFailure = nil
-        defer { isRespringing = false }
-        do {
-            try await SpringBoardRespring.restart()
-        } catch is CancellationError {
-            // View went away during the wait: not a failure.
-            respringFailure = nil
-        } catch SpringBoardRespring.Failure.unavailable {
-            respringFailure = NSLocalizedString(
-                "home.respring.unavailable", comment: "")
-        } catch {
-            respringFailure = NSLocalizedString(
-                "home.respring.failed", comment: "")
-        }
-    }
 
     @ViewBuilder
     private func locationSection(titleKey: String, locations: [FileLocation]) -> some View {
@@ -313,13 +310,11 @@ public struct FileLocationsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-        case .available(let routeName, let writable, let entryCount):
+        case .available(let routeName, let writeState, let entryCount):
             HStack(spacing: 6) {
                 badge(
-                    writable
-                        ? "files.locations.probe.readable_writable"
-                        : "files.locations.probe.readable",
-                    tone: .positive
+                    writeState.labelKey,
+                    tone: writeState == .verified ? .positive : .neutral
                 )
                 if let routeName {
                     Text(routeName)

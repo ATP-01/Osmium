@@ -158,6 +158,7 @@
 "files.privileged.create_in" = "作成先";
 
 "home.access.checking" = "特権アクセスを確認中…";
+"home.access.previously_verified" = "以前に確認済み（再確認なし）: ";
 "home.access.granted" = "エクスプロイト範囲内の主要領域を利用できます（%@）";
 "home.access.not_granted.title" = "特権アクセスが付与されていません";
 "home.access.not_granted.message" = "Osmium はシステムアクセスを取得できませんでした。証明書の Bundle ID をアプリの Bundle ID として再インストール／署名し、もう一度確認してください。";
@@ -576,6 +577,7 @@
 "backup.history.reason" = "理由";
 "backup.history.size" = "サイズ";
 "backup.history.changing" = "ソース変更中に取得";
+"backup.history.skipped_specials_format" = "バックアップ作成時に省略された特殊ファイル: %d";
 "backup.journal.active" = "中断された復元のジャーナルがあります。新しい復元を始める前に回復してください。";
 "backup.journal.none" = "中断された復元のジャーナルはありません。";
 "backup.recovery.result" = "回復結果";
@@ -589,6 +591,7 @@
 "backup.plan.purge_parts" = "削除するパーツ";
 "backup.plan.no_purge" = "なし";
 "backup.plan.groups" = "App Groups";
+"backup.plan.groups_dropped" = "復元されない App Group（対象コンテナなし）";
 "backup.plan.protected" = "保護されたエントリ";
 "backup.plan.safety" = "安全バックアップ";
 "backup.plan.safety_keep" = "成功後も保持";
@@ -602,13 +605,19 @@
 "backup.plan.stale" = "このプランの作成後に設定が変更されました。適用前にプランをもう一度プレビューしてください。";
 "backup.staged.title" = "ステージしたインポート";
 "backup.staged.parts" = "検証済みパーツ";
-"backup.staged.symlinks" = "スキップしたシンボリックリンク";
+"backup.staged.symlinks" = "スキップされた項目";
 "backup.staged.warnings" = "警告";
 "backup.staged.footer" = "ステージしたインポートは復元ではありません。デバイス上の何も変更されていません。";
 "backup.result.staged_format" = "%d パーツをステージして再検証しました：%@。デバイスのデータは変更されていません。";
 "backup.result.exported_format" = "アーカイブの %d エントリを書き出して再読み込みしました（%@）。";
+"backup.result.exported_groups_omitted_format" = "App Group のデータはこのアーカイブに含まれていません: %@。";
+"backup.result.exported_skipped_format" = "インポート時にスキップされた %d 件のエントリはこのアーカイブに含まれていません。";
+"backup.result.exported_parts_omitted_format" = "宣言されたパーツはステージされず、このアーカイブに含まれていません: %@。";
+"backup.result.exported_ignored_format" = "無視されたエントリはこのアーカイブに含まれていません: %@。";
+"backup.result.exported_keychain_omitted" = "キーチェーン項目はこのアーカイブに含まれていません。";
 "backup.result.planned_format" = "プランの準備ができました。復元：%@、削除：%@。まだ何も書き込まれていません。";
 "backup.result.created_format" = "バックアップ %@ を作成して再検証しました（%@）。";
+"backup.result.created_skipped_specials_format" = "特殊ファイル %d 件をバックアップできませんでした。";
 "backup.result.restored_format" = "復元して再検証しました：%@。削除済み：%@。";
 "backup.result.partial_format" = "一部検証済み。再読み込み済み：%@、未検証：%@。再試行前に確認してください。";
 
@@ -2057,5 +2066,53 @@
 "home.respring.subtitle" = "ホーム画面が一時的に黒くなって再読み込みされます。ログアウトも再起動もありません";
 "home.respring.confirm.title" = "SpringBoard を再起動しますか？";
 "home.respring.confirm.message" = "ホーム画面が一時的に黒くなって再読み込みされます。未保存の作業が失われる場合があります。";
-"home.respring.failed" = "再起動に失敗しました。システムがリクエストを無視しました（このインストールには必要なエンタイトルメントがない可能性があります）。";
-"home.respring.unavailable" = "再起動できません：このインストールからは SpringBoard 再起動のシステムサービスにアクセスできません。";
+"home.respring.running.title" = "SpringBoardを再起動中…";
+"home.respring.running.message" = "デバイスが一時的にロック画面に戻る場合があります。";
+"home.respring.timeout.title" = "再起動が完了しませんでした。";
+"home.respring.timeout.message" = "このOSビルドではこの方法が使えない可能性があります。この画面を閉じて、後で手動で再起動してください。";
+"home.access.wallet.write_unverified" = "Wallet Passes：読み取り確認済み・書き込み未確認";
+"files.locations.probe.readable_write_unverified" = "読み取り可・書き込み未確認";
+
+/* Gemini R1 residuals: appearance/wallet errors + cleaner notes/failures */
+"appearance.error.container_unreadable_format" = "%@ のコンテナディレクトリを読み取れませんでした。";
+"appearance.error.no_verified_container_format" = "%@ の検証済みデータコンテナが見つかりませんでした。";
+"appearance.error.unsupported_custom_location_format" = "サポートされていないカスタムシステム場所: %@";
+"appearance.error.bridge_busy" = "ブリッジが使用中です。別の取得が進行中です。";
+"wallet.error.not_real_cards_directory" = "SystemAccess は実際の Wallet Cards ディレクトリを開けませんでした。";
+"cleaner.note.app_data_lease_ended" = "スキャン中に App Data リースが終了しました。残りのコンテナは確認されていません";
+"cleaner.note.livecontainer_guests_unchecked" = "LiveContainer がインストールされています。ゲストアプリのキャッシュは確認されていません";
+"cleaner.note.custom_targets_unmatched_format" = "%lld 件のカスタムターゲットが列挙されたコンテナに一致しませんでした";
+"cleaner.note.rescan_skipped_cancelled" = "クリーンがキャンセルされたため再スキャンをスキップしました";
+"cleaner.note.rescan_failed_format" = "再スキャンに失敗しました: %@";
+"cleaner.note.containers_listed_identity_unreadable_format" = "App Data: %lld 件のコンテナを列挙、%lld 件の識別情報を読み取れませんでした";
+"cleaner.note.custom_target_skipped_invalid_format" = "無効なカスタムターゲット %@（%@）をスキップしました";
+"cleaner.note.root_unavailable_format" = "%@ (%@) は利用できません: %@";
+"cleaner.note.access_denied" = "アクセスが拒否されました";
+"cleaner.failure.crash_log_lease_unavailable" = "クラッシュログのリースを利用できません";
+"cleaner.failure.app_data_lease_unavailable" = "App Data リースを利用できません";
+"cleaner.failure.container_not_uuid" = "コンテナ名が UUID ではありません";
+"cleaner.failure.target_not_cleanable" = "ターゲットはクリーン可能なキャッシュディレクトリではありません";
+"cleaner.failure.custom_target_invalid" = "カスタムターゲットのメタデータが無効です";
+"cleaner.failure.custom_target_removed_format" = "カスタムターゲット %@ はスキャン後に削除されました";
+"cleaner.failure.limited_access" = "スキャン中にエントリへのアクセスが制限されていました";
+"cleaner.failure.target_identity_unknown" = "ターゲットの識別情報が不明です";
+"cleaner.failure.failed_to_remove_item" = "項目を削除できませんでした";
+"cleaner.failure.modified_after_scan_format" = "スキャン後に変更された %lld 件を保持しました";
+"cleaner.failure.lease_no_descriptor_access" = "リースはディスクリプタアクセスに対応していません";
+"cleaner.failure.cannot_open_format" = "%@ を開けません: %@";
+"cleaner.failure.cannot_open_parent_format" = "%@ の親を開けません: %@";
+"cleaner.failure.cannot_stat_format" = "%@ の情報を取得できません";
+"cleaner.failure.cannot_unlink_format" = "%@ を削除できません: %@";
+"files.create.readback_unconfirmed" = "作成しましたが、読み戻しで確認できませんでした。再読み込みして確認してください。";
+
+/* Gate stage 16: plain-path cleaner failures */
+"cleaner.failure.crash_target_invalid" = "クラッシュログ対象のメタデータが無効です";
+"cleaner.failure.crash_target_not_in_grant" = "クラッシュログ対象は現在の許可に含まれていません";
+"cleaner.failure.unsafe_symlink_ancestry_format" = "%@ のシンボリックリンク階層が安全ではありません";
+"cleaner.failure.missing_container_identity" = "コンテナの識別情報がありません";
+"cleaner.failure.container_changed" = "スキャン後にコンテナがディスク上で変更されました";
+"cleaner.failure.target_list_incomplete" = "アプリキャッシュ対象の一覧が不完全です";
+"cleaner.failure.target_ancestry_failed_format" = "対象パス %@ はコンテナ階層の安全性チェックに失敗しました";
+"cleaner.failure.target_no_longer_accessible_format" = "%@ にアクセスできなくなりました";
+"cleaner.failure.target_appeared_format" = "%@ はスキャン後に現れました";
+"cleaner.failure.target_changed_identity_format" = "%@ の識別情報がスキャン後に変わりました";

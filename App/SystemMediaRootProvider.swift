@@ -174,7 +174,8 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
     func appContainerRoot(for app: MediaTargetApp) throws -> MediaAuthorizedRoot {
         lock.lock(); defer { lock.unlock() }
         try checkFreshLocked()
-        guard let url = appContainers[app.id] else {
+        guard let url = ContainerIdentity.container(
+            in: appContainers, forIdentifier: app.id) else {
             // Surface the recorded refusal instead of a bare
             // unknown-app when the App Data root was denied.
             if let failure = lastFailures.first(where: { $0.hasPrefix("App Data:") }) {
@@ -195,7 +196,8 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
     func appGroupRoot(for app: MediaTargetApp, group: String) throws -> MediaAuthorizedRoot {
         lock.lock(); defer { lock.unlock() }
         try checkFreshLocked()
-        guard let url = groupContainers[group] else {
+        guard let url = ContainerIdentity.container(
+            in: groupContainers, forIdentifier: group) else {
             throw MediaAccessError.unknownApplication(group)
         }
         return MediaAuthorizedRoot(url: url, scopeIdentifier: group, label: group)
@@ -224,7 +226,9 @@ final class SystemMediaRootProvider: MediaRootProviding, @unchecked Sendable {
     func phoneContainerRoot() throws -> MediaAuthorizedRoot {
         lock.lock(); defer { lock.unlock() }
         try checkFreshLocked()
-        guard let url = appContainers[DialerKeypadEngine.phoneBundleIdentifier] else {
+        guard let url = ContainerIdentity.container(
+            in: appContainers,
+            forIdentifier: DialerKeypadEngine.phoneBundleIdentifier) else {
             throw MediaAccessError.unknownApplication(
                 DialerKeypadEngine.phoneBundleIdentifier)
         }

@@ -363,7 +363,13 @@ struct WalletModuleView: View {
             let scan = try await store.scanCards()
             issues = scan.issues
             switch scan.capability {
-            case .unavailable(let reason): notice = reason.message
+            case .unavailable(let reason):
+                // Hard denial voids past evidence; transient
+                // backend failure does not.
+                if case .permissionDenied(detail: _) = reason {
+                    WalletAccessEvidence.clear()
+                }
+                notice = reason.message
             case .authorizedFixtureOnly: notice = "当前目录不是真机 Wallet，无法编辑。"
             case .verifiedDevicePasses:
                 guard scan.rootOrigin.isRealDevicePassesRoot else {
@@ -373,8 +379,14 @@ struct WalletModuleView: View {
                 try Task.checkCancellation()
                 cards = scan.cards
                 if cards.isEmpty {
+                    // An empty root proves nothing about card
+                    // access: only a real device scan that
+                    // actually loaded cards records read evidence.
+                    // Write stays unverified until a replacement
+                    // receipt proves it (see WalletAccessEvidence).
                     notice = NSLocalizedString("wallet.notice.no_readable_cards", comment: "")
                 } else {
+                    WalletAccessEvidence.recordReadVerified()
                     let batch = await store.readPrimaryArtworkThumbnails(
                         for: cards, maxDimension: 256
                     )

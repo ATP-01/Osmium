@@ -158,6 +158,7 @@
 "files.privileged.create_in" = "생성 위치";
 
 "home.access.checking" = "권한이 필요한 접근 확인 중…";
+"home.access.previously_verified" = "이전에 확인됨(재확인 안 함): ";
 "home.access.granted" = "익스플로잇 범위 내의 핵심 영역을 사용할 수 있습니다(%@)";
 "home.access.not_granted.title" = "권한이 필요한 접근이 부여되지 않음";
 "home.access.not_granted.message" = "Osmium이 시스템 접근 권한을 얻을 수 없습니다. 인증서의 번들 ID를 앱 번들 ID로 사용해 앱을 다시 설치/서명한 뒤 다시 확인하세요.";
@@ -576,6 +577,7 @@
 "backup.history.reason" = "이유";
 "backup.history.size" = "크기";
 "backup.history.changing" = "소스가 변경되는 동안 생성됨";
+"backup.history.skipped_specials_format" = "백업 생성 시 생략된 특수 파일: %d";
 "backup.journal.active" = "중단된 복원 저널이 있습니다. 새 복원을 시작하기 전에 복구하세요.";
 "backup.journal.none" = "중단된 복원 저널이 없습니다.";
 "backup.recovery.result" = "복구 결과";
@@ -589,6 +591,7 @@
 "backup.plan.purge_parts" = "제거할 부분";
 "backup.plan.no_purge" = "없음";
 "backup.plan.groups" = "앱 그룹";
+"backup.plan.groups_dropped" = "복원되지 않는 App Group(대상 컨테이너 없음)";
 "backup.plan.protected" = "보호된 항목";
 "backup.plan.safety" = "안전 백업";
 "backup.plan.safety_keep" = "성공 후 유지";
@@ -602,13 +605,19 @@
 "backup.plan.stale" = "이 계획을 만든 뒤 구성이 변경되었습니다. 적용하기 전에 계획을 다시 미리 보세요.";
 "backup.staged.title" = "스테이징된 가져오기";
 "backup.staged.parts" = "확인된 부분";
-"backup.staged.symlinks" = "건너뛴 심볼릭 링크";
+"backup.staged.symlinks" = "건너뛴 항목";
 "backup.staged.warnings" = "경고";
 "backup.staged.footer" = "스테이징된 가져오기는 복원이 아닙니다. 기기에서 변경된 것은 없습니다.";
 "backup.result.staged_format" = "부분 %d개를 스테이징하고 다시 확인했습니다: %@. 기기 데이터는 변경되지 않았습니다.";
 "backup.result.exported_format" = "아카이브 항목 %d개를 내보내고 다시 읽었습니다(%@).";
+"backup.result.exported_groups_omitted_format" = "App Group 데이터는 이 아카이브에 포함되지 않았습니다: %@.";
+"backup.result.exported_skipped_format" = "가져오는 동안 건너뛴 %d개 항목은 이 아카이브에 포함되어 있지 않습니다.";
+"backup.result.exported_parts_omitted_format" = "선언된 파트가 준비되지 않아 이 아카이브에 포함되어 있지 않습니다: %@.";
+"backup.result.exported_ignored_format" = "무시된 항목은 이 아카이브에 포함되어 있지 않습니다: %@.";
+"backup.result.exported_keychain_omitted" = "키체인 항목은 이 아카이브에 포함되어 있지 않습니다.";
 "backup.result.planned_format" = "계획이 준비되었습니다. 복원: %@; 제거: %@. 아무것도 기록되지 않았습니다.";
 "backup.result.created_format" = "백업 %@을(를) 생성하고 다시 검증했습니다(%@).";
+"backup.result.created_skipped_specials_format" = "특수 파일 %d개를 백업할 수 없었습니다.";
 "backup.result.restored_format" = "복원하고 다시 확인했습니다: %@. 제거됨: %@.";
 "backup.result.partial_format" = "부분적으로 확인되었습니다. 다시 읽음: %@; 확인되지 않음: %@. 다시 시도하기 전에 검토하세요.";
 
@@ -2057,5 +2066,53 @@
 "home.respring.subtitle" = "홈 화면이 잠시 검게 되었다가 다시 불러와집니다. 로그아웃도 재부팅도 없습니다";
 "home.respring.confirm.title" = "SpringBoard를 다시 시작할까요?";
 "home.respring.confirm.message" = "홈 화면이 잠시 검게 되었다가 다시 불러와집니다. 저장되지 않은 작업이 손실될 수 있습니다.";
-"home.respring.failed" = "다시 시작 실패: 시스템이 요청을 무시했습니다(이 설치에는 필요한 권한이 없을 수 있습니다).";
-"home.respring.unavailable" = "다시 시작할 수 없음: 이 설치에서는 SpringBoard 다시 시작 시스템 서비스에 접근할 수 없습니다.";
+"home.respring.running.title" = "SpringBoard 다시 시작 중…";
+"home.respring.running.message" = "기기가 잠시 잠금 화면으로 돌아갈 수 있습니다.";
+"home.respring.timeout.title" = "다시 시작이 완료되지 않았습니다.";
+"home.respring.timeout.message" = "이 OS 빌드에서는 이 방법이 지원되지 않을 수 있습니다. 이 화면을 닫고 나중에 수동으로 다시 시작해 보세요.";
+"home.access.wallet.write_unverified" = "Wallet Passes: 읽기 확인됨 · 쓰기 미확인";
+"files.locations.probe.readable_write_unverified" = "읽기 가능 · 쓰기 미확인";
+
+/* Gemini R1 residuals: appearance/wallet errors + cleaner notes/failures */
+"appearance.error.container_unreadable_format" = "%@의 컨테이너 디렉터리를 읽을 수 없습니다.";
+"appearance.error.no_verified_container_format" = "%@에 대해 확인된 데이터 컨테이너를 찾을 수 없습니다.";
+"appearance.error.unsupported_custom_location_format" = "지원되지 않는 사용자 지정 시스템 위치: %@";
+"appearance.error.bridge_busy" = "브리지가 사용 중입니다. 다른 획득이 진행 중입니다.";
+"wallet.error.not_real_cards_directory" = "SystemAccess가 실제 Wallet Cards 디렉터리를 열지 못했습니다.";
+"cleaner.note.app_data_lease_ended" = "스캔 중 App Data 임대가 종료되어 나머지 컨테이너를 확인하지 못했습니다";
+"cleaner.note.livecontainer_guests_unchecked" = "LiveContainer가 설치되어 있어 게스트 앱 캐시를 확인하지 못했습니다";
+"cleaner.note.custom_targets_unmatched_format" = "사용자 지정 대상 %lld개가 열거된 컨테이너와 일치하지 않았습니다";
+"cleaner.note.rescan_skipped_cancelled" = "정리가 취소되어 다시 스캔하지 않았습니다";
+"cleaner.note.rescan_failed_format" = "다시 스캔하지 못했습니다: %@";
+"cleaner.note.containers_listed_identity_unreadable_format" = "App Data: 컨테이너 %lld개 열거, %lld개 식별 정보를 읽을 수 없음";
+"cleaner.note.custom_target_skipped_invalid_format" = "잘못된 사용자 지정 대상 %@(%@)을(를) 건너뛰었습니다";
+"cleaner.note.root_unavailable_format" = "%@ (%@)을(를) 사용할 수 없음: %@";
+"cleaner.note.access_denied" = "액세스 거부됨";
+"cleaner.failure.crash_log_lease_unavailable" = "충돌 로그 임대를 사용할 수 없습니다";
+"cleaner.failure.app_data_lease_unavailable" = "App Data 임대를 사용할 수 없습니다";
+"cleaner.failure.container_not_uuid" = "컨테이너 이름이 UUID가 아닙니다";
+"cleaner.failure.target_not_cleanable" = "대상이 정리 가능한 캐시 디렉터리가 아닙니다";
+"cleaner.failure.custom_target_invalid" = "사용자 지정 대상 메타데이터가 잘못되었습니다";
+"cleaner.failure.custom_target_removed_format" = "사용자 지정 대상 %@이(가) 스캔 후 제거되었습니다";
+"cleaner.failure.limited_access" = "스캔 중 항목에 대한 액세스가 제한되었습니다";
+"cleaner.failure.target_identity_unknown" = "대상 식별 정보를 알 수 없습니다";
+"cleaner.failure.failed_to_remove_item" = "항목을 제거하지 못했습니다";
+"cleaner.failure.modified_after_scan_format" = "스캔 후 수정된 %lld개 항목을 유지했습니다";
+"cleaner.failure.lease_no_descriptor_access" = "임대가 디스크립터 액세스를 지원하지 않습니다";
+"cleaner.failure.cannot_open_format" = "%@을(를) 열 수 없습니다: %@";
+"cleaner.failure.cannot_open_parent_format" = "%@의 상위 항목을 열 수 없습니다: %@";
+"cleaner.failure.cannot_stat_format" = "%@의 정보를 가져올 수 없습니다";
+"cleaner.failure.cannot_unlink_format" = "%@을(를) 삭제할 수 없습니다: %@";
+"files.create.readback_unconfirmed" = "생성했지만 다시 읽어 확인하지 못했습니다. 새로고침해 확인하세요.";
+
+/* Gate stage 16: plain-path cleaner failures */
+"cleaner.failure.crash_target_invalid" = "충돌 로그 대상 메타데이터가 유효하지 않습니다";
+"cleaner.failure.crash_target_not_in_grant" = "충돌 로그 대상이 현재 권한에 없습니다";
+"cleaner.failure.unsafe_symlink_ancestry_format" = "%@의 심볼릭 링크 상위 경로가 안전하지 않습니다";
+"cleaner.failure.missing_container_identity" = "컨테이너 식별 정보가 없습니다";
+"cleaner.failure.container_changed" = "스캔 후 컨테이너가 디스크에서 변경되었습니다";
+"cleaner.failure.target_list_incomplete" = "앱 캐시 대상 목록이 완전하지 않습니다";
+"cleaner.failure.target_ancestry_failed_format" = "대상 경로 %@가 컨테이너 상위 경로 안전 검사를 통과하지 못했습니다";
+"cleaner.failure.target_no_longer_accessible_format" = "%@에 더 이상 접근할 수 없습니다";
+"cleaner.failure.target_appeared_format" = "%@가 스캔 후 나타났습니다";
+"cleaner.failure.target_changed_identity_format" = "%@의 식별 정보가 스캔 후 변경되었습니다";

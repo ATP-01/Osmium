@@ -62,6 +62,55 @@ final class Stage2GateFixTests: XCTestCase {
         XCTAssertEqual(scanned["com.apple.PosterBoard"]?.path, container.path)
     }
 
+    /// Gate stage 52 (0.3.6): identifiers are case-insensitive
+    /// in practice — a metadata spelling differing in case
+    /// from the identifier an engine names is the same
+    /// container, and two containers claiming case-variant
+    /// spellings are one identity, not duplicate rows whose
+    /// winner depends on listing order.
+    func testContainerIdentityScanCaseVariantIdentifier() throws {
+        let root = try makeTempDir()
+        func writeContainer(identifier: String) throws -> URL {
+            let container = root.appendingPathComponent(
+                UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: container, withIntermediateDirectories: true)
+            let data = try PropertyListSerialization.data(
+                fromPropertyList: [
+                    "MCMMetadataIdentifier": identifier
+                ],
+                format: .binary, options: 0)
+            try data.write(to: container.appendingPathComponent(
+                ".com.apple.mobile_container_manager.metadata.plist"))
+            return container
+        }
+        let first = try writeContainer(
+            identifier: "com.apple.posterboard")
+        let scanned = ContainerIdentity.scan(root: root.path)
+        XCTAssertEqual(
+            ContainerIdentity.container(
+                in: scanned,
+                forIdentifier: "com.apple.PosterBoard")?.path,
+            first.path)
+        _ = try writeContainer(
+            identifier: "COM.APPLE.POSTERBOARD")
+        // Stage 53: two containers claiming one folded
+        // identity are ambiguous, not a deterministic pick —
+        // neither resolves, and the ambiguity counts
+        // unreadable so callers fail honestly instead of
+        // writing into the sorted-first container.
+        let rescanned = ContainerIdentity.scanDetailed(
+            root: root.path)
+        XCTAssertTrue(rescanned.containers.isEmpty,
+                      "ambiguous identity resolves to neither")
+        XCTAssertNil(ContainerIdentity.container(
+            in: rescanned.containers,
+            forIdentifier: "com.apple.PosterBoard"))
+        XCTAssertGreaterThanOrEqual(
+            rescanned.unreadableCount, 1)
+        XCTAssertTrue(rescanned.identitiesUnreadable)
+    }
+
     /// 0.3.3 gate stage 2: a listing failure must be distinguishable
     /// from a genuinely absent container, so CarPlay never-used
     /// empty state cannot mask a permission failure.

@@ -196,14 +196,81 @@ enum FileLocationCatalog {
     }
 }
 
+/// Write evidence for a location. Read success never proves write
+/// permission (Yuhao, 2026-12-27): `verified` requires an actual
+/// probe write + readback + cleanup, or a real user write receipt.
+/// Privileged system directories are never probe-written (polluting
+/// Preferences/SpringBoard/Wallet to earn a label is worse than an
+/// honest unverified).
+///
+/// Attempt permission comes from the lease's own `AccessAction`
+/// capability evidence, never from a plain-path `isWritableFile`
+/// check: the consumed extension may not cover the plain path, so
+/// that check reported `readOnly` for directories the lease could
+/// write — and `readOnly` disabled creation, so verified could
+/// never be earned (deadlock). Unknown capability means "attempt
+/// allowed, fail with the system's real error"; `readOnly` is
+/// reported only after a real write attempt was denied.
+enum LocationWriteState: Equatable, Sendable {
+    case verified
+    case unverified
+    case readOnly
+
+    var labelKey: String {
+        switch self {
+        case .verified: "files.locations.probe.readable_writable"
+        case .unverified: "files.locations.probe.readable_write_unverified"
+        case .readOnly: "files.locations.probe.readable"
+        }
+    }
+
+    /// Lease capability evidence -> write state. A capability is
+    /// `verified`/`denied` only after a real operation under the
+    /// lease; anything else stays honestly unverified.
+    static func from(capabilities: [AccessAction: AccessCapability]) -> LocationWriteState {
+        switch capabilities[.write] {
+        case .some(.verified): return .verified
+        case .some(.denied): return .readOnly
+        case .some(.unknown), nil: return .unverified
+        }
+    }
+}
+
+/// Stable identity for one Home-banner probe area. Identity and
+/// logic (Wallet evidence, note gating) key off the case, never
+/// off the display string; `displayName` is localized presentation
+/// only and may change wording/locale without breaking coupling.
+enum PrivilegedProbeArea: String, CaseIterable, Sendable {
+    case springBoard
+    case preferences
+    case appGroups
+    case walletPasses
+    case appData
+
+    var displayName: String {
+        switch self {
+        case .springBoard:
+            return NSLocalizedString("files.locations.springboard", comment: "")
+        case .preferences:
+            return NSLocalizedString("files.locations.preferences", comment: "")
+        case .appGroups:
+            return NSLocalizedString("files.locations.app_group_containers", comment: "")
+        case .walletPasses:
+            return NSLocalizedString("files.locations.passes_cards", comment: "")
+        case .appData:
+            return NSLocalizedString("files.locations.app_data_containers", comment: "")
+        }
+    }
+}
+
 /// Result of really asking the engine for a location. A location is only
-/// called readable after a listing succeeded, and writable only after an
-/// access check made while the lease was held; failures keep the engine's
+/// called readable after a listing succeeded; write state follows
+/// `LocationWriteState` evidence rules; failures keep the engine's
 /// own error text.
 enum FileLocationProbe: Equatable, Sendable {
     case notProbed
     case probing
-    case available(routeName: String?, writable: Bool, entryCount: Int)
+    case available(routeName: String?, writeState: LocationWriteState, entryCount: Int)
     /// Root refused but known subdirectories work (Library root vs
     /// SpringBoard/Preferences on device): usable, not hard-denied.
     case partial(message: String)
@@ -512,7 +579,45 @@ final class FileLocationsModel {
             && location.id != "installed-apps" {
             probes[location.id] = .probing
         }
-        for location in locations {
+        // Med2, same discipline as the banner/app-root rounds:
+        // once an acquisition fails transiently (bridge busy /
+        // VoiceShortcuts not answering, -2; timeout; daemon load
+        // -6/-44; EMFILE/ENFILE), the daemon has just said it
+        // cannot answer, and acquiring every remaining distinct
+        // root this round only hammers it. Remaining daemon-backed
+        // locations are unverified without an acquisition; hard
+        // refusals continue as before, and sandbox-served rows
+        // (Documents, own App Group) never ask the daemon, so
+        // they still probe. A list-stage failure after a landed
+        // grant does not stop the round — children of the same
+        // ancestor grant are served from cache with no daemon
+        // ask and may still prove the partial grant (Library
+        // fallback below) — except a transient list failure
+        // (stage 14): EMFILE/ENFILE needs descriptors for every
+        // remaining root, and -2/timeout is the same
+        // not-answering daemon the banner/app-root rounds stop
+        // on; distinct remaining roots would only re-ask it.
+        var transientStopMessage: String?
+        // Ancestor whose grant already landed when a
+        // list-stage timeout stopped the round: children
+        // of that same grant are cache-served (no daemon
+        // ask) and may still prove the Library partial
+        // fallback, so they alone continue.
+        var transientStopAncestor: String?
+        // System Group extras probe last (stage 19): they are
+        // best-effort (their transient failure neither pins the
+        // cache TTL nor suppresses the certificate banner), so
+        // a MobileGestalt -44 race must not transient-stop the
+        // round before Wallet Passes — a core area — is probed.
+        // Display order is the catalog's; probe order is not.
+        let probeOrder = locations.filter {
+            if case .systemGroup = $0.access { return false }
+            return true
+        } + locations.filter {
+            if case .systemGroup = $0.access { return true }
+            return false
+        }
+        for location in probeOrder {
             if Self.structurallyUnavailableIDs.contains(location.id) {
                 probes[location.id] = .unavailable(
                     message: NSLocalizedString(
@@ -524,8 +629,26 @@ final class FileLocationsModel {
             // round would hammer the daemon for a list nobody
             // asked to see yet.
             if location.id == "installed-apps" { continue }
+            if let transientStopMessage,
+               Self.isDaemonBacked(location.access),
+               !Self.sharesAncestorGrant(
+                   location, with: transientStopAncestor) {
+                probes[location.id] = .unverified(
+                    message: transientStopMessage)
+                continue
+            }
             probes[location.id] = .probing
-            probes[location.id] = await probe(location)
+            let outcome = await probeOutcome(location)
+            probes[location.id] = outcome.probe
+            if outcome.stopRound,
+               case .unverified(let message) = outcome.probe {
+                transientStopMessage = message
+                transientStopAncestor =
+                    outcome.continueSameAncestor
+                    ? PrivilegedDirectoryAccess
+                        .ancestorRoot(for: location.openPath)
+                    : nil
+            }
         }
         let fallbackFromUnverified = applyLibraryFallback()
         // Transient verdicts cache only briefly (never five minutes
@@ -578,14 +701,58 @@ final class FileLocationsModel {
         return fromUnverified
     }
 
+    /// Locations whose probe asks the acquisition daemon.
+    /// Documents and the own App Group are sandbox-served.
+    private static func isDaemonBacked(
+        _ access: FileLocationAccess
+    ) -> Bool {
+        switch access {
+        case .privateDirectory, .passes, .systemGroup:
+            return true
+        case .documents, .appGroup, .installedApps:
+            return false
+        }
+    }
+
+    /// Same ancestor grant as the location whose
+    /// list-stage timeout stopped the round: probing it
+    /// is served from the landed grant's cache, never a
+    /// fresh daemon ask. Passes/SystemGroup targets are
+    /// distinct grants and never share.
+    private static func sharesAncestorGrant(
+        _ location: FileLocation, with ancestor: String?
+    ) -> Bool {
+        guard let ancestor,
+              case .privateDirectory = location.access
+        else { return false }
+        return PrivilegedDirectoryAccess
+            .ancestorRoot(for: location.openPath) == ancestor
+    }
+
     func probe(_ location: FileLocation) async -> FileLocationProbe {
+        await probeOutcome(location).probe
+    }
+
+    /// `stopRound` is true only for a transient failure on a
+    /// daemon-backed location: acquire-stage, or list-stage
+    /// transient (see performProbeAll).
+    /// `continueSameAncestor` is true only for a list-stage
+    /// daemon-not-answering failure (timeout/-2/-6/-44)
+    /// after the grant landed: same-ancestor children are
+    /// cache-served and may prove the partial fallback.
+    /// Descriptor exhaustion (EMFILE/ENFILE) never
+    /// continues — the cache walk needs descriptors too.
+    private func probeOutcome(
+        _ location: FileLocation
+    ) async -> (probe: FileLocationProbe, stopRound: Bool,
+                continueSameAncestor: Bool) {
         switch location.access {
         case .documents:
-            return probeDocuments()
+            return (probeDocuments(), false, false)
         case .privateDirectory, .passes, .appGroup, .systemGroup:
             return await probePrivileged(location)
         case .installedApps:
-            return .notProbed
+            return (.notProbed, false, false)
         }
     }
 
@@ -596,7 +763,7 @@ final class FileLocationsModel {
             )
             return .available(
                 routeName: nil,
-                writable: FileManager.default.isWritableFile(atPath: documentsRootURL.path),
+                writeState: Self.probeSandboxWrite(in: documentsRootURL),
                 entryCount: entries.count
             )
         } catch {
@@ -604,7 +771,50 @@ final class FileLocationsModel {
         }
     }
 
-    private func probePrivileged(_ location: FileLocation) async -> FileLocationProbe {
+    /// Own sandbox only: write a unique temp file, read it back,
+    /// compare, delete it. Anything short of that is not verified.
+    static func probeSandboxWrite(in directory: URL) -> LocationWriteState {
+        let probe = directory.appendingPathComponent(
+            ".osmium-write-probe-\(UUID().uuidString)")
+        let payload = Data("osmium-write-probe".utf8)
+        do {
+            try payload.write(to: probe, options: .withoutOverwriting)
+        } catch {
+            // Only a permission refusal proves read-only; a
+            // full disk or transient IO error proves nothing
+            // about write permission.
+            let nsError = error as NSError
+            let posixCode = (nsError.userInfo[NSUnderlyingErrorKey]
+                as? NSError)?.code
+            if nsError.code == NSFileWriteNoPermissionError
+                || nsError.code == NSFileReadNoPermissionError
+                || posixCode == Int(EACCES)
+                || posixCode == Int(EPERM)
+                || posixCode == Int(EROFS) {
+                return .readOnly
+            }
+            return .unverified
+        }
+        let readback = try? Data(contentsOf: probe)
+        // Cleanup is part of the probe: a leftover probe file
+        // in Documents is pollution, not a verified write.
+        let removed: Bool
+        do {
+            try FileManager.default.removeItem(at: probe)
+            removed = true
+        } catch {
+            removed = false
+        }
+        guard removed, readback == payload else {
+            return .unverified
+        }
+        return .verified
+    }
+
+    private func probePrivileged(
+        _ location: FileLocation
+    ) async -> (probe: FileLocationProbe, stopRound: Bool,
+                continueSameAncestor: Bool) {
         do {
             let lease = try await PrivilegedDirectoryAccess.acquire(
                 access: location.access,
@@ -614,16 +824,21 @@ final class FileLocationsModel {
             )
             do {
                 let entries = try await lease.list()
-                let writable = FileManager.default.isWritableFile(
-                    atPath: lease.workspaceRootURL.path
-                )
+                // Access check only — never probe-write a system
+                // directory to earn a label, and never judge write
+                // by a plain path the extension may not cover.
+                // The lease was acquired with the write action;
+                // its capability is unknown until a real attempt,
+                // so this reports unverified (attempt allowed).
+                let writeState = LocationWriteState.from(
+                    capabilities: await lease.capabilities)
                 let routeName = lease.route.displayName
                 await lease.close()
-                return .available(
+                return (.available(
                     routeName: routeName,
-                    writable: writable,
+                    writeState: writeState,
                     entryCount: entries.count
-                )
+                ), false, false)
             } catch {
                 await lease.close()
                 // The grant itself succeeded; only listing failed
@@ -637,19 +852,50 @@ final class FileLocationsModel {
                 // are no verdict and must not pin a 300s partial.
                 guard PrivilegedAccessModel.isListPermissionRefusal(error)
                 else {
-                    return .unverified(message: error.localizedDescription)
+                    // List-stage failure: the grant landed, so
+                    // sibling/child probes may still be served
+                    // from the ancestor cache without a daemon
+                    // ask; do not stop the round — except a
+                    // transient list failure (stage 14):
+                    // EMFILE/ENFILE exhausts the descriptor walk
+                    // a cache-served sibling still needs, and
+                    // -2/timeout/-6/-44 is the not-answering
+                    // daemon distinct remaining roots would
+                    // re-ask. Banner/app-root rounds stop on
+                    // the same errors; locations now match.
+                    let daemonBacked = Self
+                        .isDaemonBacked(location.access)
+                    return (.unverified(
+                        message: error.localizedDescription),
+                        daemonBacked && PrivilegedAccessModel
+                            .isTransient(error),
+                        daemonBacked && PrivilegedAccessModel
+                            .isDaemonNotAnswering(error))
                 }
-                return .partial(message: String(
+                return (.partial(message: String(
                     format: NSLocalizedString(
                         "files.locations.probe.granted_not_listable_format",
                         comment: ""),
-                    error.localizedDescription))
+                    error.localizedDescription)), false, false)
             }
         } catch {
-            if error is CancellationError || PrivilegedAccessModel.isTransient(error) {
-                return .unverified(message: error.localizedDescription)
+            if error is CancellationError {
+                return (.unverified(
+                    message: error.localizedDescription),
+                    false, false)
             }
-            return .unavailable(message: error.localizedDescription)
+            if PrivilegedAccessModel.isTransient(error) {
+                // Acquire-stage: no grant landed, so
+                // same-ancestor children would re-ask the
+                // daemon — full stop, no continuation.
+                return (.unverified(
+                    message: error.localizedDescription),
+                    Self.isDaemonBacked(location.access),
+                    false)
+            }
+            return (.unavailable(
+                message: error.localizedDescription),
+                false, false)
         }
     }
 }
@@ -682,6 +928,10 @@ enum PrivilegedDirectoryAccess {
                 lifetime: .seconds(15 * 60)
             )
         } catch {
+            // Cancellation is not a refusal (stage 38): the
+            // leaf retry below would re-ask the daemon for a
+            // caller that already went away.
+            if error is CancellationError { throw error }
             // Library ancestor refused but exact leaf may grant
             // (SpringBoard/Preferences on device): one leaf retry,
             // serialized + negative-cached by the engine.
@@ -716,6 +966,11 @@ enum PrivilegedDirectoryAccess {
                     where code == -6 || code == -44:
                     // Transient daemon-load codes: no leaf retry
                     // (double daemon ask under load, probes too).
+                    throw error
+                case .posix(let code)
+                    where code == EMFILE || code == ENFILE:
+                    // Descriptor exhaustion: a leaf retry needs
+                    // descriptors too and proves nothing.
                     throw error
                 default:
                     break
@@ -958,7 +1213,7 @@ final class PrivilegedDirectoryModel {
     private(set) var isLoading = false
     private var reloadQueued = false
     private(set) var routeName: String?
-    private(set) var writable: Bool?
+    private(set) var writeState: LocationWriteState?
     var errorMessage: String?
     var statusMessage: String?
 
@@ -1023,7 +1278,21 @@ final class PrivilegedDirectoryModel {
                 return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
             }
             routeName = lease.route.displayName
-            writable = FileManager.default.isWritableFile(atPath: lease.workspaceRootURL.path)
+            // Listing proves read only; a previous verified write
+            // in this directory stays verified across reloads.
+            // Otherwise the lease's write capability decides:
+            // unknown stays unverified with creation allowed, so
+            // a plain-path check can no longer deadlock the
+            // directory out of ever earning verified.
+            if writeState != .verified {
+                let fromLease = LocationWriteState.from(
+                    capabilities: await lease.capabilities)
+                // Capability-verified means a write op succeeded
+                // under this lease, but this model's `verified`
+                // requires write + readback (create paths set it
+                // themselves); a bare listing must not promote.
+                writeState = fromLease == .verified ? .unverified : fromLease
+            }
             errorMessage = nil
         } catch is CancellationError {
             // Navigated away mid-load: not a failure verdict.
@@ -1037,18 +1306,75 @@ final class PrivilegedDirectoryModel {
     /// Creates a folder in this directory through the held lease. The
     /// caller shows `path` in the sheet, so where it lands is never a guess.
     func createFolder(named rawName: String) async -> String? {
+        // Name validation / collision are not write evidence:
+        // a typo must not downgrade a verified write state.
+        let name: String
         do {
-            let name = try PrivilegedDirectoryAccess.validateNewItemName(rawName)
+            name = try PrivilegedDirectoryAccess.validateNewItemName(rawName)
             guard !entries.contains(where: { $0.name == name }) else {
                 throw SystemAccessError.alreadyExists
             }
-            try await withLease { lease in
-                try await lease.createDirectory(name: name)
+        } catch {
+            if case SystemAccessError.alreadyExists = error {
+                await load()
+            }
+            return error.localizedDescription
+        }
+        do {
+            // Verified only after write + readback hit. A
+            // readback miss/error/cancel is NOT success (Grok R2
+            // Med6): the folder may exist, but reporting nil
+            // would claim a confirmed create we never confirmed.
+            // Cancellation propagates out of the readback instead
+            // of being swallowed by try? into a false success.
+            let readBack: Bool
+            do {
+                readBack = try await withLease { lease in
+                    try await lease.createDirectory(name: name)
+                    do {
+                        let listed = try await lease.list()
+                        return listed.contains {
+                            $0.file.relativePath == name && $0.isDirectory
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // Readback IO/expiry after the create
+                        // landed: unconfirmed (false below), and
+                        // swallowing here stops withLease retrying
+                        // the create into alreadyExists.
+                        return false
+                    }
+                }
+            } catch is CancellationError {
+                writeState = .unverified
+                await load()
+                return CancellationError().localizedDescription
             }
             statusMessage = nil
+            writeState = readBack ? .verified : .unverified
             await load()
-            return nil
+            return readBack ? nil : NSLocalizedString(
+                "files.create.readback_unconfirmed", comment: "")
         } catch {
+            if case SystemAccessError.permissionDenied = error {
+                // Real denied attempt: honest read-only label.
+                // Creation stays enabled (view), so a later
+                // success can still replace this verdict.
+                writeState = .readOnly
+            } else if writeState == .verified {
+                // A collision (alreadyExists, incl. the race
+                // where the name appeared after listing) or an
+                // over-long name (ENAMETOOLONG, only the file
+                // system knows the exact limit) is not write
+                // evidence either.
+                if Self.isNameOnlyCreateError(error) {
+                    // keep verified
+                } else {
+                    writeState = .unverified
+                }
+            }
+            await load()
             return error.localizedDescription
         }
     }
@@ -1056,13 +1382,23 @@ final class PrivilegedDirectoryModel {
     /// Creates a text file through the engine's staged write + exclusive
     /// create, refusing to overwrite an existing entry.
     func createTextFile(named rawName: String, content: String) async -> String? {
+        // Name validation / collision are not write evidence:
+        // a typo must not downgrade a verified write state.
+        let name: String
         do {
-            let name = try PrivilegedDirectoryAccess.validateNewItemName(rawName)
+            name = try PrivilegedDirectoryAccess.validateNewItemName(rawName)
             guard !entries.contains(where: { $0.name == name }) else {
                 throw SystemAccessError.alreadyExists
             }
+        } catch {
+            if case SystemAccessError.alreadyExists = error {
+                await load()
+            }
+            return error.localizedDescription
+        }
+        do {
             let data = Data(content.utf8)
-            try await withLease { lease in
+            let readBack = try await withLease { lease in
                 let staged = try await lease.writeStagedFile(
                     data: data,
                     transactionID: UUID()
@@ -1084,12 +1420,64 @@ final class PrivilegedDirectoryModel {
                     await lease.removeStagedFile(stagedRelativePath: staged)
                     throw error
                 }
+                // Verified only after write + readback of the
+                // target itself matching. Readback error/mismatch
+                // is unconfirmed, not success (Grok R2 Med6);
+                // cancellation propagates, never try?-swallowed.
+                // Other readback errors return false so withLease
+                // does not retry the exclusive create.
+                do {
+                    // Capped readback (stage 29): the target was
+                    // just created at data.count; an unbounded
+                    // read of a swapped/grown file is not a
+                    // verification, it is an allocation.
+                    if let workspace = lease as? DirectoryWorkspace {
+                        return try await workspace.readCapped(
+                            name, maxBytes: data.count) == data
+                    }
+                    return try await lease.read(name) == data
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    return false
+                }
             }
             statusMessage = nil
+            writeState = readBack ? .verified : .unverified
             await load()
-            return nil
+            return readBack ? nil : NSLocalizedString(
+                "files.create.readback_unconfirmed", comment: "")
         } catch {
+            // Includes readback IO/cancellation errors after the
+            // exclusive create landed: unconfirmed, label
+            // downgraded, error surfaced — never nil success.
+            if case SystemAccessError.permissionDenied = error {
+                writeState = .readOnly
+            } else if writeState == .verified {
+                // Collision / over-long name is not write
+                // evidence (see above).
+                if Self.isNameOnlyCreateError(error) {
+                    // keep verified
+                } else {
+                    writeState = .unverified
+                }
+            }
+            await load()
             return error.localizedDescription
+        }
+    }
+
+    /// Create failures that indict only the chosen name, never
+    /// the directory's writability: a collision, or a name the
+    /// file system rejects as too long.
+    private static func isNameOnlyCreateError(_ error: any Error) -> Bool {
+        switch error {
+        case SystemAccessError.alreadyExists:
+            return true
+        case SystemAccessError.posix(let code):
+            return code == ENAMETOOLONG
+        default:
+            return false
         }
     }
 
@@ -1134,7 +1522,8 @@ final class PrivilegedAccessModel {
         case granted(routeName: String)
         /// Some areas work and some do not: the certificate clearly
         /// grants something, so a bundle-ID reinstall prescription would
-        /// be wrong. Area names are proper nouns, shown as-is.
+        /// be wrong. Area strings are `PrivilegedProbeArea`
+        /// localized display names; identity keys off the enum.
         /// `unverifiedAreas` were cancelled or timed out before a real
         /// verdict; they are neither granted nor denied.
         /// `reachableAreas` were granted by the daemon but listing the
@@ -1142,16 +1531,27 @@ final class PrivilegedAccessModel {
         /// grants landed while root listing was refused). Reachable is
         /// proven access, so it is never reported as denied; it is also
         /// not all-green, because browsing that root will not work.
+        /// `previouslyVerifiedAreas` were not rechecked successfully
+        /// this round (transient daemon failure) but carry bound read
+        /// evidence from an earlier real listing (Wallet): neither
+        /// this-round granted (never all-green) nor "not verified
+        /// yet", which would misreport the earlier proof.
         case partial(
             grantedAreas: [String],
             reachableAreas: [String],
             deniedAreas: [String],
-            unverifiedAreas: [String]
+            unverifiedAreas: [String],
+            previouslyVerifiedAreas: [String]
         )
         /// No area granted yet, but at least one probe never reached a
         /// verdict (cancelled / timed out), so "not granted" — and the
         /// reinstall prescription that comes with it — would be a guess.
-        case unverified(deniedAreas: [String], unverifiedAreas: [String], message: String)
+        case unverified(
+            deniedAreas: [String],
+            unverifiedAreas: [String],
+            previouslyVerifiedAreas: [String],
+            message: String
+        )
         case notGranted(message: String)
     }
 
@@ -1162,17 +1562,22 @@ final class PrivilegedAccessModel {
     private let access: any SystemAccess
     private let routes: SystemAccessRouteStore
     private let documentsRootURL: URL?
+    /// Wallet evidence store; injectable so tests never read or
+    /// clear the real defaults.
+    private let evidenceDefaults: UserDefaults
     /// Injectable for tests; production shares one cache app-wide.
     var probeCache = PrivilegedProbeCache()
 
     init(
         access: any SystemAccess = AuthorizedSystemAccess(),
         routes: SystemAccessRouteStore = .shared,
-        documentsRootURL: URL? = nil
+        documentsRootURL: URL? = nil,
+        evidenceDefaults: UserDefaults = .standard
     ) {
         self.access = access
         self.routes = routes
         self.documentsRootURL = documentsRootURL
+        self.evidenceDefaults = evidenceDefaults
     }
 
     private var isChecking = false
@@ -1256,38 +1661,62 @@ final class PrivilegedAccessModel {
         // what the exploit grants as a whole, so gating the banner
         // on them called a complete grant "incomplete". SpringBoard
         // and Preferences are the Library subtrees engines use.
-        let probes: [(name: String, kind: ProbeKind)] = [
-            ("SpringBoard", .location(
+        let probes: [(area: PrivilegedProbeArea, kind: ProbeKind)] = [
+            (.springBoard, .location(
                 .privateDirectory(rootPath: "/private/var/mobile/Library/SpringBoard"),
                 path: "/private/var/mobile/Library/SpringBoard")),
-            ("Preferences", .location(
+            (.preferences, .location(
                 .privateDirectory(rootPath: "/private/var/mobile/Library/Preferences"),
                 path: "/private/var/mobile/Library/Preferences")),
-            ("App Groups", .location(
+            (.appGroups, .location(
                 .privateDirectory(rootPath: "/private/var/mobile/Containers/Shared/AppGroup"),
                 path: "/private/var/mobile/Containers/Shared/AppGroup")),
-            ("Wallet Passes", .location(
+            (.walletPasses, .location(
                 .passes(rootPath: "/private/var/mobile/Library/Passes/Cards"),
                 path: "/private/var/mobile/Library/Passes/Cards")),
-            ("App Data", .location(
+            (.appData, .location(
                 .privateDirectory(rootPath: "/private/var/mobile/Containers/Data/Application"),
                 path: "/private/var/mobile/Containers/Data/Application"))
         ]
-        var granted: [String] = []
-        var reachable: [String] = []
-        var denied: [String] = []
-        var unverified: [String] = []
-        var transient: Set<String> = []
+        var granted: [PrivilegedProbeArea] = []
+        var reachable: [PrivilegedProbeArea] = []
+        var denied: [PrivilegedProbeArea] = []
+        var unverified: [PrivilegedProbeArea] = []
+        var previouslyVerified: [PrivilegedProbeArea] = []
+        var transient: Set<PrivilegedProbeArea> = []
         var routeName: String?
         var firstFailure: String?
+        // Med2: once an acquisition fails transiently (bridge
+        // busy / VoiceShortcuts not answering, -2; timeout; daemon
+        // load -6/-44), the daemon has just said it cannot answer:
+        // probing the remaining areas this round only hammers it
+        // and flip-flops verdicts. Remaining areas are unverified
+        // without an acquisition. Hard refusals (EPERM etc.) and
+        // sub-probe cancellation continue as before. A transient
+        // list failure after a landed grant stops the round too
+        // (Grok R2 Med4): list() uses the same bridge, so -2 /
+        // timeout there is the same not-answering daemon.
+        var transientStop = false
         for probe in probes {
+            if transientStop {
+                transient.insert(probe.area)
+                unverified.append(probe.area)
+                continue
+            }
             do {
                 let lease = try await acquire(probe.kind)
                 do {
-                    _ = try await lease.list()
+                    let entries = try await lease.list()
                     if routeName == nil { routeName = lease.route.displayName }
                     await lease.close()
-                    granted.append(probe.name)
+                    granted.append(probe.area)
+                    // Only a non-empty real Cards listing records
+                    // read evidence; an empty root proves nothing
+                    // about card access.
+                    if probe.area == .walletPasses, !entries.isEmpty {
+                        WalletAccessEvidence.recordReadVerified(
+                            defaults: evidenceDefaults)
+                    }
                 } catch {
                     await lease.close()
                     // Grant landed, listing failed: reachable, not
@@ -1297,48 +1726,85 @@ final class PrivilegedAccessModel {
                         // Cancellation/transient and every non-
                         // permission list error: no verdict, never
                         // a structural reachable pinned for 300s.
-                        transient.insert(probe.name)
-                        unverified.append(probe.name)
+                        transient.insert(probe.area)
+                        unverified.append(probe.area)
+                        if Self.isTransient(error) {
+                            transientStop = true
+                        }
                     } else {
                         if routeName == nil {
                             routeName = lease.route.displayName
                         }
-                        reachable.append(probe.name)
+                        reachable.append(probe.area)
                     }
                     if firstFailure == nil {
                         firstFailure = error.localizedDescription
                     }
                 }
             } catch is CancellationError {
-                transient.insert(probe.name)
+                transient.insert(probe.area)
                 // A cancelled sub-probe (timeout race loser, engine
                 // cancellation check after a grant) is no verdict at
                 // all: record this area unverified, never let it flip
                 // granted areas or surface as the overall error.
-                unverified.append(probe.name)
+                unverified.append(probe.area)
             } catch SystemAccessError.timedOut {
-                transient.insert(probe.name)
-                unverified.append(probe.name)
+                // Acquire-stage timeout (list errors are handled
+                // above): daemon not answering, stop the round.
+                transient.insert(probe.area)
+                unverified.append(probe.area)
+                transientStop = true
                 if firstFailure == nil {
                     firstFailure = SystemAccessError.timedOut.localizedDescription
                 }
             } catch {
                 if Self.isTransient(error) {
                     // Daemon-load failure is no verdict: unverified,
-                    // never a hard denial / reinstall verdict.
-                    transient.insert(probe.name)
-                    unverified.append(probe.name)
+                    // never a hard denial / reinstall verdict, and
+                    // no further acquisitions this round (Med2).
+                    transient.insert(probe.area)
+                    unverified.append(probe.area)
+                    transientStop = true
                 } else {
-                    denied.append(probe.name)
+                    denied.append(probe.area)
                 }
                 if firstFailure == nil { firstFailure = error.localizedDescription }
             }
         }
+        // A hard Wallet denial (grant refused, or grant landed
+        // but listing refused on permission grounds) voids past
+        // evidence: current refusal outranks past success, so a
+        // later transient round cannot resurrect it.
+        if denied.contains(.walletPasses)
+            || reachable.contains(.walletPasses) {
+            WalletAccessEvidence.clear(defaults: evidenceDefaults)
+        }
+        // Wallet read evidence outranks a transient probe failure
+        // only as history (Med5): cards demonstrably loaded
+        // before, so a daemon-not-answering (-2) round must not
+        // demote Wallet to "not verified yet" — but Cards was not
+        // listed this round, so it must not join this round's
+        // granted areas or make the banner all-green either. It
+        // lands in previouslyVerified: last read verified, not
+        // rechecked this round. A hard denial is never
+        // overridden (and cleared the evidence above). Write
+        // remains separately labeled unverified in the banner
+        // until a real replacement receipt proves it. The area
+        // stays in `transient` so this not-rechecked verdict
+        // caches briefly, never for the full TTL.
+        if unverified.contains(.walletPasses),
+           WalletAccessEvidence.readVerified(defaults: evidenceDefaults) {
+            unverified.removeAll { $0 == .walletPasses }
+            if !previouslyVerified.contains(.walletPasses) {
+                previouslyVerified.append(.walletPasses)
+            }
+        }
         state = Self.aggregate(
-            granted: granted,
-            reachable: reachable,
-            denied: denied,
-            unverified: unverified,
+            granted: granted.map(\.displayName),
+            reachable: reachable.map(\.displayName),
+            denied: denied.map(\.displayName),
+            unverified: unverified.map(\.displayName),
+            previouslyVerified: previouslyVerified.map(\.displayName),
             routeName: routeName ?? routes.route.displayName,
             firstFailure: firstFailure ?? ""
         )
@@ -1380,13 +1846,37 @@ final class PrivilegedAccessModel {
 
     /// Daemon-load failures that say nothing about the grant itself:
     /// timeouts and bridge codes -2 (VoiceShortcuts did not answer),
-    /// -6 (daemon refused) and -44 (MG race lost).
+    /// -6 (daemon refused) and -44 (MG race lost). Descriptor
+    /// exhaustion (EMFILE/ENFILE) is the local form of the same
+    /// no-verdict shape: the grant was never really tested, and
+    /// acquiring the remaining areas only fails the same way, so
+    /// it stops the round instead of reading as a hard denial.
+    /// Daemon-not-answering subset of transient (timeout,
+    /// load codes -2/-6/-44), excluding descriptor
+    /// exhaustion: after a landed grant, cache-served
+    /// same-ancestor children need no daemon answer, but
+    /// they do need descriptors.
+    nonisolated static func isDaemonNotAnswering(
+        _ error: any Error
+    ) -> Bool {
+        switch error {
+        case SystemAccessError.timedOut:
+            return true
+        case SystemAccessError.acquisitionFailed(_, let code, _):
+            return [-2, -6, -44].contains(code)
+        default:
+            return false
+        }
+    }
+
     nonisolated static func isTransient(_ error: any Error) -> Bool {
         switch error {
         case SystemAccessError.timedOut:
             return true
         case SystemAccessError.acquisitionFailed(_, let code, _):
             return [-2, -6, -44].contains(code)
+        case SystemAccessError.posix(let code):
+            return code == EMFILE || code == ENFILE
         default:
             return false
         }
@@ -1400,13 +1890,16 @@ final class PrivilegedAccessModel {
         reachable: [String] = [],
         denied: [String],
         unverified: [String],
+        previouslyVerified: [String] = [],
         routeName: String,
         firstFailure: String
     ) -> State {
-        // All-green only when every area granted AND listed; a
-        // reachable-but-not-listable area keeps the banner partial.
+        // All-green only when every area granted AND listed this
+        // round; a reachable-but-not-listable area, or one only
+        // previously verified and not rechecked this round
+        // (Med5), keeps the banner partial.
         if !granted.isEmpty && denied.isEmpty && unverified.isEmpty
-            && reachable.isEmpty {
+            && reachable.isEmpty && previouslyVerified.isEmpty {
             return .granted(routeName: routeName)
         }
         // Partial needs fresh proven access (granted or reachable)
@@ -1416,13 +1909,15 @@ final class PrivilegedAccessModel {
                 grantedAreas: granted,
                 reachableAreas: reachable,
                 deniedAreas: denied,
-                unverifiedAreas: unverified
+                unverifiedAreas: unverified,
+                previouslyVerifiedAreas: previouslyVerified
             )
         }
-        if !unverified.isEmpty {
+        if !unverified.isEmpty || !previouslyVerified.isEmpty {
             return .unverified(
                 deniedAreas: denied,
                 unverifiedAreas: unverified,
+                previouslyVerifiedAreas: previouslyVerified,
                 message: firstFailure
             )
         }
@@ -1436,12 +1931,18 @@ final class PrivilegedAccessModel {
         // unbounded; reading it whole on the main actor grows with it.
         guard let handle = try? FileHandle(forReadingFrom: logURL) else { return nil }
         defer { try? handle.close() }
-        let size = (try? handle.seekToEnd()) ?? 0
+        // Stage 30: a failed seek must not fall back to reading
+        // the whole unbounded log, and the read itself is capped
+        // at the tail size — the file can grow between the seek
+        // and the read. Lossy decoding: the tail can start
+        // mid-scalar, which must not hide the last line.
+        guard let size = try? handle.seekToEnd() else { return nil }
         let tail: UInt64 = 8192
-        try? handle.seek(toOffset: size > tail ? size - tail : 0)
-        guard let data = try? handle.readToEnd(),
-              let text = String(data: data, encoding: .utf8)
+        guard (try? handle.seek(
+            toOffset: size > tail ? size - tail : 0)) != nil,
+              let data = try? handle.read(upToCount: Int(tail))
         else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
         return text.split(separator: "\n").last.map(String.init)
     }
 }

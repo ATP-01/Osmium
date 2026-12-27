@@ -67,7 +67,12 @@ public struct PrivilegedDirectoryView: View {
                 } label: {
                     Label("common.create", systemImage: "plus")
                 }
-                .disabled(model.writable != true || model.errorMessage != nil || model.isLoading || alertFailure != nil)
+                // `readOnly` (a real denied attempt) does not
+                // disable creation: conditions change, and
+                // disabling would deadlock the directory out of
+                // ever earning `verified`. Attempts fail with
+                // the system's real error instead.
+                .disabled(model.writeState == nil || model.errorMessage != nil || model.isLoading || alertFailure != nil)
                 .accessibilityIdentifier("files.privileged.createMenu")
             }
         }
@@ -115,29 +120,25 @@ public struct PrivilegedDirectoryView: View {
                         .padding(.vertical, 3)
                         .background(Color.purple.opacity(0.12), in: Capsule())
                 }
-                if let writable = model.writable {
-                    Text(
-                        LocalizedStringKey(
-                            writable
-                                ? "files.locations.probe.readable_writable"
-                                : "files.locations.probe.readable"
+                if let writeState = model.writeState {
+                    Text(LocalizedStringKey(writeState.labelKey))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(
+                            writeState == .verified ? Color.green : Color.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            (writeState == .verified ? Color.green : Color.secondary)
+                                .opacity(0.12),
+                            in: Capsule()
                         )
-                    )
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(writable ? Color.green : Color.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        (writable ? Color.green : Color.secondary).opacity(0.12),
-                        in: Capsule()
-                    )
                 }
             }
             Text(model.path)
                 .font(.footnote.monospaced())
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
-            if model.writable == false {
+            if model.writeState == .readOnly {
                 Text("files.privileged.read_only_note")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -383,6 +384,9 @@ private struct PrivilegedCreationSheet: View {
     }
 
     private func submit() async {
+        // Stage 30: two taps can queue two submit tasks before
+        // the button disables; the second must not re-create.
+        guard !isCreating else { return }
         isCreating = true
         errorMessage = nil
         defer { isCreating = false }
