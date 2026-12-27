@@ -480,6 +480,8 @@ final class AppToolboxDraftAndApplyTests: XCTestCase {
         await harness.service.releaseSession(session)
         XCTAssertEqual(scan.report.limitedContainers, 1,
                        "identity-unreadable container counts limited")
+        // Plain path omits the orphan: no row names it, the
+        // limited count is the unnamed remainder.
         XCTAssertTrue(scan.report.entries.allSatisfy { !$0.limited },
                       "no entry row names the orphan container")
         XCTAssertFalse(scan.report.completed)
@@ -1049,10 +1051,17 @@ final class CacheScannerFDTests: XCTestCase {
             ".com.apple.mobile_container_manager.metadata.plist"))
         try Data(repeating: 7, count: 4096).write(
             to: caches.appendingPathComponent("blob.bin"))
-        // Identity-unreadable container: counted, not silent.
-        let orphan = root.appendingPathComponent(UUID().uuidString)
+        // Identity-unreadable container (0.3.7): scanned by
+        // UUID as an unknown app, limited, never selected by
+        // default — not silently skipped (device 419/419).
+        let orphanName = UUID().uuidString
+        let orphan = root.appendingPathComponent(orphanName)
+        let orphanCaches = orphan.appendingPathComponent(
+            "Library/Caches")
         try FileManager.default.createDirectory(
-            at: orphan, withIntermediateDirectories: true)
+            at: orphanCaches, withIntermediateDirectories: true)
+        try Data(repeating: 9, count: 2048).write(
+            to: orphanCaches.appendingPathComponent("blob.bin"))
         // Non-UUID directory: not a container, neither counted
         // as listed nor probed.
         try FileManager.default.createDirectory(
@@ -1070,9 +1079,15 @@ final class CacheScannerFDTests: XCTestCase {
         let enumeration = try await CacheScanner.enumerateInstancesFD(
             appDataLease: lease, roots: roots)
         XCTAssertEqual(enumeration.listedContainers, 2)
-        XCTAssertEqual(enumeration.identityUnreadable, 1)
-        XCTAssertEqual(enumeration.instances.map(\.bundleID),
-                       ["com.example.fdapp"])
+        XCTAssertEqual(enumeration.identityUnreadable, 0)
+        XCTAssertEqual(enumeration.unidentifiedContainers, 1)
+        XCTAssertEqual(
+            Set(enumeration.instances.map(\.bundleID)),
+            ["com.example.fdapp", orphanName.lowercased()])
+        let unknown = try XCTUnwrap(enumeration.instances.first {
+            $0.metadataSource == .directoryName
+        })
+        XCTAssertEqual(unknown.bundleID, orphanName.lowercased())
 
         let scanner = CacheScanner()
         let report = await scanner.scanFD(
@@ -1080,20 +1095,316 @@ final class CacheScannerFDTests: XCTestCase {
             instances: enumeration.instances,
             exclusions: CacheExclusionPolicy(),
             minimumDisplayBytes: 0)
-        XCTAssertEqual(report.checkedContainers, 1)
-        XCTAssertEqual(report.entries.count, 1)
-        XCTAssertFalse(report.entries[0].limited)
-        XCTAssertGreaterThan(report.entries[0].cacheLogicalBytes, 0)
+        XCTAssertEqual(report.checkedContainers, 2)
+        XCTAssertEqual(report.entries.count, 2)
+        let knownEntry = try XCTUnwrap(report.entries.first {
+            $0.bundleID == "com.example.fdapp"
+        })
+        XCTAssertFalse(knownEntry.limited)
+        XCTAssertGreaterThan(knownEntry.cacheLogicalBytes, 0)
+        let unknownEntry = try XCTUnwrap(report.entries.first {
+            $0.bundleID == orphanName.lowercased()
+        })
+        XCTAssertTrue(unknownEntry.limited)
+        XCTAssertFalse(unknownEntry.identityVerified)
+        XCTAssertTrue(knownEntry.identityVerified)
+        XCTAssertFalse(unknownEntry.selectedByDefault)
+        XCTAssertGreaterThan(unknownEntry.cacheLogicalBytes, 0)
+        XCTAssertFalse(report.completed)
 
+        // Gate L2: isolate the identityVerified flag on the
+        // FD side too — the scanned unknown row is also
+        // limited, so forge a limited=false copy carrying
+        // the same real container identity and snapshots;
+        // identityVerified=false must be the sole reason
+        // cleanFD skips it.
+        XCTAssertNotNil(unknownEntry.containerIdentity)
+        XCTAssertFalse(unknownEntry.targetSnapshots.isEmpty)
+        let forgedUnverified = CacheScanEntry(
+            id: unknownEntry.id, kind: unknownEntry.kind,
+            instanceID: unknownEntry.instanceID,
+            bundleID: unknownEntry.bundleID,
+            displayName: unknownEntry.displayName,
+            containerPath: unknownEntry.containerPath,
+            containerIdentity: unknownEntry.containerIdentity,
+            targetSnapshots: unknownEntry.targetSnapshots,
+            cacheLogicalBytes: unknownEntry.cacheLogicalBytes,
+            cacheAllocatedBytes:
+                unknownEntry.cacheAllocatedBytes,
+            tempLogicalBytes: unknownEntry.tempLogicalBytes,
+            tempAllocatedBytes: unknownEntry.tempAllocatedBytes,
+            cacheKnown: unknownEntry.cacheKnown,
+            tempKnown: unknownEntry.tempKnown,
+            limited: false, excluded: false,
+            selectedByDefault: true, identityVerified: false)
+        let forgedResult = await scanner.cleanFD(
+            appDataLease: lease, entries: [forgedUnverified],
+            exclusions: CacheExclusionPolicy(),
+            scannedAt: report.scannedAt)
+        XCTAssertTrue(forgedResult.cleanedEntryIDs.isEmpty)
+        XCTAssertTrue(
+            forgedResult.skippedInvalidIDs
+                .contains(unknownEntry.id),
+            "\(forgedResult.skippedInvalidIDs)")
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: orphanCaches
+                .appendingPathComponent("blob.bin").path),
+            "unverified identity must never be cleaned (FD)")
+
+        // Full entry list (audit G1/A5): cleanFD hard-skips
+        // the unknown container; its blob survives.
         let result = await scanner.cleanFD(
             appDataLease: lease,
             entries: report.entries,
             exclusions: CacheExclusionPolicy(),
             scannedAt: report.scannedAt)
-        XCTAssertEqual(result.cleanedEntryIDs, [report.entries[0].id])
+        XCTAssertEqual(result.cleanedEntryIDs, [knownEntry.id])
+        XCTAssertTrue(
+            result.skippedInvalidIDs.contains(unknownEntry.id),
+            "\(result.skippedInvalidIDs)")
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: caches.appendingPathComponent("blob.bin").path))
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: orphanCaches
+                .appendingPathComponent("blob.bin").path),
+            "unknown container must never be cleaned")
+
+        // Excluding the unknown UUID must not launder it
+        // into a completed scan (audit G1).
+        let excludedReport = await scanner.scanFD(
+            appDataLease: lease,
+            instances: enumeration.instances,
+            exclusions: CacheExclusionPolicy(
+                excludedBundleIDs: [orphanName.lowercased()]),
+            minimumDisplayBytes: 0)
+        XCTAssertFalse(excludedReport.completed)
+        XCTAssertGreaterThanOrEqual(
+            excludedReport.limitedContainers, 1)
         await lease.close()
+    }
+
+    /// Shared identity parser (audit G3/A7): plist blob,
+    /// multiline identifier: text, plain + trailing NUL,
+    /// garbage rejected.
+    func testContainerIdentityParserShapes() throws {
+        let plist = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "MCMMetadataIdentifier": "com.example.plist"
+            ], format: .binary, options: 0)
+        XCTAssertEqual(
+            AppPathSafety.containerIdentity(from: plist),
+            "com.example.plist")
+        XCTAssertEqual(
+            AppPathSafety.containerIdentity(from: Data(
+                "version: 1\nidentifier: com.example.text\nother: x\n"
+                    .utf8)),
+            "com.example.text")
+        var plain = Data("com.example.plain".utf8)
+        plain.append(contentsOf: [0, 0, 0])
+        XCTAssertEqual(
+            AppPathSafety.containerIdentity(from: plain),
+            "com.example.plain")
+        XCTAssertNil(AppPathSafety.containerIdentity(
+            from: Data("bplist00\u{1}\u{2} not an identity!!".utf8)))
+        XCTAssertNil(AppPathSafety.containerIdentity(
+            from: Data("identifier: not valid!!\n".utf8)))
+        // CRLF: trailing \r must not poison the identifier.
+        XCTAssertEqual(
+            AppPathSafety.containerIdentity(from: Data(
+                "version: 1\r\nidentifier: com.example.crlf\r\n"
+                    .utf8)),
+            "com.example.crlf")
+        // Dotless garbage and a plist without a valid
+        // identifier are verdicts, never text-parsed.
+        XCTAssertNil(AppPathSafety.containerIdentity(
+            from: Data("bplist00".utf8)))
+        XCTAssertNil(AppPathSafety.containerIdentity(
+            from: Data("dotlessgarbage".utf8)))
+        let noIdentifier = try PropertyListSerialization.data(
+            fromPropertyList: ["Other": "identifier: com.example.x"],
+            format: .xml, options: 0)
+        XCTAssertNil(AppPathSafety.containerIdentity(
+            from: noIdentifier))
+    }
+
+    /// Audit R2: an excluded unknown container counts once in
+    /// hiddenLimitedCount / mergedReport (not twice, not
+    /// swallowed), and pre-0.3.7 entries without
+    /// identityVerified decode as verified.
+    @MainActor
+    func testExcludedUnknownCountsOnceAndCodableBackCompat()
+        throws
+    {
+        func entry(
+            _ id: String, limited: Bool, excluded: Bool,
+            verified: Bool,
+            kind: CacheTargetKind = .appCacheAndTemp,
+            rowID: String? = nil
+        ) -> CacheScanEntry {
+            CacheScanEntry(
+                id: rowID ?? id, kind: kind, instanceID: id,
+                bundleID: verified ? "com.example.\(id)" : id,
+                displayName: id, containerPath: "/tmp/\(id)",
+                containerIdentity: nil, targetSnapshots: [],
+                cacheLogicalBytes: 0, cacheAllocatedBytes: 0,
+                tempLogicalBytes: 0, tempAllocatedBytes: 0,
+                cacheKnown: true, tempKnown: true,
+                limited: limited, excluded: excluded,
+                selectedByDefault: false,
+                customRelativePath: kind == .appCacheAndTemp
+                    ? nil : "Library/Custom",
+                identityVerified: verified)
+        }
+        let unknown = entry(
+            "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+            limited: true, excluded: true, verified: false)
+        let report = CacheScanReport(
+            entries: [unknown], checkedContainers: 1,
+            limitedContainers: 1, excludedCount: 1,
+            totalReclaimableLogicalBytes: 0,
+            totalReclaimableAllocatedBytes: 0,
+            completed: false, cancelled: false)
+        XCTAssertEqual(
+            AppToolboxIntentBackend.hiddenLimitedCount(
+                in: report), 1,
+            "excluded unknown counted once, not twice")
+        let merged = CleanerViewModel.mergedReport(
+            previous: report, cleanedEntryIDs: [],
+            rescan: report)
+        XCTAssertEqual(merged.limitedContainers, 1)
+        // Unnamed remainder still adds on top of the unknown.
+        let withRemainder = CacheScanReport(
+            entries: [unknown], checkedContainers: 2,
+            limitedContainers: 2, excludedCount: 1,
+            totalReclaimableLogicalBytes: 0,
+            totalReclaimableAllocatedBytes: 0,
+            completed: false, cancelled: false)
+        XCTAssertEqual(
+            AppToolboxIntentBackend.hiddenLimitedCount(
+                in: withRemainder), 2)
+        // Gate stage 3: one unknown container with an app row
+        // plus a custom row is one hidden container, not two
+        // (the scanners count both limited rows in
+        // limitedContainers, hence 2 there). An unnamed
+        // remainder on top still adds exactly one.
+        let unknownCustom = entry(
+            "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+            limited: true, excluded: true, verified: false,
+            kind: .customDirectory,
+            rowID: "custom:AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")
+        let appPlusCustom = CacheScanReport(
+            entries: [unknown, unknownCustom],
+            checkedContainers: 1,
+            limitedContainers: 2, excludedCount: 2,
+            totalReclaimableLogicalBytes: 0,
+            totalReclaimableAllocatedBytes: 0,
+            completed: false, cancelled: false)
+        XCTAssertEqual(
+            AppToolboxIntentBackend.hiddenLimitedCount(
+                in: appPlusCustom), 1,
+            "app + custom rows of one unknown container count once")
+        let appPlusCustomRemainder = CacheScanReport(
+            entries: [unknown, unknownCustom],
+            checkedContainers: 2,
+            limitedContainers: 3, excludedCount: 2,
+            totalReclaimableLogicalBytes: 0,
+            totalReclaimableAllocatedBytes: 0,
+            completed: false, cancelled: false)
+        XCTAssertEqual(
+            AppToolboxIntentBackend.hiddenLimitedCount(
+                in: appPlusCustomRemainder), 2)
+        // Codable back-compat: strip identityVerified.
+        let known = entry(
+            "known", limited: false, excluded: false,
+            verified: true)
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(known))
+                as? [String: Any])
+        object.removeValue(forKey: "identityVerified")
+        let decoded = try JSONDecoder().decode(
+            CacheScanEntry.self,
+            from: JSONSerialization.data(
+                withJSONObject: object))
+        XCTAssertTrue(decoded.identityVerified)
+    }
+
+    /// Audit R2: plain-path clean hard-blocks an
+    /// identity-unverified entry even when limited is false
+    /// (defense in depth, independent of the limited flag).
+    /// Gate L2: the entry carries a real container identity
+    /// and valid target snapshots, so identityVerified=false
+    /// is the sole rejection reason — a verified twin of the
+    /// same entry cleans, proving nothing else blocked it.
+    func testPlainCleanHardBlocksUnknownIdentity() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        let caches = root.appendingPathComponent("Library/Caches")
+        let tmp = root.appendingPathComponent("tmp")
+        try FileManager.default.createDirectory(
+            at: caches, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let blob = caches.appendingPathComponent("blob.bin")
+        try Data(repeating: 3, count: 128).write(to: blob)
+        let canonicalRoot = AppPathSafety.canonicalPath(root.path)
+        func stat(_ path: String) throws -> PosixStat {
+            try XCTUnwrap(try? PosixStat.lstat(path: path).get())
+        }
+        let rootStat = try stat(canonicalRoot)
+        func snapshot(
+            _ relative: String
+        ) throws -> CacheTargetSnapshot {
+            let path = canonicalRoot + "/" + relative
+            let targetStat = try stat(path)
+            return CacheTargetSnapshot(
+                path: path, relativePath: relative,
+                existed: true, identityKnown: true,
+                device: targetStat.device,
+                inode: targetStat.inode,
+                fileTypeMode: targetStat.fileType)
+        }
+        let unknownBundleID = UUID().uuidString.lowercased()
+        func entry(identityVerified: Bool) throws -> CacheScanEntry {
+            CacheScanEntry(
+                id: "cache:unknown:\(canonicalRoot)",
+                kind: .appCacheAndTemp, instanceID: "unknown",
+                bundleID: unknownBundleID,
+                displayName: "unknown",
+                containerPath: canonicalRoot,
+                containerIdentity: ContainerFileIdentity(
+                    device: rootStat.device, inode: rootStat.inode,
+                    mode: rootStat.mode,
+                    canonicalPath: canonicalRoot),
+                targetSnapshots: [
+                    try snapshot("Library/Caches"),
+                    try snapshot("tmp")
+                ],
+                cacheLogicalBytes: 128, cacheAllocatedBytes: 128,
+                tempLogicalBytes: 0, tempAllocatedBytes: 0,
+                cacheKnown: true, tempKnown: true,
+                limited: false, excluded: false,
+                selectedByDefault: true,
+                identityVerified: identityVerified)
+        }
+        let unverified = try entry(identityVerified: false)
+        let result = CacheScanner().clean(entries: [unverified])
+        XCTAssertTrue(result.cleanedEntryIDs.isEmpty)
+        XCTAssertTrue(
+            result.skippedInvalidIDs.contains(unverified.id),
+            "\(result.skippedInvalidIDs)")
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: blob.path),
+            "unverified identity must never be cleaned")
+        // Control: the identical entry with a verified
+        // identity cleans — the flag was the only blocker.
+        let verified = try entry(identityVerified: true)
+        let control = CacheScanner().clean(entries: [verified])
+        XCTAssertEqual(control.cleanedEntryIDs, [verified.id],
+                       "\(control.failures)")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: blob.path))
     }
 
     /// Gate stage 27: a container replaced since enumeration
@@ -2048,6 +2359,102 @@ final class CacheScannerFDTests: XCTestCase {
         XCTAssertEqual(scanned.limitedCount, 1)
     }
 
+    /// Gate stage 4 (L1): an unknown (.directoryName)
+    /// container with a custom target whose lease dies
+    /// during the custom scan is one hidden container in
+    /// the intent count, not two. scanFD (which the
+    /// service always runs first over the same instances)
+    /// already counted it — as a limited row when the
+    /// lease died after the app scan, or in its dead-lease
+    /// remainder when it died before — so the custom
+    /// dead-lease remainder must not count it again; with
+    /// no custom row in entries, hiddenLimitedCount could
+    /// not back a duplicate out. The custom scan still
+    /// reports incomplete, never completed.
+    @MainActor
+    func testCustomDeadLeaseUnknownCountedOnceIntent()
+        async throws
+    {
+        let (root, _, lease) = try makeFDfixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        await lease.scheduleExpiry()
+        let orphanName = UUID().uuidString
+        let orphan = root.appendingPathComponent(orphanName)
+        for dir in ["Library/Caches", "tmp", "Library/Media"] {
+            try FileManager.default.createDirectory(
+                at: orphan.appendingPathComponent(dir),
+                withIntermediateDirectories: true)
+        }
+        let unknown = AppInstance(
+            deviceID: "test",
+            bundleID: orphanName.lowercased(),
+            displayName: orphanName.lowercased(),
+            origin: .native,
+            dataContainerPath: orphan.path,
+            metadataSource: .directoryName)
+        let custom = CacheCustomTarget(
+            bundleID: unknown.bundleID, instanceID: unknown.id,
+            appName: unknown.displayName,
+            containerPath: unknown.dataContainerPath,
+            relativePath: "Library/Media", isFile: false,
+            autoSelect: true)
+        let scanner = CacheScanner()
+        func mergedHidden(
+            _ app: CacheScanReport,
+            _ customScan: CacheScanner.CustomScanFDResult
+        ) -> Int {
+            AppToolboxIntentBackend.hiddenLimitedCount(
+                in: CacheScanReport(
+                    entries: app.entries + customScan.entries,
+                    checkedContainers: app.checkedContainers,
+                    limitedContainers: app.limitedContainers
+                        + customScan.limitedCount,
+                    excludedCount: app.excludedCount,
+                    totalReclaimableLogicalBytes: 0,
+                    totalReclaimableAllocatedBytes: 0,
+                    completed: false, cancelled: false))
+        }
+        // Lease alive for the app scan (unknown row counted
+        // once), dead for the custom scan.
+        let appReport = await scanner.scanFD(
+            appDataLease: lease, instances: [unknown],
+            exclusions: CacheExclusionPolicy(),
+            minimumDisplayBytes: 0)
+        XCTAssertEqual(appReport.limitedContainers, 1)
+        XCTAssertEqual(appReport.entries.count, 1)
+        XCTAssertFalse(appReport.completed)
+        await lease.close()
+        let customAfterRow = await scanner.scanCustomTargetsFD(
+            appDataLease: lease, instances: [unknown],
+            customTargets: [custom],
+            exclusions: CacheExclusionPolicy())
+        XCTAssertTrue(customAfterRow.incomplete)
+        XCTAssertTrue(customAfterRow.entries.isEmpty)
+        XCTAssertEqual(customAfterRow.limitedCount, 0)
+        XCTAssertEqual(
+            mergedHidden(appReport, customAfterRow), 1,
+            "app row + dead-lease custom remainder is one container")
+        // Lease already dead for the app scan: its remainder
+        // counts the unknown container, custom adds nothing.
+        let deadAppReport = await scanner.scanFD(
+            appDataLease: lease, instances: [unknown],
+            exclusions: CacheExclusionPolicy(),
+            minimumDisplayBytes: 0)
+        XCTAssertEqual(deadAppReport.limitedContainers, 1)
+        XCTAssertTrue(deadAppReport.entries.isEmpty)
+        XCTAssertFalse(deadAppReport.completed)
+        let customAfterRemainder = await scanner
+            .scanCustomTargetsFD(
+                appDataLease: lease, instances: [unknown],
+                customTargets: [custom],
+                exclusions: CacheExclusionPolicy())
+        XCTAssertTrue(customAfterRemainder.incomplete)
+        XCTAssertEqual(customAfterRemainder.limitedCount, 0)
+        XCTAssertEqual(
+            mergedHidden(deadAppReport, customAfterRemainder), 1,
+            "app remainder + custom remainder is one container")
+    }
+
     @MainActor
     func testMeasureTreeFDWideTree() throws {
         let root = FileManager.default.temporaryDirectory
@@ -2265,8 +2672,15 @@ final class CacheScannerFDTests: XCTestCase {
             session: session, request: AppCacheScanRequest())
         XCTAssertEqual(scan.report.limitedContainers, 1,
                        "identity-unreadable container counts limited")
-        XCTAssertTrue(scan.report.entries.allSatisfy { !$0.limited },
-                      "no entry row names the orphan container")
+        // 0.3.7 FD: the orphan gets a limited unknown row
+        // (identityVerified false); the known row is clean.
+        XCTAssertTrue(scan.report.entries.contains {
+            $0.limited && !$0.identityVerified
+        }, "orphan row is limited + identity-unverified")
+        XCTAssertTrue(scan.report.entries.contains {
+            !$0.limited && $0.identityVerified
+                && $0.bundleID == "com.example.fdapp"
+        })
         XCTAssertFalse(scan.report.completed)
 
         let backend = AppToolboxIntentBackend(service: service)
@@ -7612,6 +8026,71 @@ final class CacheScannerFDTests: XCTestCase {
         XCTAssertFalse(mergedScoped.completed)
     }
 
+    /// Gate stage 4 (L2): a scoped-missing rescan counts
+    /// every unidentified container in its unnamed
+    /// remainder, including one the previous full scan
+    /// already shows as an unknown row the merge keeps —
+    /// merged limitedContainers must show that container
+    /// once, not twice. A genuinely unnamed remainder on
+    /// top (previous or rescan side) still adds, and the
+    /// merged report never reads completed.
+    @MainActor
+    func testMergedReportScopedMissingUnknownRowCountsOnce() {
+        let unknown = CacheScanEntry(
+            id: "cache:unknown:/tmp/AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+            kind: .appCacheAndTemp,
+            instanceID: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+            bundleID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            displayName: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            containerPath:
+                "/tmp/AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+            containerIdentity: nil, targetSnapshots: [],
+            cacheLogicalBytes: 0, cacheAllocatedBytes: 0,
+            tempLogicalBytes: 0, tempAllocatedBytes: 0,
+            cacheKnown: true, tempKnown: true,
+            limited: true, excluded: false,
+            selectedByDefault: false, identityVerified: false)
+        func report(
+            entries: [CacheScanEntry], limited: Int
+        ) -> CacheScanReport {
+            CacheScanReport(
+                entries: entries, checkedContainers: 1,
+                limitedContainers: limited, excludedCount: 0,
+                totalReclaimableLogicalBytes: 0,
+                totalReclaimableAllocatedBytes: 0,
+                completed: false, cancelled: false,
+                notes: [], scannedAt: Date())
+        }
+        let previous = report(entries: [unknown], limited: 1)
+        // Scoped rescan missed its target; its remainder is
+        // the same unknown container, no row of its own.
+        let scopedMissing = report(entries: [], limited: 1)
+        let merged = CleanerViewModel.mergedReport(
+            previous: previous, cleanedEntryIDs: [],
+            rescan: scopedMissing)
+        XCTAssertEqual(merged.entries.count, 1)
+        XCTAssertEqual(
+            merged.limitedContainers, 1,
+            "kept unknown row + scoped remainder is one container")
+        XCTAssertFalse(merged.completed)
+        // Rescan remainder naming the unknown container
+        // plus one genuinely unnamed container still adds.
+        let mergedExtra = CleanerViewModel.mergedReport(
+            previous: previous, cleanedEntryIDs: [],
+            rescan: report(entries: [], limited: 2))
+        XCTAssertEqual(mergedExtra.limitedContainers, 2)
+        XCTAssertFalse(mergedExtra.completed)
+        // Previous unnamed remainder (stage 35) is not eaten
+        // by the kept-row back-out.
+        let previousWithRemainder = report(
+            entries: [unknown], limited: 2)
+        let mergedPrevious = CleanerViewModel.mergedReport(
+            previous: previousWithRemainder,
+            cleanedEntryIDs: [], rescan: scopedMissing)
+        XCTAssertEqual(mergedPrevious.limitedContainers, 2)
+        XCTAssertFalse(mergedPrevious.completed)
+    }
+
     /// Gate stage 44: a rescan entry ID differing only
     /// in case replaces its previous row in the merge
     /// instead of duplicating it (and its bytes).
@@ -8934,7 +9413,9 @@ final class CacheScannerFDTests: XCTestCase {
                        "unreadable identity is not a completed full scan")
         XCTAssertGreaterThanOrEqual(
             scan.report.limitedContainers, 1)
-        let instance = try XCTUnwrap(scan.instances.first)
+        let instance = try XCTUnwrap(scan.instances.first {
+            $0.bundleID == "com.example.fdapp"
+        })
         let scoped = try await service.scanCaches(
             session: session,
             request: AppCacheScanRequest(
@@ -8949,6 +9430,23 @@ final class CacheScannerFDTests: XCTestCase {
             request: AppCacheScanRequest(
                 onlyInstanceIDs: ["native:com.example.gone:/x"]))
         XCTAssertFalse(missing.report.completed)
+        // Gate stage 4 (L2): a scoped rescan that finds the
+        // unknown container itself (plus a missing target)
+        // counts it once — its limited row — not again in
+        // the scoped-missing remainder.
+        let unknown = try XCTUnwrap(scan.instances.first {
+            $0.metadataSource == .directoryName
+        })
+        let scopedUnknown = try await service.scanCaches(
+            session: session,
+            request: AppCacheScanRequest(
+                onlyInstanceIDs: [
+                    unknown.id, "native:com.example.gone:/x"
+                ]))
+        XCTAssertFalse(scopedUnknown.report.completed)
+        XCTAssertEqual(
+            scopedUnknown.report.limitedContainers, 1,
+            "\(scopedUnknown.report.notes)")
         await lease.close()
     }
     /// Gate stage 52: a scoped rescan naming a LiveContainer

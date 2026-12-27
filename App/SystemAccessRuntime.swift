@@ -13,25 +13,19 @@ enum ContainerIdentity {
         // Bounded read (stage 33, see InstanceResolver).
         if let plist = AppPathSafety.readPlistDictionary(atPath: metadata),
            let identifier = plist["MCMMetadataIdentifier"] as? String,
-           !identifier.isEmpty {
+           AppPathSafety.isValidBundleID(identifier) {
             return identifier
         }
-        for key in ["com.apple.containermanager.identity",
-                    "com.apple.containermanager.identifier"] {
-            var buffer = [CChar](repeating: 0, count: 4096)
-            let length = getxattr(path, key, &buffer, buffer.count - 1, 0, XATTR_NOFOLLOW)
-            guard length > 0 else { continue }
-            let value = String(cString: buffer)
-            for line in value.split(separator: "\n") {
-                let candidate = line.trimmingCharacters(in: .whitespaces)
-                if candidate.hasPrefix("identifier:") {
-                    let identifier = candidate.dropFirst("identifier:".count)
-                        .trimmingCharacters(in: .whitespaces)
-                    if !identifier.isEmpty { return identifier }
-                }
+        for key in AppPathSafety.containerIdentityXattrNames {
+            // Shared parser (audit G3/A7): plist blob,
+            // identifier: line, or plain — validated, never
+            // "bplist00..." text garbage.
+            if let data = AppPathSafety.readExtendedAttributeData(
+                    path: path, name: key),
+               let identifier = AppPathSafety.containerIdentity(
+                    from: data) {
+                return identifier
             }
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
         }
         return nil
     }
@@ -876,6 +870,35 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
         // through the same bridge, so -2/timeout there is the
         // same not-answering daemon, grant or no grant.
         var transientStopReason: String?
+        // 0.3.7: hold the Containers parent grant first. Device
+        // 2026-12-28: the Data/Application root token lists the
+        // 419 container directories but does not cover their
+        // contents — every container's identity read failed and
+        // the cleaner checked 0. The proven upstream pattern
+        // grants /private/var/mobile/Containers once; that
+        // subtree token covers Data/Application and
+        // Shared/AppGroup children, and the root acquires below
+        // are then served from the ancestor cache with no extra
+        // daemon asks. A hard refusal of the parent falls back
+        // to the per-root acquires exactly as before; a
+        // transient failure stops the round (Med2).
+        let containersParent = "/private/var/mobile/Containers"
+        if roots.applicationDataRoot.hasPrefix(containersParent + "/"),
+           roots.appGroupRoot.hasPrefix(containersParent + "/") {
+            do {
+                let parentLease = try await acquireRoot(
+                    containersParent, route: route)
+                leases.append(parentLease)
+            } catch is CancellationError {
+                for lease in leases.reversed() { await lease.close() }
+                throw CancellationError()
+            } catch {
+                if PrivilegedAccessModel.isTransient(error) {
+                    transientStopReason = error.localizedDescription
+                }
+                // Hard refusal: per-root fallback below.
+            }
+        }
         for root in namedRoots {
             if let transientStopReason {
                 rootStates.append(AppRootAccessState(
@@ -904,7 +927,7 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
                 // Cancellation is not a per-root denial: close
                 // what was granted and stop acquiring instead of
                 // hammering the remaining roots.
-                for lease in leases { await lease.close() }
+                for lease in leases.reversed() { await lease.close() }
                 throw CancellationError()
             } catch {
                 rootStates.append(AppRootAccessState(
@@ -917,6 +940,9 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
             }
         }
         guard rootStates.contains(where: \.granted) else {
+            // Close what was held (the Containers parent
+            // lease above all) before throwing (audit G5/A3).
+            for lease in leases.reversed() { await lease.close() }
             let reasons = rootStates.compactMap { state in
                 state.reason.map { "\(state.name): \($0)" }
             }.joined(separator: "; ")
@@ -951,7 +977,7 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
                     throw error
                 }
             } catch is CancellationError {
-                for lease in leases { await lease.close() }
+                for lease in leases.reversed() { await lease.close() }
                 throw CancellationError()
             } catch {
                 // Bridge-busy (-2) or timeout, at acquire OR at
@@ -988,7 +1014,7 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
                             throw error
                         }
                     } catch is CancellationError {
-                        for lease in leases { await lease.close() }
+                        for lease in leases.reversed() { await lease.close() }
                         throw CancellationError()
                     } catch {
                         crashLogUnavailableReason = error.localizedDescription
@@ -1017,7 +1043,9 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
         guard let containerAccess = grant.access as? LeasedContainerAccess,
               let leases = heldLeases.removeValue(forKey: ObjectIdentifier(containerAccess))
         else { return }
-        for lease in leases {
+        // Children before the Containers parent lease they
+        // were served from (audit R2).
+        for lease in leases.reversed() {
             await lease.close()
         }
     }

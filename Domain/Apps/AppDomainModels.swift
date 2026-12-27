@@ -849,6 +849,11 @@ public struct CacheScanEntry: Codable, Sendable, Hashable, Identifiable {
     public let customIsFile: Bool
     public let customAutoSelect: Bool
     public let hardLinkDuplicatesSkipped: Int
+    /// False only for UUID-fallback unknown containers
+    /// (metadataSource .directoryName): measured and shown,
+    /// but clean hard-skips them regardless of `limited`
+    /// or exclusion state (0.3.7 audit G1/A5).
+    public let identityVerified: Bool
 
     public init(
         id: String,
@@ -871,7 +876,8 @@ public struct CacheScanEntry: Codable, Sendable, Hashable, Identifiable {
         customRelativePath: String? = nil,
         customIsFile: Bool = false,
         customAutoSelect: Bool = false,
-        hardLinkDuplicatesSkipped: Int = 0
+        hardLinkDuplicatesSkipped: Int = 0,
+        identityVerified: Bool = true
     ) {
         self.id = id
         self.kind = kind
@@ -894,11 +900,56 @@ public struct CacheScanEntry: Codable, Sendable, Hashable, Identifiable {
         self.customIsFile = customIsFile
         self.customAutoSelect = customAutoSelect
         self.hardLinkDuplicatesSkipped = hardLinkDuplicatesSkipped
+        self.identityVerified = identityVerified
     }
 
     // Stage 69: wrapping like every measure sum that feeds
     // these fields — sparse-file logical sizes can sum past
     // UInt64.max and the plain addition trapped.
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, instanceID, bundleID, displayName
+        case containerPath, containerIdentity, targetSnapshots
+        case cacheLogicalBytes, cacheAllocatedBytes
+        case tempLogicalBytes, tempAllocatedBytes
+        case cacheKnown, tempKnown, limited, excluded
+        case selectedByDefault, customRelativePath, customIsFile
+        case customAutoSelect, hardLinkDuplicatesSkipped
+        case identityVerified
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(CacheTargetKind.self, forKey: .kind)
+        instanceID = try c.decodeIfPresent(String.self, forKey: .instanceID)
+        bundleID = try c.decodeIfPresent(String.self, forKey: .bundleID)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        containerPath = try c.decodeIfPresent(String.self, forKey: .containerPath)
+        containerIdentity = try c.decodeIfPresent(
+            ContainerFileIdentity.self, forKey: .containerIdentity)
+        targetSnapshots = try c.decode(
+            [CacheTargetSnapshot].self, forKey: .targetSnapshots)
+        cacheLogicalBytes = try c.decode(UInt64.self, forKey: .cacheLogicalBytes)
+        cacheAllocatedBytes = try c.decode(UInt64.self, forKey: .cacheAllocatedBytes)
+        tempLogicalBytes = try c.decode(UInt64.self, forKey: .tempLogicalBytes)
+        tempAllocatedBytes = try c.decode(UInt64.self, forKey: .tempAllocatedBytes)
+        cacheKnown = try c.decode(Bool.self, forKey: .cacheKnown)
+        tempKnown = try c.decode(Bool.self, forKey: .tempKnown)
+        limited = try c.decode(Bool.self, forKey: .limited)
+        excluded = try c.decode(Bool.self, forKey: .excluded)
+        selectedByDefault = try c.decode(Bool.self, forKey: .selectedByDefault)
+        customRelativePath = try c.decodeIfPresent(
+            String.self, forKey: .customRelativePath)
+        customIsFile = try c.decode(Bool.self, forKey: .customIsFile)
+        customAutoSelect = try c.decode(Bool.self, forKey: .customAutoSelect)
+        hardLinkDuplicatesSkipped = try c.decode(
+            Int.self, forKey: .hardLinkDuplicatesSkipped)
+        // Pre-0.3.7 persisted entries had no unknown-container
+        // rows; absence means verified.
+        identityVerified = try c.decodeIfPresent(
+            Bool.self, forKey: .identityVerified) ?? true
+    }
+
     public var totalLogicalBytes: UInt64 { cacheLogicalBytes &+ tempLogicalBytes }
     public var totalAllocatedBytes: UInt64 { cacheAllocatedBytes &+ tempAllocatedBytes }
 }

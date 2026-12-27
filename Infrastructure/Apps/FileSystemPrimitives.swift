@@ -102,6 +102,72 @@ public enum AppPathSafety {
         return bundleID.unicodeScalars.allSatisfy { validBundleIDAllowedChars.contains($0) }
     }
 
+    /// Shared container-identity parser (0.3.7 audit G3/A7):
+    /// every identity source — metadata plist file,
+    /// com.apple.containermanager.identity xattr, legacy
+    /// .identifier xattr — funnels through here so the shapes
+    /// cannot drift apart again. Accepts a plist blob with
+    /// MCMMetadataIdentifier, multiline text with an
+    /// `identifier:` line, or a plain identifier; trailing NUL
+    /// padding is stripped and every candidate must pass
+    /// isValidBundleID (a binary plist read as text used to
+    /// yield "bplist00..." garbage identities).
+    /// Both containermanager identity xattr spellings, shared
+    /// by every Swift reader so they cannot drift (audit R2;
+    /// the ObjC resolver mirrors this list).
+    public static let containerIdentityXattrNames = [
+        "com.apple.containermanager.identity",
+        "com.apple.containermanager.identifier"
+    ]
+
+    public static func containerIdentity(from data: Data) -> String? {
+        // A container identity always contains a dot
+        // (com.example.app / group.com.example); a dotless
+        // token is truncated garbage, not an identity.
+        func valid(_ candidate: String) -> Bool {
+            isValidBundleID(candidate) && candidate.contains(".")
+        }
+        if let plist = try? PropertyListSerialization
+                .propertyList(from: data, format: nil)
+                as? [String: Any] {
+            // A parsed plist without a valid identifier is a
+            // verdict, not an invitation to text-parse its
+            // bytes (audit R2).
+            guard let identifier =
+                    plist["MCMMetadataIdentifier"] as? String,
+                  valid(identifier)
+            else { return nil }
+            return identifier
+        }
+        // Binary-plist magic that failed to parse is garbage,
+        // never a plain-text identity.
+        if data.starts(with: Data("bplist00".utf8)) {
+            return nil
+        }
+        var bytes = [UInt8](data)
+        while bytes.last == 0 { bytes.removeLast() }
+        guard let text = String(bytes: bytes, encoding: .utf8)
+        else { return nil }
+        for line in text.components(separatedBy: .newlines) {
+            // whitespacesAndNewlines: CRLF leaves a trailing
+            // \r that .whitespaces does not trim (audit R2).
+            let candidate = line.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            if candidate.hasPrefix("identifier:") {
+                let identifier = candidate
+                    .dropFirst("identifier:".count)
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                if valid(identifier) {
+                    return identifier
+                }
+            }
+        }
+        let plain = text.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        return valid(plain) ? plain : nil
+    }
+
     public static func isGroupID(_ identifier: String) -> Bool {
         // Case-folded prefix (stage 38): bundle/group IDs are
         // case-insensitive in practice (stage 30/31/37), so a
@@ -402,15 +468,37 @@ public enum AppPathSafety {
     }
 
     public static func readExtendedAttribute(path: String, name: String) -> String? {
-        let maxLen = 1024
-        var buffer = [UInt8](repeating: 0, count: maxLen)
-        let len = path.withCString { cPath in
+        guard let data = readExtendedAttributeData(path: path, name: name)
+        else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Raw xattr bytes, bounded: the container-manager identity
+    /// attribute is a plist blob, not a plain string (0.3.7).
+    public static func readExtendedAttributeData(
+        path: String, name: String, maxLen: Int = 65_536
+    ) -> Data? {
+        // Probe the length first (audit G8): no 64KB prealloc
+        // per container, and an over-cap attribute is refused
+        // before allocating for it.
+        guard maxLen > 0 else { return nil }
+        let probed = path.withCString { cPath in
             name.withCString { cName in
-                Darwin.getxattr(cPath, cName, &buffer, maxLen, 0, XATTR_NOFOLLOW)
+                Darwin.getxattr(cPath, cName, nil, 0, 0, XATTR_NOFOLLOW)
             }
         }
-        guard len > 0 else { return nil }
-        return String(bytes: buffer.prefix(len), encoding: .utf8)
+        guard probed > 0, probed <= maxLen else { return nil }
+        var buffer = [UInt8](repeating: 0, count: probed)
+        let len = path.withCString { cPath in
+            name.withCString { cName in
+                Darwin.getxattr(
+                    cPath, cName, &buffer, probed, 0, XATTR_NOFOLLOW)
+            }
+        }
+        // Grew between probe and read: refuse rather than
+        // return a truncated attribute.
+        guard len == probed else { return nil }
+        return Data(buffer)
     }
 
     public static func readSymlinkTarget(path: String) -> String? {

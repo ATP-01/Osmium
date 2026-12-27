@@ -184,7 +184,10 @@ final class AncestorGrantCache: @unchecked Sendable {
 
     var currentGeneration: Int { lock.lock(); defer { lock.unlock() }; return generation }
 
-    init(capacity: Int = 8, ttl: Duration = .seconds(600)) {
+    // Capacity 16 (audit A6): home roots + Containers parent
+    // + CrashReporter alone filled 8, evicting live roots and
+    // re-asking the daemon.
+    init(capacity: Int = 16, ttl: Duration = .seconds(600)) {
         self.capacity = capacity
         self.ttl = ttl
     }

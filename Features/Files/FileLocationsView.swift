@@ -314,7 +314,8 @@ public struct FileLocationsView: View {
             HStack(spacing: 6) {
                 badge(
                     writeState.labelKey,
-                    tone: writeState == .verified ? .positive : .neutral
+                    tone: writeState.showsWritableBadge
+                        ? .positive : .neutral
                 )
                 if let routeName {
                     Text(routeName)
@@ -381,7 +382,10 @@ public struct FileLocationsView: View {
             router.push(.installedApps, in: .home)
         case .privateDirectory, .passes, .appGroup, .systemGroup:
             router.push(
-                .privilegedDirectory(access: location.access, path: location.openPath),
+                .privilegedDirectory(
+                    access: location.access, path: location.openPath,
+                    allowsAssumedWritable:
+                        location.allowsAssumedWritable),
                 in: .home
             )
         }

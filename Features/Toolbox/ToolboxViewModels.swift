@@ -1057,7 +1057,7 @@ public final class CleanerViewModel {
     }
 
     public var selectableEntries: [CacheScanEntry] {
-        entries.filter { !$0.excluded && !$0.limited }
+        entries.filter { !$0.excluded && !$0.limited && $0.identityVerified }
     }
 
     /// Entry IDs embed instance/path case (stage 44, as
@@ -1109,7 +1109,11 @@ public final class CleanerViewModel {
     }
 
     public var knownBundleIDs: [String] {
-        Array(Set(entries.compactMap(\.bundleID))).sorted()
+        // Unknown containers carry their UUID as bundleID;
+        // it is not an app identifier and must not enter
+        // the exclusion picker (audit A8).
+        Array(Set(entries.filter(\.identityVerified)
+            .compactMap(\.bundleID))).sorted()
     }
 
     public var hasPendingWrite: Bool {
@@ -1137,7 +1141,8 @@ public final class CleanerViewModel {
     }
 
     public func toggleSelection(_ entry: CacheScanEntry) {
-        guard !entry.excluded, !entry.limited else { return }
+        guard !entry.excluded, !entry.limited,
+              entry.identityVerified else { return }
         var ids = draft.selectedEntryIDs
         let variants = ids.filter {
             $0.lowercased() == entry.id.lowercased()
@@ -1304,7 +1309,9 @@ public final class CleanerViewModel {
             draft.minimumDisplayBytes = cached.configuration.minimumDisplayBytes
             draft.excludedBundleIDs = cached.configuration.excludedBundleIDs
             draft.excludedInstanceIDs = cached.configuration.excludedInstanceIDs
-            let selectable = cached.report.entries.filter { !$0.excluded && !$0.limited }
+            let selectable = cached.report.entries.filter {
+                !$0.excluded && !$0.limited && $0.identityVerified
+            }
             draft.selectedEntryIDs = Self.foldedSelection(
                 cached.selectedEntryIDs, among: selectable)
             // Cache replay is not a fresh verification: access
@@ -1387,7 +1394,9 @@ public final class CleanerViewModel {
             }
             autoLoadError = nil
 
-            let selectable = result.report.entries.filter { !$0.excluded && !$0.limited }
+            let selectable = result.report.entries.filter {
+                !$0.excluded && !$0.limited && $0.identityVerified
+            }
             var ids = Self.foldedSelection(
                 draft.selectedEntryIDs, among: selectable)
             if ids.isEmpty {
@@ -1674,7 +1683,9 @@ public final class CleanerViewModel {
         // (stage 18): summing raw entries double-counted a
         // custom row already inside a kept outer row.
         let reclaimable = CacheScanner.withoutCovered(
-            entries.filter { !$0.excluded && !$0.limited })
+            entries.filter {
+                !$0.excluded && !$0.limited && $0.identityVerified
+            })
         // Limited containers no entry row names (identity
         // unreadable / walk stopped early, stage 23) are part
         // of limitedContainers: recomputing it from rows alone
@@ -1692,17 +1703,61 @@ public final class CleanerViewModel {
         let rescanHidden = max(
             0,
             rescan.limitedContainers - rescan.entries
-                .filter { $0.limited && !$0.excluded }.count)
+                .filter {
+                    $0.limited
+                        && (!$0.excluded || !$0.identityVerified)
+                }.count)
         let previousHidden = max(
             0,
             previous.limitedContainers - previous.entries
-                .filter { $0.limited && !$0.excluded }.count)
-        let hiddenLimited = max(rescanHidden, previousHidden)
+                .filter {
+                    $0.limited
+                        && (!$0.excluded || !$0.identityVerified)
+                }.count)
+        // Gate stage 4: a scoped rescan whose target went
+        // missing counts every unidentified container in
+        // its unnamed remainder (the missing target may be
+        // one of them), including unknown containers the
+        // previous full scan already shows as rows and this
+        // merge keeps. Those kept rows are counted in the
+        // entries term below, so backing them out of the
+        // rescan remainder stops one unknown container
+        // showing as two. Only kept rows back out — a
+        // full rescan replaces the previous unknown row,
+        // so its remainder is genuinely unnamed — and only
+        // from the rescan side: previousHidden already
+        // excludes previous rows, and the stage-35 max
+        // still preserves it. The kept row itself stays
+        // counted, so the total never drops to zero while
+        // an unknown container is on screen, and completed
+        // below still requires both scans completed.
+        func keptUnknownKey(_ entry: CacheScanEntry) -> String {
+            if let instanceID = entry.instanceID,
+                !instanceID.isEmpty
+            {
+                return "instance:" + instanceID.lowercased()
+            }
+            if let containerPath = entry.containerPath,
+                !containerPath.isEmpty
+            {
+                return "path:" + containerPath.lowercased()
+            }
+            return "row:" + entry.id.lowercased()
+        }
+        let keptUnknownContainers = Set(
+            kept.filter { $0.limited && !$0.identityVerified }
+                .map(keptUnknownKey)).count
+        let hiddenLimited = max(
+            max(0, rescanHidden - keptUnknownContainers),
+            previousHidden)
         return CacheScanReport(
             entries: entries,
             checkedContainers: previous.checkedContainers,
             limitedContainers: entries
-                .filter { $0.limited && !$0.excluded }.count
+                .filter {
+                    $0.limited
+                        && (!$0.excluded || !$0.identityVerified)
+                }.count
                 + hiddenLimited,
             excludedCount: entries.filter(\.excluded).count,
             totalReclaimableLogicalBytes: reclaimable.reduce(UInt64(0)) {

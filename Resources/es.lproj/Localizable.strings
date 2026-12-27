@@ -652,6 +652,7 @@
 "cleaner.entry.cache" = "Caché y temporales de app";
 "cleaner.entry.custom" = "Destino personalizado";
 "cleaner.entry.crash" = "Registros de fallos";
+"cleaner.entry.unknown_container_format" = "App desconocida (%@)";
 "cleaner.entry.excluded" = "Excluido";
 "cleaner.entry.limited" = "Acceso limitado";
 "cleaner.entry.partial" = "Parcial";

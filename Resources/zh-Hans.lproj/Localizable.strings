@@ -652,6 +652,7 @@
 "cleaner.entry.cache" = "应用缓存与临时目录";
 "cleaner.entry.custom" = "自定义目标";
 "cleaner.entry.crash" = "崩溃日志";
+"cleaner.entry.unknown_container_format" = "未知应用（%@）";
 "cleaner.entry.excluded" = "已排除";
 "cleaner.entry.limited" = "访问受限";
 "cleaner.entry.partial" = "不完整";

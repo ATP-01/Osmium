@@ -52,6 +52,14 @@ struct FileLocation: Identifiable, Hashable, Sendable {
     /// refused on device; Library/Caches is the usable subtree).
     let openPath: String
     let access: FileLocationAccess
+    /// Display policy (Yuhao): unverified privileged locations
+    /// show the green writable badge, except configuration
+    /// profiles. This catalog property is the policy point —
+    /// derived from the location ID here, then passed
+    /// explicitly by callers (audit R2, gate L5).
+    var allowsAssumedWritable: Bool {
+        id != "configuration-profiles-container"
+    }
 
     init(
         id: String,
@@ -139,7 +147,12 @@ enum FileLocationCatalog {
                 titleKey: "files.locations.configuration_profiles_container",
                 systemImage: "doc.badge.gearshape.fill",
                 displayPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles",
-                openPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library",
+                // Leaf grant (0.3.7): acquiring .../Library was
+                // refused -5 on device while the MobileGestalt
+                // leaf (.../Library/Caches) granted fine; the
+                // proven route grants the ConfigurationProfiles
+                // leaf itself, where the profile plists live.
+                openPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles",
                 access: .systemGroup(
                     identifier: "systemgroup.com.apple.configurationprofiles",
                     rootPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles"
@@ -213,15 +226,45 @@ enum FileLocationCatalog {
 /// reported only after a real write attempt was denied.
 enum LocationWriteState: Equatable, Sendable {
     case verified
+    /// Privileged location acquired + listed, no write
+    /// attempted yet. Yuhao (2026-12-28): these all accept
+    /// writes on device, show the green readable·writable
+    /// badge — except configuration profiles, which stay
+    /// honest until a real write lands (audit G2/A4). This
+    /// is a display policy, not evidence: a real write
+    /// failure downgrades to `unverified`/`readOnly`.
+    case assumedWritable
+    /// Write attempted (or sandbox-probed) and not confirmed:
+    /// grey readable·write-unverified, never green.
     case unverified
     case readOnly
 
     var labelKey: String {
         switch self {
-        case .verified: "files.locations.probe.readable_writable"
-        case .unverified: "files.locations.probe.readable_write_unverified"
+        case .verified, .assumedWritable:
+            "files.locations.probe.readable_writable"
+        case .unverified:
+            "files.locations.probe.readable_write_unverified"
         case .readOnly: "files.locations.probe.readable"
         }
+    }
+
+    var showsWritableBadge: Bool {
+        self == .verified || self == .assumedWritable
+    }
+
+    /// Display policy: an unverified privileged location
+    /// shows assumed-writable when the caller allows it
+    /// (configuration profiles never do — Yuhao:
+    /// 描述文件除外）. The catalog is the policy point:
+    /// `FileLocation.allowsAssumedWritable` derives the flag
+    /// from the location ID (profiles excluded), and callers
+    /// pass it through explicitly from there (audit R2).
+    func assumingWritable(
+        allowed: Bool
+    ) -> LocationWriteState {
+        guard self == .unverified, allowed else { return self }
+        return .assumedWritable
     }
 
     /// Lease capability evidence -> write state. A capability is
@@ -832,6 +875,8 @@ final class FileLocationsModel {
                 // so this reports unverified (attempt allowed).
                 let writeState = LocationWriteState.from(
                     capabilities: await lease.capabilities)
+                    .assumingWritable(
+                        allowed: location.allowsAssumedWritable)
                 let routeName = lease.route.displayName
                 await lease.close()
                 return (.available(
@@ -1208,6 +1253,7 @@ struct PrivilegedEntry: Identifiable, Hashable, Sendable {
 final class PrivilegedDirectoryModel {
     let locationAccess: FileLocationAccess
     let path: String
+    let allowsAssumedWritable: Bool
 
     private(set) var entries: [PrivilegedEntry] = []
     private(set) var isLoading = false
@@ -1227,11 +1273,15 @@ final class PrivilegedDirectoryModel {
     init(
         locationAccess: FileLocationAccess,
         path: String,
+        // Opt-in green: a caller that forgets the flag gets
+        // grey unverified, never assumed-writable (gate L1).
+        allowsAssumedWritable: Bool = false,
         access: any SystemAccess = AuthorizedSystemAccess(),
         routes: SystemAccessRouteStore = .shared
     ) {
         self.locationAccess = locationAccess
         self.path = path
+        self.allowsAssumedWritable = allowsAssumedWritable
         self.access = access
         self.routes = routes
     }
@@ -1284,14 +1334,34 @@ final class PrivilegedDirectoryModel {
             // unknown stays unverified with creation allowed, so
             // a plain-path check can no longer deadlock the
             // directory out of ever earning verified.
-            if writeState != .verified {
+            // Only a fresh/assumed state re-derives from the
+            // lease: verified stays, and a real write failure
+            // (unverified/readOnly) is sticky across reloads —
+            // re-deriving would repaint it green (audit A4).
+            if writeState == nil || writeState == .assumedWritable {
                 let fromLease = LocationWriteState.from(
                     capabilities: await lease.capabilities)
                 // Capability-verified means a write op succeeded
                 // under this lease, but this model's `verified`
                 // requires write + readback (create paths set it
-                // themselves); a bare listing must not promote.
-                writeState = fromLease == .verified ? .unverified : fromLease
+                // themselves); a bare listing must not promote
+                // past assumed.
+                writeState = (fromLease == .verified
+                    ? .unverified : fromLease)
+                    .assumingWritable(
+                        allowed: allowsAssumedWritable)
+            } else if writeState == .unverified {
+                // A lease whose write capability is now denied
+                // is stronger evidence than the sticky
+                // unverified from an earlier failure: read-only
+                // overrides it (audit R2). Nothing else
+                // re-derives — a reload must not repaint a
+                // downgrade green.
+                let fromLease = LocationWriteState.from(
+                    capabilities: await lease.capabilities)
+                if fromLease == .readOnly {
+                    writeState = .readOnly
+                }
             }
             errorMessage = nil
         } catch is CancellationError {
@@ -1362,7 +1432,8 @@ final class PrivilegedDirectoryModel {
                 // Creation stays enabled (view), so a later
                 // success can still replace this verdict.
                 writeState = .readOnly
-            } else if writeState == .verified {
+            } else if writeState == .verified
+                    || writeState == .assumedWritable {
                 // A collision (alreadyExists, incl. the race
                 // where the name appeared after listing) or an
                 // over-long name (ENAMETOOLONG, only the file
@@ -1453,7 +1524,8 @@ final class PrivilegedDirectoryModel {
             // downgraded, error surfaced — never nil success.
             if case SystemAccessError.permissionDenied = error {
                 writeState = .readOnly
-            } else if writeState == .verified {
+            } else if writeState == .verified
+                    || writeState == .assumedWritable {
                 // Collision / over-long name is not write
                 // evidence (see above).
                 if Self.isNameOnlyCreateError(error) {

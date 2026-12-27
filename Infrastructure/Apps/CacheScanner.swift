@@ -302,10 +302,12 @@ public final class CacheScanner: Sendable {
 
             let limited = !safeContainer || containerIdentity == nil
                 || identityMismatch || !cacheKnown || !tempKnown
+                || instance.metadataSource == .directoryName
             // An excluded row is a designed skip: its limitedness
             // must not poison `completed` (and with it the scan
             // cache) for every other container (stage 20).
-            if limited && !isExcluded {
+            if limited && (!isExcluded
+                || instance.metadataSource == .directoryName) {
                 limitedContainers += 1
             }
 
@@ -340,7 +342,9 @@ public final class CacheScanner: Sendable {
                     limited: limited,
                     excluded: isExcluded,
                     selectedByDefault: !limited && !isExcluded,
-                    hardLinkDuplicatesSkipped: dups
+                    hardLinkDuplicatesSkipped: dups,
+                    identityVerified:
+                        instance.metadataSource != .directoryName
                 ))
             }
 
@@ -436,10 +440,12 @@ public final class CacheScanner: Sendable {
 
                 let customLimited = !safeTarget || containerIdentity == nil
                     || identityMismatch || !customKnown
+                    || instance.metadataSource == .directoryName
                 // Plain scan never counted custom limited rows, so
                 // `completed` read true (and replayed from cache)
                 // while a custom target was unmeasured (stage 20).
-                if customLimited && !customExcluded {
+                if customLimited && (!customExcluded
+                    || instance.metadataSource == .directoryName) {
                     limitedContainers += 1
                 }
                 entries.append(CacheScanEntry(
@@ -474,7 +480,9 @@ public final class CacheScanner: Sendable {
                     customRelativePath: custom.relativePath,
                     customIsFile: custom.isFile,
                     customAutoSelect: custom.autoSelect,
-                    hardLinkDuplicatesSkipped: customMeasure.hardLinkDuplicatesSkipped
+                    hardLinkDuplicatesSkipped: customMeasure.hardLinkDuplicatesSkipped,
+                    identityVerified:
+                        instance.metadataSource != .directoryName
                 ))
             }
             if cancelled { break }
@@ -572,7 +580,9 @@ public final class CacheScanner: Sendable {
             return lhs.totalLogicalBytes > rhs.totalLogicalBytes
         }
 
-        let deduplicatedForTotals = Self.withoutCovered(entries.filter { !$0.excluded && !$0.limited })
+        let deduplicatedForTotals = Self.withoutCovered(entries.filter {
+            !$0.excluded && !$0.limited && $0.identityVerified
+        })
         let totalLogical = deduplicatedForTotals.reduce(UInt64(0)) { $0 &+ $1.totalLogicalBytes }
         let totalAllocated = deduplicatedForTotals.reduce(UInt64(0)) { $0 &+ $1.totalAllocatedBytes }
 
@@ -643,7 +653,10 @@ public final class CacheScanner: Sendable {
         from entries: [CacheScanEntry],
         thresholdBytes: UInt64 = largeCacheThresholdBytes
     ) -> [CacheScanEntry] {
-        entries.filter { !$0.excluded && !$0.limited && max($0.totalAllocatedBytes, $0.totalLogicalBytes) >= thresholdBytes }
+        entries.filter {
+            !$0.excluded && !$0.limited && $0.identityVerified
+                && max($0.totalAllocatedBytes, $0.totalLogicalBytes) >= thresholdBytes
+        }
     }
 
     /// Items modified after the scan cutoff are kept by design;
@@ -1016,7 +1029,7 @@ public final class CacheScanner: Sendable {
         activeCustomTargets: [CacheCustomTarget],
         allowedCrashLogPaths: [String]
     ) -> String? {
-        if entry.limited {
+        if entry.limited || !entry.identityVerified {
             return NSLocalizedString("cleaner.failure.limited_access", comment: "")
         }
         if entry.kind == .crashLogs {

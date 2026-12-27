@@ -2,6 +2,7 @@
 #import "OSMSystemAccessBridge.h"
 
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/fsgetpath.h>
 #include <sys/mount.h>
@@ -16,11 +17,16 @@ static NSError *OSMContainerError(NSInteger code, NSString *description) {
 }
 
 static BOOL OSMValidContainerIdentifier(NSString *identifier) {
+    // Mirrors AppPathSafety.isValidBundleID plus the dot
+    // requirement of containerIdentity: length 3-255, no
+    // leading/trailing dot, no "..", charset [A-Za-z0-9.-_]
+    // (gate L4: '_' was missing here).
     if (![identifier isKindOfClass:NSString.class] || identifier.length < 3 ||
         identifier.length > 255 || ![identifier containsString:@"."] ||
-        [identifier isEqualToString:@"."] || [identifier isEqualToString:@".."]) return NO;
+        [identifier hasPrefix:@"."] || [identifier hasSuffix:@"."] ||
+        [identifier containsString:@".."]) return NO;
     NSCharacterSet *valid = [NSCharacterSet characterSetWithCharactersInString:
-        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"];
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_"];
     return [identifier rangeOfCharacterFromSet:valid.invertedSet].location == NSNotFound;
 }
 
@@ -32,18 +38,54 @@ static BOOL OSMValidApplicationContainerPath(NSString *path) {
 }
 
 static NSString *OSMContainerIdentity(NSString *path) {
+    // Mirrors AppPathSafety.containerIdentityXattrNames.
     const char *keys[] = {
         "com.apple.containermanager.identity",
         "com.apple.containermanager.identifier"
     };
     for (NSUInteger index = 0; index < sizeof(keys) / sizeof(keys[0]); index++) {
-        char attribute[4096] = {0};
+        // Probe first, cap 64KiB (audit R2): a fixed 4KiB
+        // buffer silently failed ERANGE on larger plist
+        // blobs; an over-cap attribute is refused before
+        // allocating for it.
+        ssize_t probed = getxattr(path.fileSystemRepresentation, keys[index],
+                                  NULL, 0, 0, XATTR_NOFOLLOW);
+        if (probed <= 0 || probed > 65536) continue;
+        char *attribute = calloc((size_t)probed + 1, 1);
+        if (!attribute) continue;
         ssize_t length = getxattr(path.fileSystemRepresentation, keys[index],
-                                  attribute, sizeof(attribute) - 1, 0, XATTR_NOFOLLOW);
-        if (length <= 0) continue;
+                                  attribute, (size_t)probed, 0, XATTR_NOFOLLOW);
+        if (length != probed) { free(attribute); continue; }
+        // Same shapes as the Swift shared parser
+        // (AppPathSafety.containerIdentity): plist blob with
+        // MCMMetadataIdentifier, multiline "identifier:" text,
+        // or a plain identifier — NUL-trimmed and validated.
+        // The old text-only parse returned "bplist00..." garbage
+        // for the plist form and never validated (audit A7).
+        NSData *blob = [NSData dataWithBytes:attribute length:(NSUInteger)length];
+        id plist = [NSPropertyListSerialization propertyListWithData:blob
+                                                               options:0
+                                                                format:NULL
+                                                                 error:NULL];
+        if ([plist isKindOfClass:NSDictionary.class]) {
+            // Type-checked inside OSMValidContainerIdentifier
+            // (isKindOfClass NSString). A parsed plist without
+            // a valid identifier is a verdict for this key:
+            // never text-parse its bytes (audit R2).
+            NSString *identifier = plist[@"MCMMetadataIdentifier"];
+            BOOL valid = OSMValidContainerIdentifier(identifier);
+            free(attribute);
+            if (valid) return identifier;
+            continue;
+        }
+        if (length >= 8 && memcmp(attribute, "bplist00", 8) == 0) {
+            free(attribute);
+            continue;
+        }
         NSString *value = [[NSString alloc] initWithBytes:attribute
                                                    length:strnlen(attribute, (size_t)length)
                                                  encoding:NSUTF8StringEncoding];
+        free(attribute);
         if (!value.length) continue;
         NSCharacterSet *trim = NSCharacterSet.whitespaceAndNewlineCharacterSet;
         for (NSString *line in [value componentsSeparatedByString:@"\n"]) {
@@ -51,10 +93,11 @@ static NSString *OSMContainerIdentity(NSString *path) {
             if ([candidate hasPrefix:@"identifier:"]) {
                 NSString *identifier = [[candidate substringFromIndex:11]
                     stringByTrimmingCharactersInSet:trim];
-                if (identifier.length) return identifier;
+                if (OSMValidContainerIdentifier(identifier)) return identifier;
             }
         }
-        return value;
+        NSString *plain = [value stringByTrimmingCharactersInSet:trim];
+        if (OSMValidContainerIdentifier(plain)) return plain;
     }
     return nil;
 }
