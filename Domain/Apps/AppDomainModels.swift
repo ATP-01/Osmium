@@ -293,6 +293,13 @@ public struct AppBackupManifest: Codable, Sendable, Hashable {
     public let parts: [String]
     public let partHashes: [String: String]?
     public let takenWhileChanging: Bool
+    /// Stage 66: special files (FIFO/socket/device) in
+    /// the live tree the copy cannot carry. Nil on
+    /// legacy/foreign manifests (unknown); a created
+    /// backup records the count so completeness is
+    /// honest without refusing safety backups over
+    /// runtime artifacts.
+    public let skippedSpecialFiles: Int?
 
     public init(
         format: Int = 1,
@@ -307,7 +314,8 @@ public struct AppBackupManifest: Codable, Sendable, Hashable {
         kind: String? = nil,
         parts: [String],
         partHashes: [String: String]? = nil,
-        takenWhileChanging: Bool = false
+        takenWhileChanging: Bool = false,
+        skippedSpecialFiles: Int? = nil
     ) {
         self.format = format
         self.complete = complete
@@ -322,6 +330,7 @@ public struct AppBackupManifest: Codable, Sendable, Hashable {
         self.parts = parts
         self.partHashes = partHashes
         self.takenWhileChanging = takenWhileChanging
+        self.skippedSpecialFiles = skippedSpecialFiles
     }
 
     public var isGroupBackup: Bool {
@@ -387,6 +396,9 @@ public struct StagedBackupPayload: Sendable, Hashable {
     public let groupStagingRoots: [String: URL]
     public let partHashes: [String: String]
     public let partListings: [String: [String: String]]
+    /// Stage 48: per-group staged listings so a restored
+    /// group can be reread-verified like a part.
+    public let groupListings: [String: [String: String]]
     public let skippedSymlinks: Int
     public let warnings: [String]
 
@@ -398,6 +410,7 @@ public struct StagedBackupPayload: Sendable, Hashable {
         groupStagingRoots: [String: URL],
         partHashes: [String: String],
         partListings: [String: [String: String]],
+        groupListings: [String: [String: String]] = [:],
         skippedSymlinks: Int = 0,
         warnings: [String] = []
     ) {
@@ -408,6 +421,7 @@ public struct StagedBackupPayload: Sendable, Hashable {
         self.groupStagingRoots = groupStagingRoots
         self.partHashes = partHashes
         self.partListings = partListings
+        self.groupListings = groupListings
         self.skippedSymlinks = skippedSymlinks
         self.warnings = warnings
     }
@@ -481,6 +495,13 @@ public struct AppRestoreJournal: Codable, Sendable, Hashable {
     public let isLiveContainer: Bool
     public let groupSafetyPaths: [String: String]
     public let groupTargetPaths: [String: String]
+    /// Stage 67: specials the raw group safety copies
+    /// could not carry. The group copies have no
+    /// manifest, so without this the count died with
+    /// the process and interrupted-restore recovery
+    /// reported a clean recovery over their loss.
+    /// Nil on legacy journals (unknown).
+    public let groupSafetySkippedSpecialFiles: Int?
     public let startedAt: Date
     public var updatedAt: Date
 
@@ -501,6 +522,7 @@ public struct AppRestoreJournal: Codable, Sendable, Hashable {
         isLiveContainer: Bool = false,
         groupSafetyPaths: [String: String] = [:],
         groupTargetPaths: [String: String] = [:],
+        groupSafetySkippedSpecialFiles: Int? = nil,
         startedAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -520,6 +542,8 @@ public struct AppRestoreJournal: Codable, Sendable, Hashable {
         self.isLiveContainer = isLiveContainer
         self.groupSafetyPaths = groupSafetyPaths
         self.groupTargetPaths = groupTargetPaths
+        self.groupSafetySkippedSpecialFiles =
+            groupSafetySkippedSpecialFiles
         self.startedAt = startedAt
         self.updatedAt = updatedAt
     }
@@ -551,6 +575,17 @@ public struct AppRestorePlan: Sendable, Hashable {
     public let partsToPurge: [String]
     public let protectedEntries: Set<String>
     public let groupsToRestore: [String]
+    /// Descriptor groups with no target path (stage 43):
+    /// named in the plan and carried to the result so the
+    /// restore reads partial, never fully verified without
+    /// them; explicitly requested groups throw at plan time
+    /// instead of landing here.
+    public let droppedGroups: [String]
+    /// Staging warnings the plan-diff staging produced
+    /// (stage 60: entries pruned outside the descriptor
+    /// scope, keychain omission) — named in the plan
+    /// surface, not only after the restore commits.
+    public let warnings: [String]
     public let expectedDiff: BackupDiffSummary?
     public let keepSafetyBackupAfterSuccess: Bool
     public let tolerateChangingSource: Bool
@@ -565,6 +600,8 @@ public struct AppRestorePlan: Sendable, Hashable {
         partsToPurge: [String],
         protectedEntries: Set<String>,
         groupsToRestore: [String] = [],
+        droppedGroups: [String] = [],
+        warnings: [String] = [],
         expectedDiff: BackupDiffSummary? = nil,
         keepSafetyBackupAfterSuccess: Bool = true,
         tolerateChangingSource: Bool = false
@@ -578,6 +615,8 @@ public struct AppRestorePlan: Sendable, Hashable {
         self.partsToPurge = partsToPurge
         self.protectedEntries = protectedEntries
         self.groupsToRestore = groupsToRestore
+        self.droppedGroups = droppedGroups
+        self.warnings = warnings
         self.expectedDiff = expectedDiff
         self.keepSafetyBackupAfterSuccess = keepSafetyBackupAfterSuccess
         self.tolerateChangingSource = tolerateChangingSource
@@ -596,6 +635,7 @@ public struct AppRestoreExecutionResult: Sendable, Hashable {
     public let rolledBack: Bool
     public let journalCleared: Bool
     public let warnings: [String]
+    public let droppedGroups: [String]
 
     public init(
         transactionID: UUID,
@@ -608,7 +648,8 @@ public struct AppRestoreExecutionResult: Sendable, Hashable {
         committedVersionID: UUID? = nil,
         rolledBack: Bool,
         journalCleared: Bool,
-        warnings: [String] = []
+        warnings: [String] = [],
+        droppedGroups: [String] = []
     ) {
         self.transactionID = transactionID
         self.restoredParts = restoredParts
@@ -621,6 +662,7 @@ public struct AppRestoreExecutionResult: Sendable, Hashable {
         self.rolledBack = rolledBack
         self.journalCleared = journalCleared
         self.warnings = warnings
+        self.droppedGroups = droppedGroups
     }
 }
 
@@ -739,10 +781,26 @@ public struct CacheExclusionPolicy: Codable, Sendable, Hashable {
     }
 
     public func isExcluded(bundleID: String?, instanceID: String?, path: String?) -> Bool {
-        if let bundleID, excludedBundleIDs.contains(bundleID) {
+        // Stage 30: bundle IDs and APFS paths are
+        // case-insensitive in practice; a case-variant spelling
+        // of an excluded bundle / protected prefix is the same
+        // target, not a way around the exclusion. Over-excluding
+        // on a case-sensitive volume is the safe direction.
+        if let bundleID,
+           excludedBundleIDs.contains(where: {
+               $0.lowercased() == bundleID.lowercased()
+           }) {
             return true
         }
-        if let instanceID, excludedInstanceIDs.contains(instanceID) {
+        // Instance IDs embed the bundle spelling and the
+        // container path (stage 42), so they fold like the
+        // bundle check above: an excluded instance whose
+        // metadata spelling changed case is the same
+        // container, not a cleanable one.
+        if let instanceID,
+           excludedInstanceIDs.contains(where: {
+               $0.lowercased() == instanceID.lowercased()
+           }) {
             return true
         }
         if let path {
@@ -759,10 +817,13 @@ public struct CacheExclusionPolicy: Codable, Sendable, Hashable {
 
     private static func normalizePath(_ path: String) -> String {
         var result = (path as NSString).standardizingPath
+        if result.hasPrefix("/var/") {
+            result = "/private" + result
+        }
         while result.count > 1 && result.hasSuffix("/") {
             result.removeLast()
         }
-        return result
+        return result.lowercased()
     }
 }
 
@@ -835,8 +896,11 @@ public struct CacheScanEntry: Codable, Sendable, Hashable, Identifiable {
         self.hardLinkDuplicatesSkipped = hardLinkDuplicatesSkipped
     }
 
-    public var totalLogicalBytes: UInt64 { cacheLogicalBytes + tempLogicalBytes }
-    public var totalAllocatedBytes: UInt64 { cacheAllocatedBytes + tempAllocatedBytes }
+    // Stage 69: wrapping like every measure sum that feeds
+    // these fields — sparse-file logical sizes can sum past
+    // UInt64.max and the plain addition trapped.
+    public var totalLogicalBytes: UInt64 { cacheLogicalBytes &+ tempLogicalBytes }
+    public var totalAllocatedBytes: UInt64 { cacheAllocatedBytes &+ tempAllocatedBytes }
 }
 
 public struct CacheScanReport: Codable, Sendable, Hashable {

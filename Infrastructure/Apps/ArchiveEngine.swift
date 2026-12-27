@@ -138,7 +138,7 @@ public enum ArchivePathValidator {
         guard canonicalDest == canonicalRoot || canonicalDest.hasPrefix(canonicalRoot + "/") else {
             throw AppEngineError.unsafeArchivePath(destinationPath)
         }
-        guard AppPathSafety.hasNoSymlinkAncestry(canonicalDest, allowMissingFinal: true) else {
+        guard AppPathSafety.hasNoSymlinkInExistingAncestry(canonicalDest) else {
             throw AppEngineError.unsafeArchivePath(destinationPath)
         }
         return canonicalDest
@@ -404,6 +404,7 @@ public enum ArchiveEngine {
         maxTotalBytes: UInt64 = defaultMaxExtractBytes,
         skipSymlinks: Bool = true,
         cancellation: AppCancellationToken? = nil,
+        onMappedOut: ((String, ArchiveEntry) -> Void)? = nil,
         mapper: (String) -> String?
     ) throws -> (extractedFiles: Int, skippedSymlinks: Int) {
         let entries = try readEntries(from: archiveURL, maxTotalBytes: maxTotalBytes)
@@ -418,7 +419,12 @@ public enum ArchiveEngine {
             guard let clean = try ArchivePathValidator.sanitizeRelativePath(entry.rawName) else {
                 continue
             }
-            if clean == "__MACOSX" || clean.hasPrefix("__MACOSX/") {
+            // Case-folded (stage 49): a "__macosx/" tree
+            // extracted as junk staging content and was
+            // then omitted from the restore uncounted.
+            if clean.lowercased() == "__macosx"
+                || clean.lowercased()
+                    .hasPrefix("__macosx/") {
                 continue
             }
             switch entry.kind {
@@ -454,13 +460,33 @@ public enum ArchiveEngine {
                 }
                 continue
             case .hardlink, .other:
+                // Stage 48: counted like skipped symlinks —
+                // hardlink/special entries were omitted from
+                // staging with no count anywhere, so the
+                // restore/export verdict read complete.
+                skippedSymlinks += 1
                 continue
             case .directory:
-                guard let dest = mapper(clean) else { continue }
+                guard let dest = mapper(clean) else {
+                    onMappedOut?(clean, entry)
+                    continue
+                }
                 let safeDest = try verifyDestination(dest, allowedRoots: canonicalAllowedRoots)
                 try fm.createDirectory(atPath: safeDest, withIntermediateDirectories: true)
+                // Re-verify now that intermediates exist:
+                // a symlink swapped in during creation
+                // must not anchor later writes.
+                _ = try verifyDestination(safeDest, allowedRoots: canonicalAllowedRoots)
             case .regularFile:
-                guard let dest = mapper(clean) else { continue }
+                guard let dest = mapper(clean) else {
+                    // Stage 63: a mapped-out regular file is
+                    // content staging dropped; the caller
+                    // names excluded trees (Library/Caches
+                    // inside a part) instead of verifying
+                    // complete over them.
+                    onMappedOut?(clean, entry)
+                    continue
+                }
                 let safeDest = try verifyDestination(dest, allowedRoots: canonicalAllowedRoots)
                 let parent = (safeDest as NSString).deletingLastPathComponent
                 try fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
@@ -481,7 +507,7 @@ public enum ArchiveEngine {
         let canonicalDest = AppPathSafety.canonicalPath(dest)
         for root in allowedRoots {
             if canonicalDest == root || canonicalDest.hasPrefix(root + "/") {
-                guard AppPathSafety.hasNoSymlinkAncestry(canonicalDest, allowMissingFinal: true) else {
+                guard AppPathSafety.hasNoSymlinkInExistingAncestry(canonicalDest) else {
                     throw AppEngineError.unsafeArchivePath(dest)
                 }
                 return canonicalDest
@@ -493,11 +519,30 @@ public enum ArchiveEngine {
     // MARK: - ZIP Reader & Writer
 
     public static func createZip(entries: [ArchiveEntry], compress: Bool = true) throws -> Data {
+        // Stage 69: this writer emits no ZIP64 records, so
+        // counts/sizes/offsets at the ZIP64 sentinel values
+        // (or past them) trapped the UInt16/UInt32
+        // conversions — a staged tree with >65k entries
+        // crashed export instead of failing honestly.
+        let written = entries.filter {
+            if case .hardlink = $0.kind { return false }
+            if case .other = $0.kind { return false }
+            return true
+        }
+        guard written.count < 0xFFFF else {
+            throw AppEngineError.archiveSizeLimitExceeded(
+                limit: 0xFFFE)
+        }
         var output = Data()
         var centralDirectory = Data()
 
         for entry in entries {
             let nameBytes = Data(entry.rawName.utf8)
+            guard nameBytes.count <= 0xFFFF,
+                  output.count < 0xFFFF_FFFF else {
+                throw AppEngineError.archiveSizeLimitExceeded(
+                    limit: 0xFFFF_FFFE)
+            }
             let localOffset = UInt32(output.count)
             let isDir = entry.kind == .directory
             let rawData: Data
@@ -525,6 +570,12 @@ public enum ArchiveEngine {
             } else {
                 method = 0
                 payload = rawData
+            }
+
+            guard payload.count < 0xFFFF_FFFF,
+                  rawData.count < 0xFFFF_FFFF else {
+                throw AppEngineError.archiveSizeLimitExceeded(
+                    limit: 0xFFFF_FFFE)
             }
 
             // Local file header
@@ -563,6 +614,11 @@ public enum ArchiveEngine {
             centralDirectory.append(nameBytes)
         }
 
+        guard output.count < 0xFFFF_FFFF,
+              centralDirectory.count < 0xFFFF_FFFF else {
+            throw AppEngineError.archiveSizeLimitExceeded(
+                limit: 0xFFFF_FFFE)
+        }
         let cdOffset = UInt32(output.count)
         let cdSize = UInt32(centralDirectory.count)
         output.append(centralDirectory)
@@ -571,8 +627,8 @@ public enum ArchiveEngine {
         ArchiveCodec.appendLE32(&output, 0x0605_4B50)
         ArchiveCodec.appendLE16(&output, 0)
         ArchiveCodec.appendLE16(&output, 0)
-        ArchiveCodec.appendLE16(&output, UInt16(entries.count))
-        ArchiveCodec.appendLE16(&output, UInt16(entries.count))
+        ArchiveCodec.appendLE16(&output, UInt16(written.count))
+        ArchiveCodec.appendLE16(&output, UInt16(written.count))
         ArchiveCodec.appendLE32(&output, cdSize)
         ArchiveCodec.appendLE32(&output, cdOffset)
         ArchiveCodec.appendLE16(&output, 0)
@@ -610,7 +666,10 @@ public enum ArchiveEngine {
 
         // ZIP64 locator support
         if eocd >= 20 && ArchiveCodec.readLE32(bytes, at: eocd - 20) == 0x0706_4B50 {
-            let rec64Pos = Int(ArchiveCodec.readLE64(bytes, at: eocd - 12))
+            // Stage 69: a forged locator offset past
+            // Int.max trapped this conversion on inspect
+            // of an untrusted backup archive.
+            let rec64Pos = Int(exactly: ArchiveCodec.readLE64(bytes, at: eocd - 12)) ?? -1
             if rec64Pos >= 0 && rec64Pos + 56 <= eocd - 20
                 && ArchiveCodec.readLE32(bytes, at: rec64Pos) == 0x0606_4B50 {
                 if entryCount == 0xFFFF { entryCount = ArchiveCodec.readLE64(bytes, at: rec64Pos + 32) }
@@ -706,7 +765,8 @@ public enum ArchiveEngine {
                 continue
             }
 
-            guard localOffset + 30 <= UInt64(bytes.count),
+            guard localOffset <= UInt64(bytes.count),
+                  UInt64(bytes.count) - localOffset >= 30,
                   ArchiveCodec.readLE32(bytes, at: Int(localOffset)) == 0x0403_4B50 else {
                 throw AppEngineError.archiveCorrupted("Invalid local header for \(name)")
             }
@@ -718,7 +778,7 @@ public enum ArchiveEngine {
                 throw AppEngineError.archiveCorrupted("Entry data out of range for \(name)")
             }
 
-            if runningBytes + uncompressedSize > maxTotalBytes {
+            if uncompressedSize > maxTotalBytes - runningBytes {
                 throw AppEngineError.archiveSizeLimitExceeded(limit: maxTotalBytes)
             }
 
@@ -800,9 +860,16 @@ public enum ArchiveEngine {
                 continue
             }
 
+            // Stage 69: the 11-digit octal size field
+            // silently truncated larger payloads into a
+            // corrupt archive; refuse honestly instead.
+            guard payload.count <= 0o77777777777 else {
+                throw AppEngineError.archiveSizeLimitExceeded(
+                    limit: 0o77777777777)
+            }
             if nameBytes.count > 100 {
                 // Emit GNU LongName header ('L') for paths > 100 bytes.
-                appendGNULongName(nameBytes: nameBytes, to: &out)
+                try appendGNULongName(nameBytes: nameBytes, to: &out)
                 for i in 0..<100 { header[i] = nameBytes[i] }
             } else {
                 for (i, b) in nameBytes.enumerated() { header[i] = b }
@@ -844,9 +911,13 @@ public enum ArchiveEngine {
         return try ArchiveCodec.gzipCompress(tar)
     }
 
-    private static func appendGNULongName(nameBytes: Data, to out: inout Data) {
+    private static func appendGNULongName(nameBytes: Data, to out: inout Data) throws {
         var payload = nameBytes
         payload.append(0)
+        guard payload.count <= 0o77777777777 else {
+            throw AppEngineError.archiveSizeLimitExceeded(
+                limit: 0o77777777777)
+        }
         var header = [UInt8](repeating: 0, count: 512)
         let marker = Array("././@LongLink".utf8)
         for (i, b) in marker.enumerated() { header[i] = b }
@@ -903,17 +974,22 @@ public enum ArchiveEngine {
 
             let rawName = readTarString(block, offset: 0, length: 100)
             let prefix = readTarString(block, offset: 345, length: 155)
-            let mode = UInt32(parseTarNumber(block, offset: 100, length: 8))
+            let mode = UInt32(truncatingIfNeeded: parseTarNumber(block, offset: 100, length: 8))
             let size = parseTarNumber(block, offset: 124, length: 12)
             let typeFlag = block[156]
             let linkName = readTarString(block, offset: 157, length: 100)
 
-            let paddedSize = Int(((size + 511) / 512) * 512)
-            guard pos + Int(size) <= bytes.count, pos + paddedSize <= bytes.count else {
+            // Stage 69: a forged base-256 size near
+            // UInt64.max trapped size + 511 / Int(size)
+            // before the truncation guard could refuse.
+            let remaining = UInt64(bytes.count - pos)
+            let padded = ((size &+ 511) / 512) * 512
+            guard size <= remaining, padded <= remaining,
+                  size <= UInt64(Int.max) else {
                 throw AppEngineError.archiveCorrupted("Truncated TAR payload for \(rawName)")
             }
             let payloadSlice = Data(bytes[pos..<(pos + Int(size))])
-            pos += paddedSize
+            pos += Int(padded)
 
             // GNU LongName
             if typeFlag == UInt8(ascii: "L") {
@@ -1040,7 +1116,11 @@ public enum ArchiveEngine {
         while idx < text.endIndex {
             guard let space = text[idx...].firstIndex(of: " "),
                   let len = Int(text[idx..<space]),
-                  len > 0 else { break }
+                  // Stage 69: len must cover "<len> " itself;
+                  // a shorter forged length made the body
+                  // range start past its end and trapped.
+                  len > text.distance(from: idx, to: space) + 1
+            else { break }
             let recordBytes = text[idx...].utf8
             guard recordBytes.count >= len else { break }
             let endUTF8 = recordBytes.index(recordBytes.startIndex, offsetBy: len)

@@ -10,6 +10,7 @@ private actor FileLocationsAccessSpy: SystemAccess {
     let failure: SystemAccessError?
     let failingTargetNames: Set<String>
     let cancellingTargetNames: Set<String>
+    let transientTargetNames: Set<String>
     let listFailingTargetNames: Set<String>
     let listFailureError: SystemAccessError
     let listFailureRootOnly: Bool
@@ -25,6 +26,7 @@ private actor FileLocationsAccessSpy: SystemAccess {
         failure: SystemAccessError? = nil,
         failingTargetNames: Set<String> = [],
         cancellingTargetNames: Set<String> = [],
+        transientTargetNames: Set<String> = [],
         listFailingTargetNames: Set<String> = [],
         listFailureError: SystemAccessError = .permissionDenied,
         listFailureRootOnly: Bool = false,
@@ -34,6 +36,7 @@ private actor FileLocationsAccessSpy: SystemAccess {
         self.failure = failure
         self.failingTargetNames = failingTargetNames
         self.cancellingTargetNames = cancellingTargetNames
+        self.transientTargetNames = transientTargetNames
         self.listFailingTargetNames = listFailingTargetNames
         self.listFailureError = listFailureError
         self.listFailureRootOnly = listFailureRootOnly
@@ -58,6 +61,10 @@ private actor FileLocationsAccessSpy: SystemAccess {
         if let failure { throw failure }
         if failingTargetNames.contains(where: { key.contains($0) }) {
             throw SystemAccessError.permissionDenied
+        }
+        if transientTargetNames.contains(where: { key.contains($0) }) {
+            throw SystemAccessError.acquisitionFailed(
+                route: route, code: -2, reason: "daemon did not answer")
         }
         // The directories exist on device; materialize the requested
         // subdirectory inside the fixture root so the descriptor walk in
@@ -169,6 +176,21 @@ final class FileLocationsTests: XCTestCase {
             try? FileManager.default.removeItem(at: url)
         }
         return url
+    }
+
+    /// Wallet read evidence must never leak between tests
+    /// through the real defaults: a granted round records
+    /// it, and a later cancelled/transient round then
+    /// reports Wallet previously-verified instead of
+    /// unverified (count 4 vs 5, order-dependent).
+    private func isolatedEvidenceDefaults() -> UserDefaults {
+        let suite = "osmium.tests.filelocations.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock {
+            UserDefaults(suiteName: suite)?
+                .removePersistentDomain(forName: suite)
+        }
+        return defaults
     }
 
     func testCatalogListsDocumentsAndPrivilegedLocationsWithAbsolutePaths() throws {
@@ -374,12 +396,14 @@ final class FileLocationsTests: XCTestCase {
         let library = try XCTUnwrap(
             availableModel.locations.first { $0.id == "mobile-library" }
         )
-        guard case .available(_, let writable, let entryCount) =
+        guard case .available(_, let writeState, let entryCount) =
                 availableModel.probes[library.id] ?? .notProbed
         else {
             return XCTFail("expected available probe")
         }
-        XCTAssertTrue(writable)
+        // Privileged directories are never probe-written: listing
+        // proves read only, write stays unverified.
+        XCTAssertEqual(writeState, .unverified)
         XCTAssertEqual(entryCount, 1)
 
         // The mismatched-certificate state: every privileged acquisition
@@ -425,10 +449,12 @@ final class FileLocationsTests: XCTestCase {
             model.entries.last?.absolutePath,
             "/private/var/mobile/Library/a.txt"
         )
-        XCTAssertEqual(model.writable, true)
+        XCTAssertEqual(model.writeState, .unverified)
 
         let folderError = await model.createFolder(named: "Created")
         XCTAssertNil(folderError)
+        // Write + readback earns verified.
+        XCTAssertEqual(model.writeState, .verified)
         XCTAssertTrue(
             FileManager.default.fileExists(
                 atPath: root.appendingPathComponent("Created").path
@@ -470,8 +496,8 @@ final class FileLocationsTests: XCTestCase {
 
         let granted = PrivilegedAccessModel(
             access: FileLocationsAccessSpy(root: root),
-            documentsRootURL: root
-        )
+            documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         await granted.check()
         guard case .granted = granted.state else {
             return XCTFail("expected granted, got \(granted.state)")
@@ -479,8 +505,8 @@ final class FileLocationsTests: XCTestCase {
 
         let denied = PrivilegedAccessModel(
             access: FileLocationsAccessSpy(root: root, failure: .permissionDenied),
-            documentsRootURL: root
-        )
+            documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         await denied.check()
         guard case .notGranted(let message) = denied.state else {
             return XCTFail("expected notGranted, got \(denied.state)")
@@ -491,15 +517,15 @@ final class FileLocationsTests: XCTestCase {
         // Mixed results are partial, not a binary not-granted verdict.
         let partial = PrivilegedAccessModel(
             access: FileLocationsAccessSpy(root: root, failingTargetNames: ["passes"]),
-            documentsRootURL: root
-        )
+            documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         await partial.check()
-        guard case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas) = partial.state else {
+        guard case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas, _) = partial.state else {
             return XCTFail("expected partial, got \(partial.state)")
         }
-        XCTAssertTrue(grantedAreas.contains("SpringBoard"))
+        XCTAssertTrue(grantedAreas.contains(PrivilegedProbeArea.springBoard.displayName))
         XCTAssertEqual(reachableAreas, [])
-        XCTAssertEqual(deniedAreas, ["Wallet Passes"])
+        XCTAssertEqual(deniedAreas, [PrivilegedProbeArea.walletPasses.displayName])
         XCTAssertEqual(unverifiedAreas, [])
     }
 
@@ -515,17 +541,18 @@ final class FileLocationsTests: XCTestCase {
                 failingTargetNames: ["passes"],
                 cancellingTargetNames: ["Preferences"]
             ),
-            documentsRootURL: root
-        )
+            documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         await model.check()
-        guard case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas) = model.state else {
+        guard case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas, _) = model.state else {
             return XCTFail("expected partial, got \(model.state)")
         }
-        XCTAssertTrue(grantedAreas.contains("SpringBoard"))
-        XCTAssertTrue(grantedAreas.contains("App Groups"))
+        XCTAssertTrue(grantedAreas.contains(PrivilegedProbeArea.springBoard.displayName))
+        XCTAssertTrue(grantedAreas.contains(PrivilegedProbeArea.appGroups.displayName))
         XCTAssertEqual(reachableAreas, [])
-        XCTAssertEqual(deniedAreas, ["Wallet Passes"])
-        XCTAssertEqual(unverifiedAreas, ["Preferences"])
+        XCTAssertEqual(deniedAreas, [PrivilegedProbeArea.walletPasses.displayName])
+        XCTAssertEqual(unverifiedAreas,
+                       [PrivilegedProbeArea.preferences.displayName])
     }
 
     @MainActor
@@ -536,14 +563,18 @@ final class FileLocationsTests: XCTestCase {
                 root: root,
                 cancellingTargetNames: ["privateDirectory", "systemGroup", "passes"]
             ),
-            documentsRootURL: root
-        )
+            documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         await model.check()
-        guard case .unverified(let deniedAreas, let unverifiedAreas, _) = model.state else {
+        guard case .unverified(
+            let deniedAreas, let unverifiedAreas,
+            let previouslyVerifiedAreas, _
+        ) = model.state else {
             return XCTFail("expected unverified, got \(model.state)")
         }
         XCTAssertEqual(deniedAreas, [])
         XCTAssertEqual(unverifiedAreas.count, 5)
+        XCTAssertEqual(previouslyVerifiedAreas, [])
     }
 
     @MainActor
@@ -554,8 +585,8 @@ final class FileLocationsTests: XCTestCase {
         // real verdict instead of latching CancellationError.
         let model = PrivilegedAccessModel(
             access: FileLocationsAccessSpy(root: root, delay: .milliseconds(150)),
-            documentsRootURL: root
-        )
+            documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         let task = Task { await model.check() }
         task.cancel()
         await task.value
@@ -575,22 +606,23 @@ final class FileLocationsTests: XCTestCase {
         // Some granted: partial, never the reinstall verdict.
         XCTAssertEqual(
             PrivilegedAccessModel.aggregate(
-                granted: ["Library"], denied: ["Wallet Passes"], unverified: ["MobileGestalt"],
+                granted: ["Library"], denied: [PrivilegedProbeArea.walletPasses.displayName], unverified: ["MobileGestalt"],
                 routeName: "hotd0g", firstFailure: "denied"),
             .partial(grantedAreas: ["Library"], reachableAreas: [],
-                     deniedAreas: ["Wallet Passes"],
-                     unverifiedAreas: ["MobileGestalt"]))
+                     deniedAreas: [PrivilegedProbeArea.walletPasses.displayName],
+                     unverifiedAreas: ["MobileGestalt"],
+                     previouslyVerifiedAreas: []))
         // None granted but verdict incomplete: unverified, not notGranted.
         XCTAssertEqual(
             PrivilegedAccessModel.aggregate(
                 granted: [], denied: ["Library"], unverified: ["MobileGestalt"],
                 routeName: "hotd0g", firstFailure: "denied"),
             .unverified(deniedAreas: ["Library"], unverifiedAreas: ["MobileGestalt"],
-                        message: "denied"))
+                        previouslyVerifiedAreas: [], message: "denied"))
         // Every area really denied: only then notGranted.
         XCTAssertEqual(
             PrivilegedAccessModel.aggregate(
-                granted: [], denied: ["Library", "App Groups"], unverified: [],
+                granted: [], denied: ["Library", PrivilegedProbeArea.appGroups.displayName], unverified: [],
                 routeName: "hotd0g", firstFailure: "denied"),
             .notGranted(message: "denied"))
         // No evidence at all is never all-green.
@@ -599,6 +631,28 @@ final class FileLocationsTests: XCTestCase {
                 granted: [], denied: [], unverified: [],
                 routeName: "hotd0g", firstFailure: "denied"),
             .notGranted(message: "denied"))
+        // Med5: previously verified (not rechecked this round)
+        // blocks all-green even when everything else granted.
+        XCTAssertEqual(
+            PrivilegedAccessModel.aggregate(
+                granted: ["Library"], denied: [], unverified: [],
+                previouslyVerified: [PrivilegedProbeArea.walletPasses.displayName],
+                routeName: "hotd0g", firstFailure: "did not answer"),
+            .partial(grantedAreas: ["Library"], reachableAreas: [],
+                     deniedAreas: [], unverifiedAreas: [],
+                     previouslyVerifiedAreas: [
+                        PrivilegedProbeArea.walletPasses.displayName]))
+        // Previously verified alone is no fresh verdict: it
+        // neither resurrects partial nor reads notGranted.
+        XCTAssertEqual(
+            PrivilegedAccessModel.aggregate(
+                granted: [], denied: ["Library"], unverified: [],
+                previouslyVerified: [PrivilegedProbeArea.walletPasses.displayName],
+                routeName: "hotd0g", firstFailure: "did not answer"),
+            .unverified(deniedAreas: ["Library"], unverifiedAreas: [],
+                        previouslyVerifiedAreas: [
+                            PrivilegedProbeArea.walletPasses.displayName],
+                        message: "did not answer"))
     }
     @MainActor
     func testGrantedButNotListableIsReachableNotDenied() async throws {
@@ -611,19 +665,19 @@ final class FileLocationsTests: XCTestCase {
                 root: root,
                 listFailingTargetNames: ["SpringBoard"]
             ),
-            documentsRootURL: root
-        )
+            documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         await model.check()
         guard case .partial(
             let grantedAreas, let reachableAreas,
-            let deniedAreas, let unverifiedAreas
+            let deniedAreas, let unverifiedAreas, _
         ) = model.state else {
             return XCTFail("expected partial, got \(model.state)")
         }
-        XCTAssertTrue(reachableAreas.contains("SpringBoard"), "\(reachableAreas)")
+        XCTAssertTrue(reachableAreas.contains(PrivilegedProbeArea.springBoard.displayName), "\(reachableAreas)")
         XCTAssertEqual(deniedAreas, [])
         XCTAssertEqual(unverifiedAreas, [])
-        XCTAssertFalse(grantedAreas.contains("SpringBoard"))
+        XCTAssertFalse(grantedAreas.contains(PrivilegedProbeArea.springBoard.displayName))
 
         // Aggregate: reachable alone is partial, never notGranted and
         // never all-green granted.
@@ -632,18 +686,20 @@ final class FileLocationsTests: XCTestCase {
                 granted: [], reachable: ["Library"], denied: [],
                 unverified: [], routeName: "hotd0g", firstFailure: "x"),
             .partial(grantedAreas: [], reachableAreas: ["Library"],
-                     deniedAreas: [], unverifiedAreas: []))
+                     deniedAreas: [], unverifiedAreas: [],
+                     previouslyVerifiedAreas: []))
         // Reachable mixed with denied/unverified stays partial and
         // keeps every bucket distinct.
         XCTAssertEqual(
             PrivilegedAccessModel.aggregate(
-                granted: ["App Groups"], reachable: ["Library"],
-                denied: ["Wallet Passes"], unverified: ["MobileGestalt"],
+                granted: [PrivilegedProbeArea.appGroups.displayName], reachable: ["Library"],
+                denied: [PrivilegedProbeArea.walletPasses.displayName], unverified: ["MobileGestalt"],
                 routeName: "hotd0g", firstFailure: "x"),
-            .partial(grantedAreas: ["App Groups"],
+            .partial(grantedAreas: [PrivilegedProbeArea.appGroups.displayName],
                      reachableAreas: ["Library"],
-                     deniedAreas: ["Wallet Passes"],
-                     unverifiedAreas: ["MobileGestalt"]))
+                     deniedAreas: [PrivilegedProbeArea.walletPasses.displayName],
+                     unverifiedAreas: ["MobileGestalt"],
+                     previouslyVerifiedAreas: []))
 
         // Files locations probe: same conflation, same fix.
         let locations = FileLocationsModel(
@@ -673,19 +729,44 @@ final class FileLocationsTests: XCTestCase {
                     listFailingTargetNames: ["SpringBoard"],
                     listFailureError: listError
                 ),
-                documentsRootURL: root
-            )
+                documentsRootURL: root,
+                evidenceDefaults: isolatedEvidenceDefaults())
             await model.check()
-            guard case .partial(
-                _, let reachableAreas, let deniedAreas,
-                let unverifiedAreas
-            ) = model.state else {
-                return XCTFail("expected partial, got \(model.state)")
+            if listError == .timedOut {
+                // Med2/Grok R2: a transient list failure is
+                // the same not-answering daemon, so the
+                // round stops — remaining areas are
+                // unverified unprobed and, with nothing
+                // granted yet, the banner is unverified,
+                // never partial/reachable.
+                guard case .unverified(
+                    let deniedAreas, let unverifiedAreas, _, _
+                ) = model.state else {
+                    return XCTFail(
+                        "expected unverified, got \(model.state)")
+                }
+                XCTAssertEqual(deniedAreas, [])
+                XCTAssertEqual(unverifiedAreas.count, 5)
+                XCTAssertTrue(unverifiedAreas.contains(
+                    PrivilegedProbeArea.springBoard.displayName))
+            } else {
+                // Non-transient no-verdict: round continues,
+                // other areas grant, SpringBoard alone is
+                // unverified inside a partial banner.
+                guard case .partial(
+                    _, let reachableAreas, let deniedAreas,
+                    let unverifiedAreas, _
+                ) = model.state else {
+                    return XCTFail(
+                        "expected partial, got \(model.state)")
+                }
+                XCTAssertEqual(reachableAreas, [], "\(listError)")
+                XCTAssertEqual(deniedAreas, [], "\(listError)")
+                XCTAssertEqual(
+                    unverifiedAreas,
+                    [PrivilegedProbeArea.springBoard.displayName],
+                    "\(listError)")
             }
-            XCTAssertEqual(reachableAreas, [], "\(listError)")
-            XCTAssertEqual(deniedAreas, [], "\(listError)")
-            XCTAssertTrue(
-                unverifiedAreas.contains("SpringBoard"), "\(listError)")
         }
     }
 
@@ -700,20 +781,21 @@ final class FileLocationsTests: XCTestCase {
                 listFailingTargetNames: ["SpringBoard"],
                 listFailureError: .timedOut
             ),
-            documentsRootURL: root
-        )
+            documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         await transient.check()
-        // Isolation proof: SpringBoard is the sole transient
-        // verdict, so the 60s expiry can only come from its
-        // transient TTL.
-        guard case .partial(
-            _, let reachableAreas, let deniedAreas,
-            let unverifiedAreas
+        // SpringBoard is probed first; its transient list
+        // failure stops the round (Med2), so every area is
+        // unverified and the 60s expiry can only come from
+        // the transient TTL.
+        guard case .unverified(
+            let deniedAreas, let unverifiedAreas,
+            let previouslyVerifiedAreas, _
         ) = transient.state else {
-            return XCTFail("expected partial, got \(transient.state)")
+            return XCTFail("expected unverified, got \(transient.state)")
         }
-        XCTAssertEqual(unverifiedAreas, ["SpringBoard"])
-        XCTAssertEqual(reachableAreas, [])
+        XCTAssertEqual(unverifiedAreas.count, 5)
+        XCTAssertEqual(previouslyVerifiedAreas, [])
         XCTAssertEqual(deniedAreas, [])
         XCTAssertNotNil(transient.probeCache.bannerState(
             now: Date().addingTimeInterval(30)))
@@ -727,8 +809,8 @@ final class FileLocationsTests: XCTestCase {
                 root: root,
                 listFailingTargetNames: ["SpringBoard"]
             ),
-            documentsRootURL: root
-        )
+            documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         await reachable.check()
         XCTAssertNotNil(reachable.probeCache.bannerState(
             now: Date().addingTimeInterval(61)))
@@ -803,7 +885,7 @@ final class FileLocationsTests: XCTestCase {
                 granted: [], denied: [], unverified: ["Library"],
                 routeName: "hotd0g", firstFailure: "x"),
             .unverified(deniedAreas: [], unverifiedAreas: ["Library"],
-                        message: "x"))
+                        previouslyVerifiedAreas: [], message: "x"))
     }
 
     @MainActor
@@ -828,7 +910,8 @@ final class FileLocationsTests: XCTestCase {
     func testProbeCacheSkipsReprobeUntilForcedOrExpired() async throws {
         let root = try makeTemporaryDirectory()
         let spy = FileLocationsAccessSpy(root: root)
-        let model = PrivilegedAccessModel(access: spy, documentsRootURL: root)
+        let model = PrivilegedAccessModel(access: spy, documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         await model.check()
         let firstCount = await spy.acquisitionCount()
         XCTAssertGreaterThan(firstCount, 0)
@@ -853,7 +936,8 @@ final class FileLocationsTests: XCTestCase {
     func testTransientFailureIsUnverifiedNotNotGranted() async throws {
         let root = try makeTemporaryDirectory()
         let spy = FileLocationsAccessSpy(root: root)
-        let model = PrivilegedAccessModel(access: spy, documentsRootURL: root)
+        let model = PrivilegedAccessModel(access: spy, documentsRootURL: root,
+            evidenceDefaults: isolatedEvidenceDefaults())
         await model.check()
         guard case .granted = model.state else {
             return XCTFail("expected granted first, got \(model.state)")
@@ -862,10 +946,71 @@ final class FileLocationsTests: XCTestCase {
         // become unverified, never notGranted and never fake-green.
         await spy.setFailureOverride(
             .acquisitionFailed(route: .hotd0g, code: -2, reason: "did not answer"))
+        let countBefore = await spy.acquisitionCount()
         await model.check(force: true)
         guard case .unverified = model.state else {
             return XCTFail("transient failure flipped banner to \(model.state)")
         }
+        // Med2: the first -2 stops the round; the remaining
+        // areas are unverified without hammering the daemon.
+        let countAfter = await spy.acquisitionCount()
+        XCTAssertEqual(countAfter - countBefore, 1)
+    }
+
+    /// Med2: a transient acquisition failure stops the banner
+    /// round (remaining areas unverified, unprobed); a hard
+    /// refusal does not — later areas still get their verdict.
+    @MainActor
+    func testBannerTransientStopsRoundHardRefusalContinues() async throws {
+        let root = try makeTemporaryDirectory()
+        let suite = "osmium.tests.banner-stop.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            UserDefaults(suiteName: suite)?
+                .removePersistentDomain(forName: suite)
+        }
+
+        // SpringBoard is probed first and answers -2.
+        let transientSpy = FileLocationsAccessSpy(
+            root: root, transientTargetNames: ["SpringBoard"])
+        let transient = PrivilegedAccessModel(
+            access: transientSpy, documentsRootURL: root,
+            evidenceDefaults: defaults)
+        await transient.check()
+        guard case .unverified(
+            let deniedAreas, let unverifiedAreas,
+            let previouslyVerifiedAreas, _
+        ) = transient.state else {
+            return XCTFail("expected unverified, got \(transient.state)")
+        }
+        XCTAssertEqual(deniedAreas, [])
+        XCTAssertEqual(previouslyVerifiedAreas, [])
+        XCTAssertEqual(unverifiedAreas.count, 5)
+        let transientCount = await transientSpy.acquisitionCount()
+        XCTAssertEqual(
+            transientCount, 1,
+            "no probe after transient failure")
+
+        // Same area hard-refused (EPERM shape): the round
+        // continues and later areas are really probed.
+        let deniedSpy = FileLocationsAccessSpy(
+            root: root, failingTargetNames: ["SpringBoard"])
+        let denied = PrivilegedAccessModel(
+            access: deniedSpy, documentsRootURL: root,
+            evidenceDefaults: defaults)
+        await denied.check()
+        guard case .partial(
+            let grantedAreas, _, let deniedOnly, let unverifiedOnly, _
+        ) = denied.state else {
+            return XCTFail("expected partial, got \(denied.state)")
+        }
+        XCTAssertEqual(
+            deniedOnly, [PrivilegedProbeArea.springBoard.displayName])
+        XCTAssertEqual(unverifiedOnly, [])
+        XCTAssertTrue(grantedAreas.contains(
+            PrivilegedProbeArea.appData.displayName))
+        let deniedCount = await deniedSpy.acquisitionCount()
+        XCTAssertGreaterThan(deniedCount, 1)
     }
 
     @MainActor
@@ -932,11 +1077,139 @@ final class FileLocationsTests: XCTestCase {
         XCTAssertEqual(events.last, "again")
     }
 
+    /// Gate stage 13: the locations round stops acquiring after
+    /// an acquire-stage transient failure (-2), exactly like the
+    /// banner/app-root rounds. Remaining daemon-backed locations
+    /// are unverified unprobed; Documents (sandbox) still probes.
+    @MainActor
+    func testLocationsTransientStopsRound() async throws {
+        let root = try makeTemporaryDirectory()
+        let spy = FileLocationsAccessSpy(
+            root: root, transientTargetNames: ["mobile/Library"])
+        let model = FileLocationsModel(
+            documentsRootURL: root,
+            appGroupIdentifier: "group.atp01.osmium",
+            access: spy
+        )
+        await model.probeAll()
+        let acquisitions = await spy.acquisitions
+        // The own App Group row (when the simulator resolves it)
+        // is sandbox-served and may still probe; every
+        // daemon-backed acquisition after the first is hammering.
+        let daemonAcquisitions = acquisitions.filter {
+            !$0.contains("appGroup")
+        }
+        XCTAssertEqual(
+            daemonAcquisitions.count, 1,
+            "no acquisition after transient failure: \(acquisitions)")
+        for id in ["mobile-library", "springboard", "preferences",
+                   "app-data-containers", "app-group-containers",
+                   "mobilegestalt-container",
+                   "configuration-profiles-container", "passes-cards"] {
+            guard case .unverified = model.probes[id] ?? .notProbed
+            else {
+                return XCTFail(
+                    "expected \(id) unverified, got "
+                        + "\(String(describing: model.probes[id]))")
+            }
+        }
+        guard case .available = model.probes["documents"]
+            ?? .notProbed else {
+            return XCTFail("Documents must still probe")
+        }
+        XCTAssertFalse(model.allPrivilegedUnavailable)
+        // Not-rechecked verdict caches briefly, never full TTL.
+        XCTAssertNotNil(model.probeCache.locationProbes(
+            now: Date().addingTimeInterval(30)))
+        XCTAssertNil(model.probeCache.locationProbes(
+            now: Date().addingTimeInterval(61)))
+    }
+
+    /// Gate stage 14: list-stage descriptor exhaustion stops
+    /// the locations round too. The Library grant landed but
+    /// listing hit EMFILE; remaining distinct roots need
+    /// descriptors (and daemon asks), so they are unverified
+    /// unprobed — the banner/app-root discipline. Other
+    /// list-stage failures still continue (sibling cache).
+    @MainActor
+    func testLocationsListDescriptorExhaustionStopsRound() async throws {
+        let root = try makeTemporaryDirectory()
+        let spy = FileLocationsAccessSpy(
+            root: root,
+            listFailingTargetNames: ["mobile/Library"],
+            listFailureError: .posix(24),  // EMFILE
+            listFailureRootOnly: true)
+        let model = FileLocationsModel(
+            documentsRootURL: root,
+            appGroupIdentifier: "group.atp01.osmium",
+            access: spy
+        )
+        await model.probeAll()
+        let acquisitions = await spy.acquisitions
+        let daemonAcquisitions = acquisitions.filter {
+            !$0.contains("appGroup")
+        }
+        XCTAssertEqual(
+            daemonAcquisitions.count, 1,
+            "no acquisition after list EMFILE: \(acquisitions)")
+        for id in ["mobile-library", "springboard", "preferences",
+                   "app-data-containers", "app-group-containers",
+                   "mobilegestalt-container",
+                   "configuration-profiles-container", "passes-cards"] {
+            guard case .unverified = model.probes[id] ?? .notProbed
+            else {
+                return XCTFail(
+                    "expected \(id) unverified, got "
+                        + "\(String(describing: model.probes[id]))")
+            }
+        }
+        guard case .available = model.probes["documents"]
+            ?? .notProbed else {
+            return XCTFail("Documents must still probe")
+        }
+        XCTAssertFalse(model.allPrivilegedUnavailable)
+    }
+
+    /// Gate stage 19: System Group extras probe last, so a
+    /// MobileGestalt transient race cannot transient-stop the
+    /// round before Wallet Passes (a core area) is probed.
+    @MainActor
+    func testLocationsSystemGroupTransientDoesNotBlockWallet()
+        async throws
+    {
+        let root = try makeTemporaryDirectory()
+        let spy = FileLocationsAccessSpy(
+            root: root,
+            transientTargetNames: ["mobilegestaltcache"])
+        let model = FileLocationsModel(
+            documentsRootURL: root,
+            appGroupIdentifier: "group.atp01.osmium",
+            access: spy
+        )
+        await model.probeAll()
+        guard case .available = model.probes["passes-cards"]
+            ?? .notProbed else {
+            return XCTFail(
+                "Wallet must probe before System Group extras, got "
+                    + "\(String(describing: model.probes["passes-cards"]))")
+        }
+        guard case .unverified = model.probes["mobilegestalt-container"]
+            ?? .notProbed else {
+            return XCTFail("MobileGestalt transient stays unverified")
+        }
+    }
+
     func testIsTransientCodes() {
         XCTAssertTrue(PrivilegedAccessModel.isTransient(SystemAccessError.timedOut))
         for code in [-2, -6, -44] {
             XCTAssertTrue(PrivilegedAccessModel.isTransient(
                 SystemAccessError.acquisitionFailed(route: .hotd0g, code: code, reason: "x")))
+        }
+        // Descriptor exhaustion is a no-verdict transient too:
+        // it must stop the round, never read as a hard denial.
+        for code: Int32 in [24, 23] {  // EMFILE, ENFILE
+            XCTAssertTrue(PrivilegedAccessModel.isTransient(
+                SystemAccessError.posix(code)))
         }
         XCTAssertFalse(PrivilegedAccessModel.isTransient(SystemAccessError.permissionDenied))
         XCTAssertFalse(PrivilegedAccessModel.isTransient(
@@ -1087,5 +1360,264 @@ final class HomeFilesMergeRouterTests: XCTestCase {
         if case .passes = wallet.target {} else {
             XCTFail("wallet descendant must use passes target")
         }
+    }
+}
+
+final class WalletAccessEvidenceTests: XCTestCase {
+    func testReadEvidenceDoesNotImplyWrite() throws {
+        let suite = "osmium.tests.wallet-evidence.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(WalletAccessEvidence.readVerified(defaults: defaults))
+        XCTAssertFalse(WalletAccessEvidence.writeVerified(defaults: defaults))
+        WalletAccessEvidence.recordReadVerified(defaults: defaults)
+        XCTAssertTrue(WalletAccessEvidence.readVerified(defaults: defaults))
+        XCTAssertFalse(WalletAccessEvidence.writeVerified(defaults: defaults))
+        WalletAccessEvidence.recordWriteVerified(defaults: defaults)
+        XCTAssertTrue(WalletAccessEvidence.writeVerified(defaults: defaults))
+        XCTAssertTrue(WalletAccessEvidence.readVerified(defaults: defaults))
+    }
+
+
+    /// Gate stage 43: a future-dated evidence timestamp is
+    /// not proof yet.
+    func testFutureEvidenceNotVerified() {
+        let future = Date().addingTimeInterval(3600)
+        XCTAssertFalse(WalletAccessEvidence.isVerified(
+            at: future.timeIntervalSince1970,
+            boundEnvironment: WalletAccessEvidence
+                .currentEnvironment))
+    }
+
+    @MainActor
+    func testSandboxWriteProbeVerifiesAndCleansUp() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osmium-probe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertEqual(
+            FileLocationsModel.probeSandboxWrite(in: root), .verified)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: root.path),
+            [])
+    }
+}
+
+final class PrivilegedWriteStateAndEvidenceTests: XCTestCase {
+    private func makeTemporaryDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PrivilegedWriteStateTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: url.path)
+            try? FileManager.default.removeItem(at: url)
+        }
+        return url
+    }
+
+    private func makeEvidenceDefaults() throws -> (UserDefaults, String) {
+        let suite = "osmium.tests.wallet-evidence.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        // Capture only the suite name (Sendable): capturing the
+        // nonisolated UserDefaults in the teardown closure is a
+        // Swift 6 sending error.
+        addTeardownBlock {
+            UserDefaults(suiteName: suite)?
+                .removePersistentDomain(forName: suite)
+        }
+        return (defaults, suite)
+    }
+
+    /// Evidence is bound to its environment, read/write bindings
+    /// are separate, legacy unbound timestamps are not trusted,
+    /// and clear() voids everything.
+    func testEvidenceBindingAndClear() throws {
+        let (defaults, _) = try makeEvidenceDefaults()
+        // Legacy pre-binding timestamp: not trusted.
+        defaults.set(Date().timeIntervalSince1970,
+                     forKey: WalletAccessEvidence.readVerifiedAtKey)
+        XCTAssertFalse(WalletAccessEvidence.readVerified(
+            defaults: defaults, environment: "env-a"))
+
+        WalletAccessEvidence.recordWriteVerified(
+            defaults: defaults, environment: "env-a")
+        XCTAssertTrue(WalletAccessEvidence.readVerified(
+            defaults: defaults, environment: "env-a"))
+        XCTAssertTrue(WalletAccessEvidence.writeVerified(
+            defaults: defaults, environment: "env-a"))
+        // OS/app update: neither verdict carries over.
+        XCTAssertFalse(WalletAccessEvidence.readVerified(
+            defaults: defaults, environment: "env-b"))
+        XCTAssertFalse(WalletAccessEvidence.writeVerified(
+            defaults: defaults, environment: "env-b"))
+        // Re-earning read in the new environment must not
+        // resurrect the old write verdict.
+        WalletAccessEvidence.recordReadVerified(
+            defaults: defaults, environment: "env-b")
+        XCTAssertTrue(WalletAccessEvidence.readVerified(
+            defaults: defaults, environment: "env-b"))
+        XCTAssertFalse(WalletAccessEvidence.writeVerified(
+            defaults: defaults, environment: "env-b"))
+
+        WalletAccessEvidence.clear(defaults: defaults)
+        XCTAssertFalse(WalletAccessEvidence.readVerified(
+            defaults: defaults, environment: "env-b"))
+        XCTAssertFalse(WalletAccessEvidence.writeVerified(
+            defaults: defaults, environment: "env-a"))
+    }
+
+    /// Hard Wallet denial clears seeded evidence and is never
+    /// overridden by it; a transient failure keeps bound
+    /// evidence as previously-verified history only (Med5):
+    /// Cards was not listed this round, so the banner is
+    /// partial, never all-green, and Wallet is neither granted
+    /// nor "not verified yet". The -2 also stops the round
+    /// (Med2): App Data, probed after Wallet, is unverified
+    /// without an acquisition.
+    @MainActor
+    func testWalletEvidenceHardDenialClearsTransientPreviouslyVerified() async throws {
+        let root = try makeTemporaryDirectory()
+        try Data("seed".utf8).write(to: root.appendingPathComponent("seed.txt"))
+        let wallet = PrivilegedProbeArea.walletPasses.displayName
+
+        let (deniedDefaults, _) = try makeEvidenceDefaults()
+        WalletAccessEvidence.recordWriteVerified(defaults: deniedDefaults)
+        let denied = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(
+                root: root, failingTargetNames: ["passes"]),
+            documentsRootURL: root,
+            evidenceDefaults: deniedDefaults)
+        await denied.check()
+        guard case .partial(let granted, _, let deniedAreas, _, _) = denied.state
+        else { return XCTFail("expected partial, got \(denied.state)") }
+        XCTAssertEqual(deniedAreas, [wallet])
+        XCTAssertFalse(granted.contains(wallet))
+        XCTAssertFalse(WalletAccessEvidence.readVerified(defaults: deniedDefaults))
+        XCTAssertFalse(WalletAccessEvidence.writeVerified(defaults: deniedDefaults))
+
+        let (transientDefaults, _) = try makeEvidenceDefaults()
+        WalletAccessEvidence.recordReadVerified(defaults: transientDefaults)
+        let transientSpy = FileLocationsAccessSpy(
+            root: root, transientTargetNames: ["passes"])
+        let transient = PrivilegedAccessModel(
+            access: transientSpy,
+            documentsRootURL: root,
+            evidenceDefaults: transientDefaults)
+        await transient.check()
+        guard case .partial(
+            let grantedAreas, let reachableAreas, let deniedAreas,
+            let unverifiedAreas, let previouslyVerifiedAreas
+        ) = transient.state else {
+            return XCTFail(
+                "stale evidence must not make the banner all-green, "
+                    + "got \(transient.state)")
+        }
+        XCTAssertEqual(previouslyVerifiedAreas, [wallet])
+        XCTAssertFalse(grantedAreas.contains(wallet))
+        XCTAssertFalse(unverifiedAreas.contains(wallet))
+        XCTAssertEqual(reachableAreas, [])
+        XCTAssertEqual(deniedAreas, [])
+        // Med2: App Data comes after Wallet; the Wallet -2
+        // stops the round, so it is unverified unprobed.
+        XCTAssertEqual(
+            unverifiedAreas,
+            [PrivilegedProbeArea.appData.displayName])
+        let acquisitions = await transientSpy.acquisitions
+        XCTAssertFalse(
+            acquisitions.contains { $0.contains("Data/Application") },
+            "no acquisition after transient failure: \(acquisitions)")
+        XCTAssertTrue(WalletAccessEvidence.readVerified(defaults: transientDefaults))
+        // Not-rechecked verdict caches briefly, never full TTL.
+        XCTAssertNotNil(transient.probeCache.bannerState(
+            now: Date().addingTimeInterval(30)))
+        XCTAssertNil(transient.probeCache.bannerState(
+            now: Date().addingTimeInterval(61)))
+    }
+
+    /// Reachable Wallet (grant landed, listing refused) also
+    /// voids past evidence.
+    @MainActor
+    func testWalletReachableClearsEvidence() async throws {
+        let root = try makeTemporaryDirectory()
+        try Data("seed".utf8).write(to: root.appendingPathComponent("seed.txt"))
+        let (defaults, _) = try makeEvidenceDefaults()
+        WalletAccessEvidence.recordReadVerified(defaults: defaults)
+        let model = PrivilegedAccessModel(
+            access: FileLocationsAccessSpy(
+                root: root, listFailingTargetNames: ["passes"]),
+            documentsRootURL: root,
+            evidenceDefaults: defaults)
+        await model.check()
+        guard case .partial(_, let reachable, _, _, _) = model.state else {
+            return XCTFail("expected partial, got \(model.state)")
+        }
+        XCTAssertEqual(reachable, [PrivilegedProbeArea.walletPasses.displayName])
+        XCTAssertFalse(WalletAccessEvidence.readVerified(defaults: defaults))
+    }
+
+    /// Capability mapping: only real lease evidence decides.
+    func testWriteStateFromCapabilities() {
+        XCTAssertEqual(LocationWriteState.from(capabilities: [:]), .unverified)
+        XCTAssertEqual(
+            LocationWriteState.from(capabilities: [.write: .unknown]), .unverified)
+        XCTAssertEqual(
+            LocationWriteState.from(capabilities: [.write: .verified]), .verified)
+        XCTAssertEqual(
+            LocationWriteState.from(capabilities: [.write: .denied]), .readOnly)
+        XCTAssertEqual(
+            LocationWriteState.from(capabilities: [.list: .verified]), .unverified)
+    }
+
+    /// A directory a plain-path check calls unwritable must not
+    /// start read-only (deadlock): it starts unverified, a real
+    /// denied attempt earns read-only, and a later attempt after
+    /// conditions change can still earn verified.
+    @MainActor
+    func testWriteStateNoDeadlockFromPlainPathCheck() async throws {
+        let root = try makeTemporaryDirectory()
+        let model = PrivilegedDirectoryModel(
+            locationAccess: .privateDirectory(rootPath: "/private/var/mobile/Library"),
+            path: "/private/var/mobile/Library",
+            access: FileLocationsAccessSpy(root: root)
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o555], ofItemAtPath: root.path)
+        await model.load()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.writeState, .unverified)
+
+        let deniedError = await model.createFolder(named: "Created")
+        XCTAssertNotNil(deniedError)
+        XCTAssertEqual(model.writeState, .readOnly)
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: root.path)
+        let retryError = await model.createFolder(named: "Created")
+        XCTAssertNil(retryError)
+        XCTAssertEqual(model.writeState, .verified)
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("Created").path))
+
+        // Collision / invalid name are not write evidence: a
+        // typo must not downgrade the verified state.
+        let collisionError = await model.createFolder(named: "Created")
+        XCTAssertNotNil(collisionError)
+        XCTAssertEqual(model.writeState, .verified)
+        let invalidError = await model.createTextFile(
+            named: "a/b", content: "x")
+        XCTAssertNotNil(invalidError)
+        XCTAssertEqual(model.writeState, .verified)
+        // Over-long names (ENAMETOOLONG from mkdirat/linkat)
+        // indict only the name, never the directory.
+        let longName = String(repeating: "a", count: 300)
+        let longFolderError = await model.createFolder(named: longName)
+        XCTAssertNotNil(longFolderError)
+        XCTAssertEqual(model.writeState, .verified)
+        let longFileError = await model.createTextFile(
+            named: longName, content: "x")
+        XCTAssertNotNil(longFileError)
+        XCTAssertEqual(model.writeState, .verified)
     }
 }

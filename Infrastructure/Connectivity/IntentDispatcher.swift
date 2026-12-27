@@ -603,16 +603,63 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
         return try await service.withAuthorizedSession { session in
             let request = AppCacheScanRequest()
             let scan = try await service.scanCaches(session: session, request: request)
-            guard scan.instances.contains(where: { $0.bundleID == bundleID && !$0.isGroupContainer }) else {
+            if scan.report.cancelled {
+                // A cancelled scan's entries/instances are partial
+                // by definition; deleting from them (or calling
+                // the app clean, or not-found) after cancellation
+                // is never a verdict (stage 22: check before the
+                // instance guard, whose partial list may simply
+                // not have reached this bundle yet).
+                throw IntentDispatchError.executionFailed(
+                    "Cache clean was partial: the scan for \(bundleID) was cancelled before it completed."
+                )
+            }
+            // Containers no entry row names (identity unreadable,
+            // or a dead lease stopped the walk before them) may
+            // belong to this bundle: neither not-found nor a
+            // fully-cleaned verdict is provable while they exist
+            // (stage 23; limitedContainers counts them, limited
+            // entry rows are the rest).
+            let hiddenLimitedCount = Self.hiddenLimitedCount(
+                in: scan.report)
+            guard scan.instances.contains(where: { $0.bundleID.lowercased() == bundleID.lowercased() && !$0.isGroupContainer }) else {
+                if hiddenLimitedCount > 0 {
+                    throw IntentDispatchError.executionFailed(
+                        "Cache clean was partial: \(hiddenLimitedCount) container(s) could not be identified or checked, so \(bundleID) may not have been found."
+                    )
+                }
+                // Not-found is a verdict about the whole root:
+                // an incomplete scan (denied App Data root with
+                // only App Groups granted, a walk that stopped
+                // early) never enumerated every container, so
+                // absence from its partial instance list is not
+                // proof the bundle is not installed (stage 24;
+                // the matching-empty branch below already
+                // required a completed scan for its zero).
+                if !scan.report.completed {
+                    throw IntentDispatchError.executionFailed(
+                        "Cache clean was partial: the scan did not complete, so \(bundleID) may not have been found."
+                    )
+                }
                 throw IntentDispatchError.notFound(bundleID)
             }
-            let matching = scan.report.entries.filter { $0.bundleID == bundleID }
+            let matching = scan.report.entries.filter { $0.bundleID?.lowercased() == bundleID.lowercased() }
             let entries = matching.filter { !$0.excluded && !$0.limited }
             if entries.isEmpty {
                 // Nothing cleanable: only a real zero when the app has no
-                // cache entries at all. Limited/excluded entries are a
-                // partial result, not a fake 0-byte success.
-                if matching.isEmpty { return 0 }
+                // cache entries at all in a completed scan. A scan
+                // that stopped early (dead lease, unreadable
+                // identities) may never have reached this app —
+                // its absence is not proof of a clean cache
+                // (stage 21, same rule cleanAll already had).
+                // Limited/excluded entries are a partial result,
+                // not a fake 0-byte success.
+                if matching.isEmpty, scan.report.completed { return 0 }
+                if matching.isEmpty {
+                    throw IntentDispatchError.executionFailed(
+                        "Cache clean was partial: the scan did not complete, so \(bundleID) may not have been checked."
+                    )
+                }
                 throw IntentDispatchError.executionFailed(
                     "Cache clean was partial: \(matching.count) entr\(matching.count == 1 ? "y" : "ies") for \(bundleID) could not be cleaned (limited or excluded)."
                 )
@@ -623,6 +670,21 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
                 rescan: request
             )
             try Self.requireFullyCleaned(outcome)
+            // A second container for the same bundle that was
+            // limited/excluded was not cleaned: partial, not a
+            // fake full success (stage 19).
+            if matching.count != entries.count {
+                throw IntentDispatchError.executionFailed(
+                    "Cache clean was partial: freed \(outcome.result.deletedAllocatedBytes) bytes, "
+                        + "\(matching.count - entries.count) entr\(matching.count - entries.count == 1 ? "y" : "ies") for \(bundleID) could not be cleaned (limited or excluded)."
+                )
+            }
+            if hiddenLimitedCount > 0 {
+                throw IntentDispatchError.executionFailed(
+                    "Cache clean was partial: freed \(outcome.result.deletedAllocatedBytes) bytes, "
+                        + "\(hiddenLimitedCount) container(s) could not be identified or checked and may belong to \(bundleID)."
+                )
+            }
             return outcome.result.deletedAllocatedBytes
         }
     }
@@ -632,11 +694,41 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
         return try await service.withAuthorizedSession { session in
             let request = AppCacheScanRequest()
             let scan = try await service.scanCaches(session: session, request: request)
-            let entries = scan.report.entries.filter { !$0.excluded && !$0.limited }
-            if entries.isEmpty {
-                if scan.report.entries.isEmpty { return 0 }
+            if scan.report.cancelled {
+                // Stage 22: same rule cleanAppCaches got in stage
+                // 21. A cancelled scan's entries are a partial
+                // subset; deleting from them after cancellation
+                // and only then reporting partial (via the
+                // !completed check below) still deleted what the
+                // user had just cancelled.
                 throw IntentDispatchError.executionFailed(
-                    "Cache clean was partial: \(scan.report.entries.count) entries could not be cleaned (limited or excluded)."
+                    "Cache clean was partial: the scan was cancelled before it completed."
+                )
+            }
+            let entries = scan.report.entries.filter { !$0.excluded && !$0.limited }
+            // Excluded rows are designed skips, not partial
+            // results, even when also limited (stage 20).
+            let limitedCount = scan.report.entries
+                .filter { $0.limited && !$0.excluded }.count
+            // Limited containers with no entry row (identity
+            // unreadable / walk stopped early): partial too,
+            // and named as such instead of "0 limited entries"
+            // (stage 23).
+            let hiddenLimitedCount = Self.hiddenLimitedCount(
+                in: scan.report)
+            if entries.isEmpty {
+                // Zero is only real when the scan completed and
+                // nothing limited was left behind; an incomplete
+                // scan (denied root, unreadable identities) with
+                // no entries is not proof there was nothing to
+                // clean (stage 19). Excluded rows alone (own
+                // container) are a designed skip, not partial.
+                if limitedCount == 0, scan.report.completed {
+                    return 0
+                }
+                throw IntentDispatchError.executionFailed(
+                    "Cache clean was partial: \(scan.report.entries.count) entries could not be cleaned (limited or excluded), "
+                        + "\(hiddenLimitedCount) container(s) could not be identified or checked."
                 )
             }
             let outcome = try await service.cleanCaches(
@@ -645,6 +737,13 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
                 rescan: request
             )
             try Self.requireFullyCleaned(outcome)
+            if limitedCount > 0 || !scan.report.completed {
+                throw IntentDispatchError.executionFailed(
+                    "Cache clean was partial: freed \(outcome.result.deletedAllocatedBytes) bytes, "
+                        + "\(limitedCount) limited entr\(limitedCount == 1 ? "y" : "ies") could not be cleaned, "
+                        + "\(hiddenLimitedCount) container(s) could not be identified or checked."
+                )
+            }
             return outcome.result.deletedAllocatedBytes
         }
     }
@@ -662,6 +761,14 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
                 note: nil,
                 tolerateChangingSource: false
             )
+            // Stage 66: a backup that omitted live
+            // specials is partial; Shortcuts must not
+            // read it as a verified complete backup.
+            if let skipped = receipt.manifest
+                .skippedSpecialFiles, skipped > 0 {
+                throw IntentDispatchError.executionFailed(
+                    "Backup created at \(receipt.backupURL.path) but \(skipped) special file(s) could not be backed up.")
+            }
             return receipt.backupURL.path
         }
     }
@@ -679,6 +786,14 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
                 note: nil,
                 tolerateChangingSource: false
             )
+            // Stage 66: a backup that omitted live
+            // specials is partial; Shortcuts must not
+            // read it as a verified complete backup.
+            if let skipped = receipt.manifest
+                .skippedSpecialFiles, skipped > 0 {
+                throw IntentDispatchError.executionFailed(
+                    "Backup created at \(receipt.backupURL.path) but \(skipped) special file(s) could not be backed up.")
+            }
             return receipt.backupURL.path
         }
     }
@@ -703,39 +818,93 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
         guard let descriptor = descriptors.first else {
             throw IntentDispatchError.notFound(backupPath)
         }
-        return try await service.withAuthorizedSession { session in
-            let target = try await Self.uniqueInstance(
-                service: service,
-                session: session,
-                identifier: descriptor.bundleID,
-                group: AppPathSafety.isGroupID(descriptor.bundleID)
-            )
-            let plan = try await service.planRestore(
-                session: session,
-                request: AppRestorePlanRequest(
+        // Stage 55: a source carrying several backups
+        // (IconTweak folder timestamps) has no unambiguous
+        // descriptor; restoring the first (newest) silently
+        // guessed which backup the Shortcut meant, while
+        // the UI makes the user pick. Refuse and name the
+        // count instead of reporting a verified restore of
+        // an unchosen backup.
+        guard descriptors.count == 1 else {
+            throw IntentDispatchError.executionFailed(
+                "Backup source contains \(descriptors.count) backups; refusing to guess which one to restore from Shortcuts.")
+        }
+        let restoredPath: String = try await service
+            .withAuthorizedSession { session in
+                let target: AppInstance = try await Self.uniqueInstance(
+                    service: service,
+                    session: session,
+                    identifier: descriptor.bundleID,
+                    group: AppPathSafety.isGroupID(descriptor.bundleID)
+                )
+                let request = AppRestorePlanRequest(
                     backupURL: URL(fileURLWithPath: backupPath),
                     descriptorIndex: 0,
                     target: target,
                     mergeSemantics: descriptor.defaultMergeSemantics
                 )
-            )
-            let receipt = try await service.executeRestore(session: session, plan: plan)
-            guard receipt.isFullyVerified else {
-                throw IntentDispatchError.executionFailed(
-                    "Restore finished without full verification (verified: "
-                        + receipt.verifiedParts.joined(separator: ", ")
-                        + "; mismatched: "
-                        + receipt.mismatchedParts.joined(separator: ", ")
-                        + ")."
+                let plan: AppRestorePlan = try await service.planRestore(
+                    session: session,
+                    request: request
                 )
+                let receipt: AppRestoreExecutionReceipt =
+                    try await service.executeRestore(
+                        session: session, plan: plan)
+                guard receipt.isFullyVerified else {
+                    let verified: String = receipt.verifiedParts
+                        .joined(separator: ", ")
+                    let mismatched: String = receipt.mismatchedParts
+                        .joined(separator: ", ")
+                    let mismatchedGroups: String = receipt
+                        .mismatchedGroups.joined(separator: ", ")
+                    let warnings: String = receipt.result.warnings
+                        .joined(separator: "; ")
+                    var message: String =
+                        "Restore finished without full verification (verified: "
+                    message += verified
+                    message += "; mismatched: "
+                    message += mismatched
+                    message += "; mismatched groups: "
+                    message += mismatchedGroups
+                    message += "; warnings: "
+                    message += warnings
+                    message += ")."
+                    throw IntentDispatchError.executionFailed(message)
+                }
+                return target.dataContainerPath
             }
-            return target.dataContainerPath
-        }
+        return restoredPath
     }
 
-    private static func requireFullyCleaned(_ outcome: AppCacheCleanOutcome) throws {
+    /// Limited containers that no entry row names: identity
+    /// unreadable during enumeration, or a dead lease stopped
+    /// the scan walk before them. Every limited container the
+    /// scan actually reached produces a limited entry row, so
+    /// the excess of `limitedContainers` over limited
+    /// non-excluded rows is exactly the unnamed remainder.
+    private static func hiddenLimitedCount(
+        in report: CacheScanReport
+    ) -> Int {
+        let namedLimited = report.entries
+            .filter { $0.limited && !$0.excluded }.count
+        return max(0, report.limitedContainers - namedLimited)
+    }
+
+    static func requireFullyCleaned(_ outcome: AppCacheCleanOutcome) throws {
         guard outcome.isFullyCleaned else {
-            let reasons = outcome.result.failures.map(\.reason)
+            var reasons = outcome.result.failures.map(\.reason)
+            // Stage 53: an incomplete (not failed) rescan —
+            // identity-unreadable containers, unchecked
+            // guests, denied roots — made the outcome
+            // partial while its notes were dropped, so the
+            // Shortcuts error read "0 failure(s), 0 skipped"
+            // with no named cause. The UI shows these notes
+            // in the merged report; the intent error is the
+            // only surface here, so it names them too.
+            for note in outcome.rescan.notes
+            where !reasons.contains(note) {
+                reasons.append(note)
+            }
             throw IntentDispatchError.executionFailed(
                 "Cache clean was partial: freed \(outcome.result.deletedAllocatedBytes) bytes, "
                     + "\(outcome.result.failures.count) failure(s), "
@@ -760,7 +929,22 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
             force: true
         )
         let matches = snapshot.entries.map(\.instance).filter {
-            $0.bundleID == identifier && $0.isGroupContainer == group
+            // Case-insensitive like cleanAppCaches (stage 37):
+            // a case-variant Shortcuts identifier is the same
+            // app/group, not a not-found.
+            $0.bundleID.lowercased() == identifier.lowercased()
+                && $0.isGroupContainer == group
+        }
+        // Stage 39: an incomplete catalog (identity-unreadable
+        // containers, unchecked guests, truncation) proves
+        // neither absence nor uniqueness — an unchecked
+        // container may be this bundle, or a second container
+        // for it. Partial, never not-found / pick-one, the
+        // same rule the cleaner intents already follow.
+        guard snapshot.complete else {
+            throw IntentDispatchError.executionFailed(
+                "App catalog was partial: some containers could not be identified or checked, so \(identifier) cannot be resolved uniquely."
+            )
         }
         guard let first = matches.first else {
             throw IntentDispatchError.notFound(identifier)
@@ -793,10 +977,25 @@ public struct BadgeRepositoryIntentBackend: IntentBadgeBackend {
         // Refuse unknown identifiers instead of reporting a no-op delete
         // of a badge row that never existed as success.
         let known = try await repository.loadBadges(displayNameMap: [:])
-        guard known.contains(where: { $0.bundleID == bundleID }) else {
+        // Case-insensitive like every other Shortcuts
+        // identifier (stage 38), and write under the stored
+        // spelling: the badge DB keys rows exactly, so a
+        // case-variant write would clear a phantom row and
+        // verify against it while the real badge stayed.
+        // Stage 55: case-variant rows are one app identity
+        // with several stored rows; clearing only the first
+        // left the other row's badge standing behind a
+        // success. Clear every folded match (each write is
+        // verified by the repository).
+        let stored = known.filter {
+            $0.bundleID.lowercased() == bundleID.lowercased()
+        }
+        guard !stored.isEmpty else {
             throw IntentDispatchError.notFound(bundleID)
         }
-        _ = try await repository.setBadge("", for: bundleID)
+        for row in stored {
+            _ = try await repository.setBadge("", for: row.bundleID)
+        }
     }
 
     public func clearAllBadges() async throws {

@@ -57,6 +57,28 @@ public struct AppAuthorizedRootGrant: Sendable {
 
     public var deniedRoots: [AppRootAccessState] { rootStates.filter { !$0.granted } }
 
+    /// Held fd leases for the roots engines must walk descriptor-
+    /// by-descriptor. Plain-path enumeration under a consumed
+    /// extension scanned 0 containers on device (0.3.5) while the
+    /// fd-based probe listed App Data fine, so scan/clean code
+    /// uses these leases, never plain paths. Set by the provider
+    /// before the grant is handed out; released with the grant.
+    var appDataLease: (any AccessLease)?
+    /// Held App Groups root lease, when the provider acquired one.
+    /// Engines that never walk App Groups must not cause this root
+    /// to be acquired at all (a refused unused root pollutes the
+    /// denied-root notes and burns a daemon acquisition); when it
+    /// is acquired, the lease is exposed here instead of being
+    /// held invisibly by the provider.
+    var appGroupLease: (any AccessLease)?
+    var crashLogLease: (any AccessLease)?
+    /// Lease on the CrashReporter directory itself, when the
+    /// provider verified the leaf. Preferred over `crashLogLease`
+    /// (which may be the Library ancestor): leaf-vs-ancestor is
+    /// then known from which field is set, never guessed by
+    /// comparing path strings.
+    var crashLogLeafLease: (any AccessLease)?
+
     public init(
         roots: AppContainerRoots,
         access: any AppContainerAccessProtocol,

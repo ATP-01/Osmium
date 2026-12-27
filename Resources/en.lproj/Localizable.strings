@@ -158,6 +158,7 @@
 "files.privileged.create_in" = "Create in";
 
 "home.access.checking" = "Checking privileged access…";
+"home.access.previously_verified" = "Previously verified (not rechecked): ";
 "home.access.granted" = "Core areas within the exploit scope are usable (%@)";
 "home.access.not_granted.title" = "Privileged access not granted";
 "home.access.not_granted.message" = "Osmium could not acquire system access. Reinstall/sign the app using the certificate's bundle ID as the app bundle ID, then check again.";
@@ -576,6 +577,7 @@
 "backup.history.reason" = "Reason";
 "backup.history.size" = "Size";
 "backup.history.changing" = "Taken While Source Was Changing";
+"backup.history.skipped_specials_format" = "Special Files Omitted at Backup Creation: %d";
 "backup.journal.active" = "An interrupted restore journal is present. Recover it before starting a new restore.";
 "backup.journal.none" = "No interrupted restore journal.";
 "backup.recovery.result" = "Recovery Result";
@@ -589,6 +591,7 @@
 "backup.plan.purge_parts" = "Parts to Purge";
 "backup.plan.no_purge" = "None";
 "backup.plan.groups" = "App Groups";
+"backup.plan.groups_dropped" = "App Groups not restored (no target container)";
 "backup.plan.protected" = "Protected Entries";
 "backup.plan.safety" = "Safety Backup";
 "backup.plan.safety_keep" = "Kept after success";
@@ -602,13 +605,19 @@
 "backup.plan.stale" = "The configuration changed after this plan was produced. Preview the plan again before applying.";
 "backup.staged.title" = "Staged Import";
 "backup.staged.parts" = "Verified Parts";
-"backup.staged.symlinks" = "Skipped Symlinks";
+"backup.staged.symlinks" = "Skipped Entries";
 "backup.staged.warnings" = "Warnings";
 "backup.staged.footer" = "A staged import is not a restore. Nothing on the device has changed.";
 "backup.result.staged_format" = "Staged and re-verified %d part(s): %@. No device data was changed.";
 "backup.result.exported_format" = "Exported and re-read %d archive entries (%@).";
+"backup.result.exported_groups_omitted_format" = "App Group data was not included in this archive: %@.";
+"backup.result.exported_skipped_format" = "%d staged entry/entries were skipped during import and are not in this archive.";
+"backup.result.exported_parts_omitted_format" = "Declared parts were not staged and are not in this archive: %@.";
+"backup.result.exported_ignored_format" = "Ignored entries are not in this archive: %@.";
+"backup.result.exported_keychain_omitted" = "Keychain items are not in this archive.";
 "backup.result.planned_format" = "Plan ready. Restore %@; purge %@. Nothing has been written.";
 "backup.result.created_format" = "Backup %@ created and re-validated (%@).";
+"backup.result.created_skipped_specials_format" = "%d special file(s) could not be backed up.";
 "backup.result.restored_format" = "Restored and re-verified: %@. Purged: %@.";
 "backup.result.partial_format" = "Partially verified. Re-read %@; unverified %@. Review before retrying.";
 
@@ -2057,5 +2066,53 @@
 "home.respring.subtitle" = "Home Screen goes black briefly and reloads; no logout, no reboot";
 "home.respring.confirm.title" = "Restart SpringBoard?";
 "home.respring.confirm.message" = "The Home Screen will go black briefly and reload; unsaved work may be lost.";
-"home.respring.failed" = "Restart failed: the system ignored the request (this install may lack the required entitlement).";
-"home.respring.unavailable" = "Restart unavailable: the system service for respring is not reachable from this install.";
+"home.respring.running.title" = "Refreshing SpringBoard…";
+"home.respring.running.message" = "Your device may briefly return to the Lock Screen.";
+"home.respring.timeout.title" = "Respring did not finish.";
+"home.respring.timeout.message" = "This OS build may not support the technique. You can close this screen and try a manual restart later.";
+"home.access.wallet.write_unverified" = "Wallet Passes: read verified · write unverified";
+"files.locations.probe.readable_write_unverified" = "Readable · write unverified";
+
+/* Gemini R1 residuals: appearance/wallet errors + cleaner notes/failures */
+"appearance.error.container_unreadable_format" = "Container directory could not be read for %@.";
+"appearance.error.no_verified_container_format" = "No verified data container was found for %@.";
+"appearance.error.unsupported_custom_location_format" = "Unsupported custom system location: %@";
+"appearance.error.bridge_busy" = "Bridge busy: another acquisition is in flight.";
+"wallet.error.not_real_cards_directory" = "SystemAccess did not open the real Wallet Cards directory.";
+"cleaner.note.app_data_lease_ended" = "App Data lease ended during scan; remaining containers were not checked";
+"cleaner.note.livecontainer_guests_unchecked" = "LiveContainer is installed; guest app caches were not checked";
+"cleaner.note.custom_targets_unmatched_format" = "%lld custom target(s) matched no enumerated container";
+"cleaner.note.rescan_skipped_cancelled" = "Rescan skipped after cancelled clean";
+"cleaner.note.rescan_failed_format" = "Rescan failed: %@";
+"cleaner.note.containers_listed_identity_unreadable_format" = "App Data: %lld containers listed, %lld identity unreadable";
+"cleaner.note.custom_target_skipped_invalid_format" = "Skipped invalid custom target %@ for %@";
+"cleaner.note.root_unavailable_format" = "%@ (%@) unavailable: %@";
+"cleaner.note.access_denied" = "access denied";
+"cleaner.failure.crash_log_lease_unavailable" = "Crash log lease unavailable";
+"cleaner.failure.app_data_lease_unavailable" = "App Data lease unavailable";
+"cleaner.failure.container_not_uuid" = "Container name is not a UUID";
+"cleaner.failure.target_not_cleanable" = "Target is not a cleanable cache directory";
+"cleaner.failure.custom_target_invalid" = "Custom target metadata is invalid";
+"cleaner.failure.custom_target_removed_format" = "Custom target %@ was removed after scan";
+"cleaner.failure.limited_access" = "Entry had limited access during scan";
+"cleaner.failure.target_identity_unknown" = "Target identity unknown";
+"cleaner.failure.failed_to_remove_item" = "Failed to remove item";
+"cleaner.failure.modified_after_scan_format" = "%lld item(s) modified after the scan were kept";
+"cleaner.failure.lease_no_descriptor_access" = "Lease does not support descriptor access";
+"cleaner.failure.cannot_open_format" = "Cannot open %@: %@";
+"cleaner.failure.cannot_open_parent_format" = "Cannot open parent of %@: %@";
+"cleaner.failure.cannot_stat_format" = "Cannot stat %@";
+"cleaner.failure.cannot_unlink_format" = "Cannot unlink %@: %@";
+"files.create.readback_unconfirmed" = "Created, but reading it back did not confirm it. Refresh to check.";
+
+/* Gate stage 16: plain-path cleaner failures */
+"cleaner.failure.crash_target_invalid" = "Crash log target metadata is invalid";
+"cleaner.failure.crash_target_not_in_grant" = "Crash log target is not in the current grant";
+"cleaner.failure.unsafe_symlink_ancestry_format" = "%@ has unsafe symlink ancestry";
+"cleaner.failure.missing_container_identity" = "Missing container identity";
+"cleaner.failure.container_changed" = "Container changed on disk since scan";
+"cleaner.failure.target_list_incomplete" = "App cache target list is incomplete";
+"cleaner.failure.target_ancestry_failed_format" = "Target path %@ failed container ancestry safety check";
+"cleaner.failure.target_no_longer_accessible_format" = "%@ is no longer accessible";
+"cleaner.failure.target_appeared_format" = "%@ appeared after scan";
+"cleaner.failure.target_changed_identity_format" = "%@ changed identity after scan";

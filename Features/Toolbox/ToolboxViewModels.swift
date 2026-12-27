@@ -122,13 +122,30 @@ public final class DataBackupViewModel {
         return comparable != applied
     }
 
+    /// Instance IDs embed bundle/path case (stage 43): a
+    /// reload spelling the same container differently is
+    /// the same target, not a lost selection / dropped
+    /// history landing.
+    private func isCurrentTarget(_ instanceID: String) -> Bool {
+        draft.targetInstanceID?.lowercased()
+            == instanceID.lowercased()
+    }
+
     public var targetInstance: AppInstance? {
         guard let id = draft.targetInstanceID else { return nil }
-        return instances.first { $0.id == id }
+        return instances.first {
+            $0.id.lowercased() == id.lowercased()
+        }
     }
 
     public var selectedDescriptor: ImportedBackupDescriptor? {
-        guard inspected.indices.contains(draft.descriptorIndex) else { return inspected.first }
+        // Stage 55: a stale index (draft restored over a
+        // new source with fewer descriptors) staged and
+        // displayed the first descriptor while canPlan
+        // already refused the same index — the staged
+        // backup was one nobody selected. No selection is
+        // nil, never a guessed first.
+        guard inspected.indices.contains(draft.descriptorIndex) else { return nil }
         return inspected[draft.descriptorIndex]
     }
 
@@ -182,7 +199,7 @@ public final class DataBackupViewModel {
     }
 
     public func selectTarget(_ instance: AppInstance) {
-        guard draft.targetInstanceID != instance.id else { return }
+        guard !isCurrentTarget(instance.id) else { return }
         draft.targetInstanceID = instance.id
         // The previous target's history must not pose as this
         // target's while the new load is in flight (or if it fails).
@@ -195,6 +212,14 @@ public final class DataBackupViewModel {
     public func selectDescriptor(at index: Int) {
         guard inspected.indices.contains(index) else { return }
         draft.descriptorIndex = index
+        // Stage 59: the descriptor's declared default
+        // merge semantics is the picker's starting point
+        // (see chooseSource).
+        draft.mergeSemantics =
+            inspected[index].defaultMergeSemantics
+        // Stage 43: dropping the receipt without discarding
+        // orphaned its staging tree.
+        if let staged { service.discardStagedImport(staged) }
         staged = nil
     }
 
@@ -208,7 +233,8 @@ public final class DataBackupViewModel {
 
     /// Restores the last applied configuration and drops any reviewed plan.
     public func discardDraft() {
-        let targetChanged = draft.targetInstanceID != applied.targetInstanceID
+        let targetChanged = draft.targetInstanceID?.lowercased()
+            != applied.targetInstanceID?.lowercased()
         draft = applied
         if targetChanged {
             backupState = nil
@@ -256,7 +282,26 @@ public final class DataBackupViewModel {
             instances = snapshot.entries.map(\.instance)
             hasVerifiedAccess = true
             autoLoadError = nil
-            if let current = draft.targetInstanceID, !instances.contains(where: { $0.id == current }) {
+            // Stage 39: an incomplete enumeration (unreadable
+            // containers, unchecked guests, truncation) is a
+            // partial list, not the whole catalog — say so
+            // instead of presenting it as complete.
+            if !snapshot.complete {
+                // Automatic loads report inline only (stage
+                // 40): errorMessage fires the failure alert
+                // for work the user never requested.
+                if automatic {
+                    autoLoadError = String(
+                        localized: "apps.partial_scan")
+                } else {
+                    errorMessage = String(
+                        localized: "apps.partial_scan")
+                }
+            }
+            if let current = draft.targetInstanceID,
+               !instances.contains(where: {
+                   $0.id.lowercased() == current.lowercased()
+               }) {
                 draft.targetInstanceID = nil
                 backupState = nil
                 historyGeneration += 1
@@ -306,14 +351,14 @@ public final class DataBackupViewModel {
                 read.cancel()
             }
             guard generation == historyGeneration,
-                  draft.targetInstanceID == instance.id,
+                  isCurrentTarget(instance.id),
                   !token.isCancelled, !Task.isCancelled
             else { return }
             backupState = state
             autoLoadError = nil
         } catch {
             guard generation == historyGeneration,
-                  draft.targetInstanceID == instance.id
+                  isCurrentTarget(instance.id)
             else { return }
             apply(error: error, automatic: automatic)
         }
@@ -322,7 +367,7 @@ public final class DataBackupViewModel {
     // MARK: Offline inspection / staging / export (no private access required)
 
     public func chooseSource(_ url: URL) async {
-        guard !isWorking else { return }
+        guard !isWorking, !isApplying else { return }
         isWorking = true
         errorMessage = nil
         outcome = nil
@@ -341,25 +386,50 @@ public final class DataBackupViewModel {
                 )
             }
             inspected = descriptors
+            if let staged { service.discardStagedImport(staged) }
             staged = nil
             plan = nil
             plannedConfiguration = nil
             draft.sourceURL = url
             draft.descriptorIndex = 0
+            // Stage 59: start the merge picker at the
+            // descriptor's declared default. It always
+            // started at preserveExtra, so a native or
+            // declared-complete backup's exact-restore
+            // default (purge absent parts) never applied
+            // in the UI unless the user re-picked it,
+            // while Shortcuts honored it.
+            draft.mergeSemantics =
+                descriptors[0].defaultMergeSemantics
         } catch {
+            // Stage 44: a failed pick must not leave the
+            // previous source's staged tree / reviewed plan
+            // live — Export stayed enabled and exported the
+            // old backup under a failed selection. The new
+            // security scope is released with it.
             inspected = []
+            if let staged { service.discardStagedImport(staged) }
+            staged = nil
+            plan = nil
+            plannedConfiguration = nil
             draft.sourceURL = nil
+            draft.descriptorIndex = 0
+            releaseSourceAccess()
             errorMessage = AppEngineMessage.text(error)
         }
     }
 
     public func stageCurrentImport() async {
-        guard !isWorking else { return }
+        guard !isWorking, !isApplying else { return }
         guard let descriptor = selectedDescriptor else { return }
         isWorking = true
         errorMessage = nil
         defer { isWorking = false }
 
+        // Re-staging replaces the old staged tree; discard it
+        // instead of orphaning it (stage 43).
+        if let staged { service.discardStagedImport(staged) }
+        staged = nil
         do {
             let receipt = try service.stageImport(
                 descriptor: descriptor,
@@ -380,14 +450,14 @@ public final class DataBackupViewModel {
     }
 
     public func discardStagedImport() {
-        guard let staged else { return }
+        guard !isApplying, let staged else { return }
         service.discardStagedImport(staged)
         self.staged = nil
         if case .info = outcome { outcome = nil }
     }
 
     public func exportStagedArchive(format: ArchiveFormatKind) async {
-        guard !isWorking else { return }
+        guard !isWorking, !isApplying else { return }
         guard let staged else { return }
         isWorking = true
         errorMessage = nil
@@ -400,13 +470,90 @@ public final class DataBackupViewModel {
                 suggestedName: staged.descriptor.bundleID
             )
             lastExportReceipt = receipt
-            outcome = .verified(
-                String(
-                    format: NSLocalizedString("backup.result.exported_format", comment: ""),
-                    receipt.entryCount,
-                    AppSizeFormatter.text(UInt64(max(0, receipt.archiveBytes)))
-                )
+            let exported = String(
+                format: NSLocalizedString("backup.result.exported_format", comment: ""),
+                receipt.entryCount,
+                AppSizeFormatter.text(UInt64(max(0, receipt.archiveBytes)))
             )
+            // Stage 45: the archive carries the data root
+            // only; staged App Groups are not in it. A
+            // verified verdict over a backup with groups
+            // claimed a complete export that silently
+            // dropped them. Stage 46: declared groups that
+            // never staged (invalid/missing group archive)
+            // and entries skipped during import are
+            // omitted too — neither may ride a verified
+            // verdict.
+            let stagedGroupFolded = Set(
+                staged.staged.groupStagingRoots.keys
+                    .map { $0.lowercased() })
+            var omittedGroups = Set(
+                staged.staged.groupStagingRoots.keys)
+            for groupID in staged.descriptor.groups
+            where !stagedGroupFolded.contains(
+                groupID.lowercased()) {
+                omittedGroups.insert(groupID)
+            }
+            var notes: [String] = []
+            if !omittedGroups.isEmpty {
+                notes.append(String(
+                    format: NSLocalizedString(
+                        "backup.result.exported_groups_omitted_format",
+                        comment: ""),
+                    omittedGroups.sorted().joined(
+                        separator: ", ")))
+            }
+            // Stage 47: declared parts that never staged,
+            // entries the importer ignored, and keychain
+            // items are omitted from the data-root archive
+            // too — the same silent-drop shape as groups.
+            let missingParts = staged.descriptor.parts.filter {
+                !staged.staged.restoredParts.contains($0)
+            }
+            if !missingParts.isEmpty {
+                notes.append(String(
+                    format: NSLocalizedString(
+                        "backup.result.exported_parts_omitted_format",
+                        comment: ""),
+                    missingParts.sorted().joined(
+                        separator: ", ")))
+            }
+            if !staged.descriptor.ignoredEntries.isEmpty {
+                notes.append(String(
+                    format: NSLocalizedString(
+                        "backup.result.exported_ignored_format",
+                        comment: ""),
+                    staged.descriptor.ignoredEntries.sorted()
+                        .joined(separator: ", ")))
+            }
+            if staged.descriptor.hasKeychain {
+                notes.append(NSLocalizedString(
+                    "backup.result.exported_keychain_omitted",
+                    comment: ""))
+            }
+            // Stage 60: staged warnings (entries pruned
+            // outside the descriptor scope at staging)
+            // are omitted from the archive too; the
+            // keychain warning already has its own note.
+            for warning in staged.staged.warnings
+            where !warning.hasPrefix(
+                "Keychain items are not restored") {
+                notes.append(warning)
+            }
+            if staged.staged.skippedSymlinks > 0 {
+                notes.append(String(
+                    format: NSLocalizedString(
+                        "backup.result.exported_skipped_format",
+                        comment: ""),
+                    staged.staged.skippedSymlinks))
+            }
+            if notes.isEmpty {
+                outcome = .verified(exported)
+            } else {
+                outcome = .partial(
+                    exported + "\n"
+                        + notes.joined(separator: "\n"))
+            }
         } catch {
             errorMessage = AppEngineMessage.text(error)
         }
@@ -466,10 +613,18 @@ public final class DataBackupViewModel {
             // Groups have no picker any more and nil means ALL:
             // name them in the plan outcome so the scope the
             // user approves is the scope that gets written.
-            let groupScope = produced.groupsToRestore.isEmpty
+            var groupScope = produced.groupsToRestore.isEmpty
                 ? NSLocalizedString("backup.groups.none", comment: "")
                 : NSLocalizedString("backup.plan.groups", comment: "")
                     + ": " + produced.groupsToRestore.joined(separator: ", ")
+            if !produced.droppedGroups.isEmpty {
+                groupScope += "\n"
+                    + NSLocalizedString(
+                        "backup.plan.groups_dropped", comment: "")
+                    + ": "
+                    + produced.droppedGroups.joined(
+                        separator: ", ")
+            }
             outcome = .info(
                 String(
                     format: NSLocalizedString("backup.result.planned_format", comment: ""),
@@ -478,6 +633,9 @@ public final class DataBackupViewModel {
                         ? NSLocalizedString("backup.plan.no_purge", comment: "")
                         : produced.partsToPurge.joined(separator: ", ")
                 ) + "\n" + groupScope
+                // Plan warnings render once, in the plan
+                // section (stage 61: the outcome banner
+                // repeated them on the same screen).
             )
         } catch {
             apply(error: error)
@@ -509,10 +667,17 @@ public final class DataBackupViewModel {
 
     private func performCreateBackup() async {
         guard let instance = targetInstance else { return }
+        // Stage 48: draft bindings stay live during apply;
+        // applied must record the configuration that ran,
+        // not whatever the draft became mid-flight.
         let engine = service
         let note = AppPathSafety.cleanBackupName(draft.note)
         // No UI toggles this any more; strict source only.
         draft.tolerateChangingSource = false
+        // Capture after the strict-source reset: applied must
+        // record the configuration that ran, or a draft that
+        // had tolerate on reads modified forever after apply.
+        let appliedDraft = draft
         let tolerate = false
         do {
             try engine.requireRootAccessProvider()
@@ -536,18 +701,29 @@ public final class DataBackupViewModel {
             // for its tree walk, and a failed reread must not
             // wipe the history already on screen (the backup
             // itself is verified either way).
-            if draft.targetInstanceID == instance.id {
+            if isCurrentTarget(instance.id) {
                 await refreshHistoryAfterWrite(
                     instance: instance, token: token)
             }
-            applied = draft
-            outcome = .verified(
-                String(
-                    format: NSLocalizedString("backup.result.created_format", comment: ""),
-                    receipt.backupURL.lastPathComponent,
-                    receipt.manifest.parts.joined(separator: ", ")
-                )
+            applied = appliedDraft
+            // Stage 66: specials omitted at creation make
+            // the created backup partial, not verified.
+            let created = String(
+                format: NSLocalizedString("backup.result.created_format", comment: ""),
+                receipt.backupURL.lastPathComponent,
+                receipt.manifest.parts.joined(separator: ", ")
             )
+            if let skipped = receipt.manifest
+                .skippedSpecialFiles, skipped > 0 {
+                outcome = .partial(
+                    created + "\n" + String(
+                        format: NSLocalizedString(
+                            "backup.result.created_skipped_specials_format",
+                            comment: ""),
+                        skipped))
+            } else {
+                outcome = .verified(created)
+            }
         } catch {
             apply(error: error, asFailure: true)
         }
@@ -555,6 +731,7 @@ public final class DataBackupViewModel {
 
     private func performRestore() async {
         guard let plan, planIsCurrent, let descriptorIndex = plannedConfiguration?.descriptorIndex else { return }
+        let appliedDraft = draft
         do {
             let engine = service
             try engine.requireRootAccessProvider()
@@ -573,11 +750,16 @@ public final class DataBackupViewModel {
             }
             lastRestoreReceipt = receipt
 
-            if receipt.isFullyVerified {
-                applied = draft
+            // Stage 47: post-commit warnings (journal sync,
+            // version ledger, safety-backup removal, staged
+            // warnings) were dropped here, so a restore with
+            // known bookkeeping failures read verified.
+            if receipt.isFullyVerified,
+               receipt.result.warnings.isEmpty {
+                applied = appliedDraft
                 self.plan = nil
                 plannedConfiguration = nil
-                if draft.targetInstanceID == plan.target.id {
+                if isCurrentTarget(plan.target.id) {
                     await refreshHistoryAfterWrite(
                         instance: plan.target, token: token)
                 }
@@ -593,18 +775,45 @@ public final class DataBackupViewModel {
             } else {
                 // Partial: keep the draft and the reviewed plan so the user can retry or discard.
                 outcome = .partial(
-                    String(
-                        format: NSLocalizedString("backup.result.partial_format", comment: ""),
-                        receipt.verifiedParts.joined(separator: ", "),
-                        receipt.mismatchedParts.isEmpty
-                            ? receipt.result.restoredParts.joined(separator: ", ")
-                            : receipt.mismatchedParts.joined(separator: ", ")
-                    )
-                )
+                    Self.partialRestoreMessage(receipt))
             }
         } catch {
             apply(error: error, asFailure: true)
         }
+    }
+
+    /// Partial-restore verdict text. Stage 52: a group whose
+    /// reread mismatched made the restore partial, but the
+    /// message named only parts and warnings — with parts
+    /// verified it read as an unexplained partial over the
+    /// restored parts. Mismatched groups are named, as the
+    /// intent path already names them.
+    static func partialRestoreMessage(
+        _ receipt: AppRestoreExecutionReceipt
+    ) -> String {
+        var message = String(
+            format: NSLocalizedString(
+                "backup.result.partial_format", comment: ""),
+            receipt.verifiedParts.joined(separator: ", "),
+            receipt.mismatchedParts.isEmpty
+                ? receipt.result.restoredParts
+                    .joined(separator: ", ")
+                : receipt.mismatchedParts
+                    .joined(separator: ", ")
+        )
+        if !receipt.mismatchedGroups.isEmpty {
+            message += "\n"
+                + NSLocalizedString(
+                    "backup.plan.groups", comment: "")
+                + ": "
+                + receipt.mismatchedGroups
+                    .joined(separator: ", ")
+        }
+        if !receipt.result.warnings.isEmpty {
+            message += "\n" + receipt.result.warnings
+                .joined(separator: "\n")
+        }
+        return message
     }
 
     /// Sandbox history reread after a verified write: off the
@@ -624,7 +833,7 @@ public final class DataBackupViewModel {
         // A target switch / newer history load during the walk
         // owns the page now; this reread must not land under it.
         if let state, generation == historyGeneration,
-           draft.targetInstanceID == instance.id {
+           isCurrentTarget(instance.id) {
             backupState = state
         }
     }
@@ -851,8 +1060,30 @@ public final class CleanerViewModel {
         entries.filter { !$0.excluded && !$0.limited }
     }
 
+    /// Entry IDs embed instance/path case (stage 44, as
+    /// instance IDs stage 43): a rescan spelling the same
+    /// entry differently must keep its selection and
+    /// replace — not duplicate — its merged row.
+    static func foldedSelection(
+        _ selected: Set<String>,
+        among entries: [CacheScanEntry]
+    ) -> Set<String> {
+        let folded = Set(selected.map { $0.lowercased() })
+        return Set(entries.compactMap {
+            folded.contains($0.id.lowercased()) ? $0.id : nil
+        })
+    }
+
     public var selectedEntries: [CacheScanEntry] {
-        entries.filter { draft.selectedEntryIDs.contains($0.id) }
+        // Selectable only (stage 19): a rescan can turn a
+        // selected row limited/excluded, and leaving it in the
+        // selection kept Apply enabled for an entry clean can
+        // only skip, with its bytes in the dry-run total.
+        let folded = Set(
+            draft.selectedEntryIDs.map { $0.lowercased() })
+        return selectableEntries.filter {
+            folded.contains($0.id.lowercased())
+        }
     }
 
     /// A report may only drive a deletion while the configuration it was produced from is unchanged.
@@ -866,11 +1097,15 @@ public final class CleanerViewModel {
 
     /// Dry-run size of the current selection, measured by the scanner (no deletion).
     public var dryRunAllocatedBytes: UInt64 {
-        selectedEntries.reduce(UInt64(0)) { $0 &+ $1.totalAllocatedBytes }
+        // Covered-row dedup, like every scan total: a custom
+        // row inside a selected outer row is not extra bytes.
+        CacheScanner.withoutCovered(selectedEntries)
+            .reduce(UInt64(0)) { $0 &+ $1.totalAllocatedBytes }
     }
 
     public var dryRunLogicalBytes: UInt64 {
-        selectedEntries.reduce(UInt64(0)) { $0 &+ $1.totalLogicalBytes }
+        CacheScanner.withoutCovered(selectedEntries)
+            .reduce(UInt64(0)) { $0 &+ $1.totalLogicalBytes }
     }
 
     public var knownBundleIDs: [String] {
@@ -886,20 +1121,31 @@ public final class CleanerViewModel {
     }
 
     public func isSelected(_ entry: CacheScanEntry) -> Bool {
-        draft.selectedEntryIDs.contains(entry.id)
+        draft.selectedEntryIDs.contains {
+            $0.lowercased() == entry.id.lowercased()
+        }
     }
 
     public func isBundleExcluded(_ bundleID: String) -> Bool {
-        draft.excludedBundleIDs.contains(bundleID)
+        // Case-folded like the exclusion policy itself
+        // (stage 38): a cached exclusion under another
+        // spelling still excludes this row in the scan, so
+        // the toggle must read excluded too.
+        draft.excludedBundleIDs.contains {
+            $0.lowercased() == bundleID.lowercased()
+        }
     }
 
     public func toggleSelection(_ entry: CacheScanEntry) {
         guard !entry.excluded, !entry.limited else { return }
         var ids = draft.selectedEntryIDs
-        if ids.contains(entry.id) {
-            ids.remove(entry.id)
-        } else {
+        let variants = ids.filter {
+            $0.lowercased() == entry.id.lowercased()
+        }
+        if variants.isEmpty {
             ids.insert(entry.id)
+        } else {
+            ids.subtract(variants)
         }
         draft.selectedEntryIDs = ids
         syncCachedSelection()
@@ -927,10 +1173,16 @@ public final class CleanerViewModel {
 
     public func toggleExcludedBundle(_ bundleID: String) {
         var excluded = draft.excludedBundleIDs
-        if excluded.contains(bundleID) {
-            excluded.remove(bundleID)
-        } else {
+        // Remove every case-variant spelling (stage 38):
+        // inserting a second spelling beside a cached one
+        // left the bundle excluded after "un-excluding" it.
+        let variants = excluded.filter {
+            $0.lowercased() == bundleID.lowercased()
+        }
+        if variants.isEmpty {
             excluded.insert(bundleID)
+        } else {
+            excluded.subtract(variants)
         }
         draft.excludedBundleIDs = excluded
     }
@@ -1042,7 +1294,7 @@ public final class CleanerViewModel {
             draft.selectedEntryIDs = []
         }
         if let cached = Self.cachedScans[cacheKey],
-           !cached.report.cancelled,
+           !cached.report.cancelled, cached.report.completed,
            Date().timeIntervalSince(cached.scannedAt) < Self.cacheLifetime {
             report = cached.report
             reportRoute = SystemAccessRouteStore.shared.route
@@ -1053,8 +1305,8 @@ public final class CleanerViewModel {
             draft.excludedBundleIDs = cached.configuration.excludedBundleIDs
             draft.excludedInstanceIDs = cached.configuration.excludedInstanceIDs
             let selectable = cached.report.entries.filter { !$0.excluded && !$0.limited }
-            draft.selectedEntryIDs = cached.selectedEntryIDs
-                .intersection(Set(selectable.map(\.id)))
+            draft.selectedEntryIDs = Self.foldedSelection(
+                cached.selectedEntryIDs, among: selectable)
             // Cache replay is not a fresh verification: access
             // stays unverified until a real acquire succeeds.
             hasVerifiedAccess = false
@@ -1120,7 +1372,9 @@ public final class CleanerViewModel {
             // it must never drive a clean.
             scannedConfiguration = result.report.cancelled
                 ? nil : configuration
-            if result.report.cancelled {
+            if result.report.cancelled || !result.report.completed {
+                // Partial reports (limited containers, unreadable
+                // identities) must not replay from cache as truth.
                 Self.cachedScans[cacheKey(route: scanRoute)] = nil
             } else {
                 Self.cachedScans[cacheKey(route: scanRoute)] = CachedScan(
@@ -1134,7 +1388,8 @@ public final class CleanerViewModel {
             autoLoadError = nil
 
             let selectable = result.report.entries.filter { !$0.excluded && !$0.limited }
-            var ids = draft.selectedEntryIDs.intersection(Set(selectable.map(\.id)))
+            var ids = Self.foldedSelection(
+                draft.selectedEntryIDs, among: selectable)
             if ids.isEmpty {
                 ids = Set(selectable.filter(\.selectedByDefault).map(\.id))
             }
@@ -1199,6 +1454,7 @@ public final class CleanerViewModel {
         let previousReport = report
         let cleanRoute = SystemAccessRouteStore.shared.route
         let configurationBeforeClean = currentScanConfiguration
+        var appliedDraft = draft
         // Rescan only what was cleaned: deselected containers
         // keep their scanned entries instead of being re-walked.
         let rescanRequest = AppCacheScanRequest(
@@ -1251,7 +1507,10 @@ public final class CleanerViewModel {
             // really reflects (a deselected crash-log entry kept
             // from the previous scan keeps includeCrashLogs true
             // even if this session's grant dropped the paths).
-            if rescanCancelled {
+            if rescanCancelled || cleanOutcome.rescanFailed {
+                // Failed rescan: attempted entries vanished from
+                // the merged list unconfirmed; stale until the
+                // user rescans, never clean-driving.
                 scannedConfiguration = nil
             } else if merged.entries.contains(where: { $0.id == "crash-logs" }),
                       configurationBeforeClean.includeCrashLogs {
@@ -1260,13 +1519,25 @@ public final class CleanerViewModel {
                 scannedConfiguration = currentScanConfiguration
             }
 
-            let cleaned = Set(cleanOutcome.result.cleanedEntryIDs)
-            let surviving = Set(merged.entries.map(\.id))
-            draft.selectedEntryIDs = draft.selectedEntryIDs
-                .subtracting(cleaned)
-                .intersection(surviving)
+            let cleanedFolded = Set(
+                cleanOutcome.result.cleanedEntryIDs
+                    .map { $0.lowercased() })
+            draft.selectedEntryIDs = Self.foldedSelection(
+                draft.selectedEntryIDs.filter {
+                    !cleanedFolded.contains($0.lowercased())
+                },
+                among: merged.entries)
+            appliedDraft.selectedEntryIDs = Self.foldedSelection(
+                appliedDraft.selectedEntryIDs.filter {
+                    !cleanedFolded.contains($0.lowercased())
+                },
+                among: merged.entries)
 
-            if cleanOutcome.result.cancelled || rescanCancelled {
+            if cleanOutcome.result.cancelled || rescanCancelled
+                || !merged.completed {
+                // Incomplete merged reports (limited containers,
+                // unscanned crash logs) must not replay from the
+                // cache as truth either — same rule as scan().
                 Self.cachedScans[cacheKey(route: cleanRoute)] = nil
             } else {
                 // Cache the merged report with the pruned
@@ -1286,7 +1557,7 @@ public final class CleanerViewModel {
             if cleanOutcome.result.cancelled || rescanCancelled {
                 outcome = .cancelled
             } else if cleanOutcome.isFullyCleaned {
-                applied = draft
+                applied = appliedDraft
                 outcome = .verified(
                     String(
                         format: NSLocalizedString("cleaner.result.cleaned_format", comment: ""),
@@ -1305,6 +1576,7 @@ public final class CleanerViewModel {
                         cleanOutcome.result.cleanedEntryIDs.count,
                         failedCount,
                         cleanOutcome.result.failures.first?.reason
+                            ?? cleanOutcome.rescan.notes.first
                             ?? NSLocalizedString("cleaner.result.no_detail", comment: "")
                     )
                 )
@@ -1354,13 +1626,42 @@ public final class CleanerViewModel {
         rescan: CacheScanReport
     ) -> CacheScanReport {
         guard let previous else { return rescan }
+        if rescan.cancelled {
+            // A cancelled rescan verified nothing (the service
+            // returns it with no entries): keep the previous list
+            // verbatim instead of rendering an empty/partial one
+            // while files remain. Sizes are pre-clean and the
+            // report is stale (completed/cancelled say so), so it
+            // cannot drive another clean.
+            return CacheScanReport(
+                entries: previous.entries,
+                checkedContainers: previous.checkedContainers,
+                limitedContainers: previous.limitedContainers,
+                excludedCount: previous.excludedCount,
+                totalReclaimableLogicalBytes:
+                    previous.totalReclaimableLogicalBytes,
+                totalReclaimableAllocatedBytes:
+                    previous.totalReclaimableAllocatedBytes,
+                totalHardLinkDuplicatesSkipped:
+                    previous.totalHardLinkDuplicatesSkipped,
+                completed: false,
+                cancelled: true,
+                notes: (previous.notes + rescan.notes).reduce(
+                    into: [String]()
+                ) { if !$0.contains($1) { $0.append($1) } },
+                scannedAt: previous.scannedAt
+            )
+        }
         // Keep previous entries the rescan did not replace
-        // (deselected, or un-reached by a cancelled rescan);
-        // rescan entries win on ID, never duplicates.
-        let rescannedIDs = Set(rescan.entries.map(\.id))
+        // (deselected); rescan entries win on ID, never duplicates.
+        let rescannedFolded = Set(
+            rescan.entries.map { $0.id.lowercased() })
+        let cleanedFolded = Set(
+            cleanedEntryIDs.map { $0.lowercased() })
         let kept = previous.entries.filter {
-            !rescannedIDs.contains($0.id)
-                && (!cleanedEntryIDs.contains($0.id) || rescan.cancelled)
+            !rescannedFolded.contains($0.id.lowercased())
+                && (!cleanedFolded.contains($0.id.lowercased())
+                    || rescan.cancelled)
         }
         var entries = kept + rescan.entries
         entries.sort {
@@ -1369,11 +1670,40 @@ public final class CleanerViewModel {
             }
             return $0.totalLogicalBytes > $1.totalLogicalBytes
         }
-        let reclaimable = entries.filter { !$0.excluded && !$0.limited }
+        // Same covered-row dedup as every scan totals path
+        // (stage 18): summing raw entries double-counted a
+        // custom row already inside a kept outer row.
+        let reclaimable = CacheScanner.withoutCovered(
+            entries.filter { !$0.excluded && !$0.limited })
+        // Limited containers no entry row names (identity
+        // unreadable / walk stopped early, stage 23) are part
+        // of limitedContainers: recomputing it from rows alone
+        // dropped them from the merged display count while
+        // their note stayed. The rescan re-enumerates the
+        // root, so its unnamed remainder is current for
+        // identity-unreadable containers — but a scoped rescan
+        // deliberately suppresses the LiveContainer-guest
+        // remainder (stage 34), which the previous full scan
+        // counted and the merged note still names. Taking the
+        // max keeps that remainder instead of dropping it
+        // from the count on every scoped clean (stage 35);
+        // overcounting a since-resolved identity remainder is
+        // the conservative direction.
+        let rescanHidden = max(
+            0,
+            rescan.limitedContainers - rescan.entries
+                .filter { $0.limited && !$0.excluded }.count)
+        let previousHidden = max(
+            0,
+            previous.limitedContainers - previous.entries
+                .filter { $0.limited && !$0.excluded }.count)
+        let hiddenLimited = max(rescanHidden, previousHidden)
         return CacheScanReport(
             entries: entries,
             checkedContainers: previous.checkedContainers,
-            limitedContainers: entries.filter(\.limited).count,
+            limitedContainers: entries
+                .filter { $0.limited && !$0.excluded }.count
+                + hiddenLimited,
             excludedCount: entries.filter(\.excluded).count,
             totalReclaimableLogicalBytes: reclaimable.reduce(UInt64(0)) {
                 $0 &+ $1.totalLogicalBytes

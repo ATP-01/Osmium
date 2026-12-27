@@ -10,12 +10,15 @@ private actor AppearanceAccessSpy: SystemAccess {
     }
 
     let root: URL
+    /// Acquisition failures by private-directory target path.
+    let failuresByPath: [String: SystemAccessError]
     private(set) var acquisitions: [Acquisition] = []
     private(set) var leases: [DirectoryWorkspace] = []
     private(set) var releaseCount = 0
 
-    init(root: URL) {
+    init(root: URL, failuresByPath: [String: SystemAccessError] = [:]) {
         self.root = root
+        self.failuresByPath = failuresByPath
     }
 
     func acquire(
@@ -27,6 +30,10 @@ private actor AppearanceAccessSpy: SystemAccess {
         lifetime: Duration
     ) async throws -> any AccessLease {
         acquisitions.append(Acquisition(target: target, actions: actions, route: route))
+        if case .privateDirectory(let path) = target,
+           let failure = failuresByPath[path] {
+            throw failure
+        }
         let grant = try DirectoryGrant(source: route, url: root, directory: directory)
         let lease = DirectoryWorkspace(grant: grant, actions: actions, lifetime: lifetime)
         await lease.scheduleExpiry()
@@ -342,6 +349,47 @@ final class WalletCardsPathTests: XCTestCase {
 
 final class SystemAppRootAccessProviderTests: XCTestCase {
     @MainActor
+    private func makeProvider(
+        failuresByPath: [String: SystemAccessError]
+    ) throws -> (
+        provider: SystemAppRootAccessProvider,
+        access: AppearanceAccessSpy,
+        roots: AppContainerRoots
+    ) {
+        let temporaryRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "AppRootAccessTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: temporaryRoot, withIntermediateDirectories: true)
+        let suite = "AppRootAccessTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: temporaryRoot)
+            UserDefaults(suiteName: suite)?
+                .removePersistentDomain(forName: suite)
+        }
+        let routes = SystemAccessRouteStore(
+            defaults: defaults, key: "route", resetBackend: { _ in })
+        let access = AppearanceAccessSpy(
+            root: temporaryRoot, failuresByPath: failuresByPath)
+        let roots = AppContainerRoots(deviceID: "test-device")
+        let provider = SystemAppRootAccessProvider(
+            access: access, routes: routes, roots: roots)
+        return (provider, access, roots)
+    }
+
+    @MainActor
+    private func acquiredPaths(
+        _ access: AppearanceAccessSpy
+    ) async -> [String] {
+        await access.acquisitions.compactMap { acquisition in
+            guard case .privateDirectory(let path) = acquisition.target
+            else { return nil }
+            return path
+        }
+    }
+
+    @MainActor
     func testAcquireHoldsRootLeasesUntilRelease() async throws {
         let temporaryRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("AppRootAccessTests-\(UUID().uuidString)", isDirectory: true)
@@ -364,18 +412,22 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
             guard case .privateDirectory(let path) = acquisition.target else { return nil }
             return path
         }
-        // Bundle root is structurally ungrantable: never acquired.
+        // Plug-ins/Bundle roots are never acquired: cleaner never
+        // includes extension containers and the Bundle root is
+        // structurally ungrantable.
         XCTAssertEqual(acquiredPaths, [
-            roots.applicationDataRoot, roots.pluginDataRoot, roots.appGroupRoot,
+            roots.applicationDataRoot, roots.appGroupRoot,
             AppCrashLogLocation.directoryPath
         ])
-        XCTAssertEqual(grant.rootStates.count, 4)
-        XCTAssertEqual(grant.deniedRoots.map(\.name), ["App Bundles"])
+        XCTAssertEqual(grant.rootStates.count, 2)
+        XCTAssertEqual(grant.deniedRoots.map(\.name), [])
         // Crash-log availability is claimed only after listing succeeds.
         XCTAssertEqual(grant.crashLogPaths, [AppCrashLogLocation.directoryPath])
+        XCTAssertNotNil(grant.appDataLease)
+        XCTAssertNotNil(grant.crashLogLease)
 
         let leases = await access.leases
-        XCTAssertEqual(leases.count, 4)
+        XCTAssertEqual(leases.count, 3)
         for lease in leases {
             _ = try await lease.list()
         }
@@ -389,6 +441,74 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
                 XCTAssertEqual(error as? SystemAccessError, .closed)
             }
         }
+    }
+
+    /// Med2: App Data answers -2 (daemon not answering): App
+    /// Groups and CrashReporter are not acquired this round.
+    @MainActor
+    func testTransientAppDataFailureStopsRemainingRoots() async throws {
+        let roots = AppContainerRoots(deviceID: "test-device")
+        let busy = SystemAccessError.acquisitionFailed(
+            route: .hotd0g, code: -2, reason: "did not answer")
+        let (provider, access, _) = try makeProvider(
+            failuresByPath: [roots.applicationDataRoot: busy])
+        do {
+            _ = try await provider.acquireAppRoots()
+            XCTFail("no granted root must throw")
+        } catch AppRootAccessError.denied(let reasons) {
+            // Both roots reported, App Groups with the same
+            // transient reason (unverified, not hard-denied).
+            XCTAssertTrue(reasons.contains(
+                PrivilegedProbeArea.appData.displayName), reasons)
+            XCTAssertTrue(reasons.contains(
+                PrivilegedProbeArea.appGroups.displayName), reasons)
+            XCTAssertTrue(reasons.contains(busy.localizedDescription), reasons)
+        }
+        let paths = await acquiredPaths(access)
+        XCTAssertEqual(paths, [roots.applicationDataRoot])
+    }
+
+    /// Med2: App Data granted, App Groups answers -2: the grant
+    /// stands, CrashReporter is not acquired this round.
+    @MainActor
+    func testTransientAppGroupFailureSkipsCrashReporter() async throws {
+        let roots = AppContainerRoots(deviceID: "test-device")
+        let busy = SystemAccessError.acquisitionFailed(
+            route: .hotd0g, code: -2, reason: "did not answer")
+        let (provider, access, _) = try makeProvider(
+            failuresByPath: [roots.appGroupRoot: busy])
+        let grant = try await provider.acquireAppRoots()
+        XCTAssertEqual(grant.rootStates.map(\.granted), [true, false])
+        XCTAssertEqual(
+            grant.rootStates.last?.reason, busy.localizedDescription)
+        XCTAssertNotNil(grant.appDataLease)
+        XCTAssertNil(grant.appGroupLease)
+        XCTAssertEqual(grant.crashLogPaths, [])
+        XCTAssertEqual(
+            grant.crashLogUnavailableReason, busy.localizedDescription)
+        let paths = await acquiredPaths(access)
+        XCTAssertEqual(paths, [roots.applicationDataRoot, roots.appGroupRoot])
+        await provider.releaseAppRoots(grant)
+    }
+
+    /// Hard refusal (EPERM shape) continues as before: App
+    /// Groups and CrashReporter are still acquired.
+    @MainActor
+    func testHardRefusalContinuesToRemainingRoots() async throws {
+        let roots = AppContainerRoots(deviceID: "test-device")
+        let (provider, access, _) = try makeProvider(
+            failuresByPath: [roots.applicationDataRoot: .permissionDenied])
+        let grant = try await provider.acquireAppRoots()
+        XCTAssertEqual(grant.rootStates.map(\.granted), [false, true])
+        XCTAssertNil(grant.appDataLease)
+        XCTAssertNotNil(grant.appGroupLease)
+        XCTAssertEqual(grant.crashLogPaths, [AppCrashLogLocation.directoryPath])
+        let paths = await acquiredPaths(access)
+        XCTAssertEqual(paths, [
+            roots.applicationDataRoot, roots.appGroupRoot,
+            AppCrashLogLocation.directoryPath
+        ])
+        await provider.releaseAppRoots(grant)
     }
 }
 

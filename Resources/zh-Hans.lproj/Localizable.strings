@@ -159,6 +159,7 @@
 "files.privileged.create_in" = "创建位置";
 
 "home.access.checking" = "正在检测特权访问权限…";
+"home.access.previously_verified" = "此前已验证（本轮未复查）：";
 "home.access.granted" = "漏洞范围内核心区域可用（%@）";
 "home.access.not_granted.title" = "未获得特权访问权限";
 "home.access.not_granted.message" = "Osmium 未能取得系统访问权限。请用证书的 Bundle ID 作为应用 Bundle ID 重新签名安装，然后重新检测。";
@@ -576,6 +577,7 @@
 "backup.history.reason" = "原因";
 "backup.history.size" = "体积";
 "backup.history.changing" = "备份期间来源发生变化";
+"backup.history.skipped_specials_format" = "创建备份时省略的特殊文件：%d";
 "backup.journal.active" = "存在中断的恢复日志，开始新的恢复前请先处理。";
 "backup.journal.none" = "没有中断的恢复日志。";
 "backup.recovery.result" = "恢复处理结果";
@@ -589,6 +591,7 @@
 "backup.plan.purge_parts" = "将清理的部分";
 "backup.plan.no_purge" = "无";
 "backup.plan.groups" = "App Group";
+"backup.plan.groups_dropped" = "未恢复的 App Group（无目标容器）";
 "backup.plan.protected" = "受保护条目";
 "backup.plan.safety" = "安全备份";
 "backup.plan.safety_keep" = "成功后保留";
@@ -602,13 +605,19 @@
 "backup.plan.stale" = "计划生成后配置已变化，请重新预览后再应用。";
 "backup.staged.title" = "暂存导入";
 "backup.staged.parts" = "已校验的部分";
-"backup.staged.symlinks" = "已跳过的符号链接";
+"backup.staged.symlinks" = "已跳过的条目";
 "backup.staged.warnings" = "警告";
 "backup.staged.footer" = "暂存导入不等于恢复，设备数据尚未发生变化。";
 "backup.result.staged_format" = "已暂存并复核 %d 个部分：%@。设备数据未改变。";
 "backup.result.exported_format" = "已导出并回读 %d 个归档条目（%@）。";
+"backup.result.exported_groups_omitted_format" = "此归档未包含 App Group 数据：%@。";
+"backup.result.exported_skipped_format" = "导入时跳过的 %d 个条目不在此归档中。";
+"backup.result.exported_parts_omitted_format" = "声明的部件未暂存，不在此归档中：%@。";
+"backup.result.exported_ignored_format" = "被忽略的条目不在此归档中：%@。";
+"backup.result.exported_keychain_omitted" = "钥匙串项目不在此归档中。";
 "backup.result.planned_format" = "计划已生成。将恢复 %@；将清理 %@。尚未写入任何数据。";
 "backup.result.created_format" = "备份 %@ 已创建并复核（%@）。";
+"backup.result.created_skipped_specials_format" = "%d 个特殊文件无法备份。";
 "backup.result.restored_format" = "已恢复并复核：%@。已清理：%@。";
 "backup.result.partial_format" = "仅部分通过复核。已回读 %@；未通过 %@。请检查后重试。";
 
@@ -2057,5 +2066,53 @@
 "home.respring.subtitle" = "主屏幕短暂黑屏后重新加载，不会注销或重启手机";
 "home.respring.confirm.title" = "重启 SpringBoard？";
 "home.respring.confirm.message" = "主屏幕会短暂黑屏并重新加载，未保存的内容可能丢失。";
-"home.respring.failed" = "重启失败：系统忽略了请求（当前安装可能缺少所需权限）。";
-"home.respring.unavailable" = "无法重启：当前安装访问不到系统重启服务。";
+"home.respring.running.title" = "正在重启 SpringBoard…";
+"home.respring.running.message" = "设备可能会短暂回到锁屏。";
+"home.respring.timeout.title" = "重启未完成。";
+"home.respring.timeout.message" = "当前系统版本可能不支持此方法。可以关闭此页面，稍后手动重启设备。";
+"home.access.wallet.write_unverified" = "Wallet Passes：可读已验证 · 写入未验证";
+"files.locations.probe.readable_write_unverified" = "可读 · 写入未验证";
+
+/* Gemini R1 residuals: appearance/wallet errors + cleaner notes/failures */
+"appearance.error.container_unreadable_format" = "无法读取 %@ 的容器目录。";
+"appearance.error.no_verified_container_format" = "未找到 %@ 的已验证数据容器。";
+"appearance.error.unsupported_custom_location_format" = "不支持的自定义系统位置：%@";
+"appearance.error.bridge_busy" = "桥接忙碌：另一次获取正在进行。";
+"wallet.error.not_real_cards_directory" = "SystemAccess 未能打开真正的 Wallet Cards 目录。";
+"cleaner.note.app_data_lease_ended" = "App Data 租约在扫描期间已结束；其余容器未检查";
+"cleaner.note.livecontainer_guests_unchecked" = "已安装 LiveContainer；其访客应用缓存未检查";
+"cleaner.note.custom_targets_unmatched_format" = "%lld 个自定义目标未匹配到任何已枚举容器";
+"cleaner.note.rescan_skipped_cancelled" = "清理已取消，跳过重新扫描";
+"cleaner.note.rescan_failed_format" = "重新扫描失败：%@";
+"cleaner.note.containers_listed_identity_unreadable_format" = "App Data：已列出 %lld 个容器，%lld 个身份不可读";
+"cleaner.note.custom_target_skipped_invalid_format" = "已跳过无效自定义目标 %@（%@）";
+"cleaner.note.root_unavailable_format" = "%@（%@）不可用：%@";
+"cleaner.note.access_denied" = "访问被拒绝";
+"cleaner.failure.crash_log_lease_unavailable" = "崩溃日志租约不可用";
+"cleaner.failure.app_data_lease_unavailable" = "App Data 租约不可用";
+"cleaner.failure.container_not_uuid" = "容器名称不是 UUID";
+"cleaner.failure.target_not_cleanable" = "目标不是可清理的缓存目录";
+"cleaner.failure.custom_target_invalid" = "自定义目标元数据无效";
+"cleaner.failure.custom_target_removed_format" = "自定义目标 %@ 已在扫描后被移除";
+"cleaner.failure.limited_access" = "该条目在扫描期间访问受限";
+"cleaner.failure.target_identity_unknown" = "目标身份未知";
+"cleaner.failure.failed_to_remove_item" = "删除项目失败";
+"cleaner.failure.modified_after_scan_format" = "扫描后被修改的 %lld 项已保留";
+"cleaner.failure.lease_no_descriptor_access" = "租约不支持描述符访问";
+"cleaner.failure.cannot_open_format" = "无法打开 %@：%@";
+"cleaner.failure.cannot_open_parent_format" = "无法打开 %@ 的父目录：%@";
+"cleaner.failure.cannot_stat_format" = "无法获取 %@ 的信息";
+"cleaner.failure.cannot_unlink_format" = "无法删除 %@：%@";
+"files.create.readback_unconfirmed" = "已创建，但回读未能确认。请刷新检查。";
+
+/* Gate stage 16: plain-path cleaner failures */
+"cleaner.failure.crash_target_invalid" = "崩溃日志目标元数据无效";
+"cleaner.failure.crash_target_not_in_grant" = "崩溃日志目标不在当前授权中";
+"cleaner.failure.unsafe_symlink_ancestry_format" = "%@ 的符号链接祖先路径不安全";
+"cleaner.failure.missing_container_identity" = "缺少容器身份信息";
+"cleaner.failure.container_changed" = "容器在扫描后已在磁盘上变化";
+"cleaner.failure.target_list_incomplete" = "应用缓存目标列表不完整";
+"cleaner.failure.target_ancestry_failed_format" = "目标路径 %@ 未通过容器祖先路径安全检查";
+"cleaner.failure.target_no_longer_accessible_format" = "%@ 已无法访问";
+"cleaner.failure.target_appeared_format" = "%@ 在扫描后出现";
+"cleaner.failure.target_changed_identity_format" = "%@ 的身份在扫描后已变化";

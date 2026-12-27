@@ -8,6 +8,18 @@ public struct PrivilegedAccessBanner: View {
     @State private var model: PrivilegedAccessModel
     private let refreshToken: Int
     private let onReprobe: (() -> Void)?
+    /// Observed evidence mirror: recording/clearing Wallet evidence
+    /// (Wallet scan, replacement receipt, hard denial) refreshes
+    /// the note while the banner is on screen instead of waiting
+    /// for the next probe round to re-render it.
+    @AppStorage(WalletAccessEvidence.readVerifiedAtKey)
+    private var walletReadVerifiedAt = 0.0
+    @AppStorage(WalletAccessEvidence.readEnvironmentKey)
+    private var walletReadEnvironment = ""
+    @AppStorage(WalletAccessEvidence.writeVerifiedAtKey)
+    private var walletWriteVerifiedAt = 0.0
+    @AppStorage(WalletAccessEvidence.writeEnvironmentKey)
+    private var walletWriteEnvironment = ""
 
     public init(
         documentsRootURL: URL,
@@ -19,6 +31,29 @@ public struct PrivilegedAccessBanner: View {
         self._model = State(initialValue: model)
         self.refreshToken = refreshToken
         self.onReprobe = onReprobe
+    }
+
+    /// Read success is not write proof: until a real Wallet
+    /// replacement receipt exists, say write is unverified. Shown
+    /// only when this round's verdict is compatible with read
+    /// access (Wallet granted, previously verified, or unverified
+    /// with bound evidence recorded after the round):
+    /// a hard-denied/reachable Wallet must not carry a stale
+    /// "read verified" note next to its denial.
+    @ViewBuilder
+    private func walletWriteNote(walletReadable: Bool) -> some View {
+        if walletReadable,
+           WalletAccessEvidence.isVerified(
+               at: walletReadVerifiedAt,
+               boundEnvironment: walletReadEnvironment),
+           !WalletAccessEvidence.isVerified(
+               at: walletWriteVerifiedAt,
+               boundEnvironment: walletWriteEnvironment) {
+            Text("home.access.wallet.write_unverified")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("home.access.wallet.writeUnverified")
+        }
     }
 
     public var body: some View {
@@ -34,6 +69,9 @@ public struct PrivilegedAccessBanner: View {
                 }
                 .accessibilityIdentifier("home.access.checking")
             case .granted(let routeName):
+                // VStack: the note is part of this banner, not a
+                // second Group child stacked by the parent.
+                VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     Image(systemName: "lock.open.fill")
                         .foregroundStyle(.green)
@@ -58,7 +96,11 @@ public struct PrivilegedAccessBanner: View {
                     .accessibilityLabel(Text("files.locations.reprobe"))
                 }
                 .accessibilityIdentifier("home.access.granted")
-            case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas):
+                // All-granted includes Wallet granted + listed
+                // this round, so the note is compatible.
+                walletWriteNote(walletReadable: true)
+                }
+            case .partial(let grantedAreas, let reachableAreas, let deniedAreas, let unverifiedAreas, let previouslyVerifiedAreas):
                 VStack(alignment: .leading, spacing: 8) {
                     Label("home.access.partial.title", systemImage: "lock.fill")
                         .font(.headline)
@@ -105,13 +147,33 @@ public struct PrivilegedAccessBanner: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     }
+                    if !previouslyVerifiedAreas.isEmpty {
+                        // Last read verified, not rechecked this
+                        // round (Med5): neither granted nor "not
+                        // verified yet".
+                        Text(
+                            NSLocalizedString("home.access.previously_verified", comment: "")
+                                + previouslyVerifiedAreas.joined(separator: ", ")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("home.access.previouslyVerified")
+                    }
+                    walletWriteNote(walletReadable: {
+                        let wallet = PrivilegedProbeArea.walletPasses.displayName
+                        return (grantedAreas.contains(wallet)
+                                || previouslyVerifiedAreas.contains(wallet)
+                                || unverifiedAreas.contains(wallet))
+                            && !deniedAreas.contains(wallet)
+                            && !reachableAreas.contains(wallet)
+                    }())
                     Button("files.locations.reprobe") {
                         onReprobe?(); Task { await model.check(force: true) }
                     }
                     .buttonStyle(.bordered)
                 }
                 .accessibilityIdentifier("home.access.partial")
-            case .unverified(let deniedAreas, let unverifiedAreas, let message):
+            case .unverified(let deniedAreas, let unverifiedAreas, let previouslyVerifiedAreas, let message):
                 VStack(alignment: .leading, spacing: 8) {
                     Label("home.access.unverified.title", systemImage: "lock.fill")
                         .font(.headline)
@@ -128,14 +190,34 @@ public struct PrivilegedAccessBanner: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     }
-                    Text(
-                        String(
-                            format: NSLocalizedString("home.access.partial.unverified_format", comment: ""),
-                            unverifiedAreas.joined(separator: ", ")
+                    if !unverifiedAreas.isEmpty {
+                        Text(
+                            String(
+                                format: NSLocalizedString("home.access.partial.unverified_format", comment: ""),
+                                unverifiedAreas.joined(separator: ", ")
+                            )
                         )
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    if !previouslyVerifiedAreas.isEmpty {
+                        Text(
+                            NSLocalizedString("home.access.previously_verified", comment: "")
+                                + previouslyVerifiedAreas.joined(separator: ", ")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("home.access.previouslyVerified")
+                    }
+                    // Same gating as partial: previously verified,
+                    // or unverified with bound evidence recorded
+                    // after this round (observed via AppStorage).
+                    walletWriteNote(walletReadable: {
+                        let wallet = PrivilegedProbeArea.walletPasses.displayName
+                        return (previouslyVerifiedAreas.contains(wallet)
+                                || unverifiedAreas.contains(wallet))
+                            && !deniedAreas.contains(wallet)
+                    }())
                     if !message.isEmpty {
                         Text(message)
                             .font(.caption)

@@ -640,7 +640,10 @@ public enum MobileGestaltRuntimeScanner {
         func readSysctl(_ name: String) -> String? {
             var buffer = [CChar](repeating: 0, count: 128)
             var size = buffer.count
-            guard sysctlbyname(name, &buffer, &size, nil, 0) == 0,
+            let rc = buffer.withUnsafeMutableBytes { raw in
+                sysctlbyname(name, raw.baseAddress, &size, nil, 0)
+            }
+            guard rc == 0,
                   size > 1, size <= buffer.count, buffer[size - 1] == 0 else {
                 return nil
             }

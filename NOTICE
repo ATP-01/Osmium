@@ -41,6 +41,13 @@ invariants from the following upstream open-source projects:
    - GestaltX/CustomizationThemes.swift (WallpaperProvider classification,
      descriptor discovery, identifier randomization, dynamic PRBPosterExtensionDataStore
      version resolution, thumbnail extraction)
+   - GestaltX/NeoSpringView.swift (NeoSpring WebKit respring, ported to
+     Features/Home/NeoSpringView.swift; mechanism unchanged, strings
+     localized). NeoSpring origin: rooootdev/neospring
+     (https://github.com/rooootdev/neospring), WebKit technique by
+     neonmodder123, Swift implementation by skadz108, via
+     Nouvborne/Ketamine's GPL-3.0 respring implementation; GestaltX
+     hardening (cancellation, timeout, Simulator exclusion) retained.
    - GestaltX/WallpaperVideos.swift & Resources/VideoCAML (duration/frame-rate/
      pixel/frame-count bounds, AVAssetReader -> CAML frame animation generator,
      embedded VideoCAML template, PosterCollections language reset)

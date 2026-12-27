@@ -90,6 +90,90 @@ actor DirectoryWorkspace: AccessLease {
         return workspaceRootURL.appendingPathComponent(relativePath, isDirectory: false)
     }
 
+    /// Runs `operation` with an independent descriptor for the grant
+    /// directory, off the actor executor: a recursive scan/purge must
+    /// neither block the lease actor for its whole walk nor run under
+    /// a read action when it deletes. The action is checked against
+    /// the lease before the descriptor is handed out (clean passes
+    /// `.delete`, scan passes `.list`), the grant is retained for the
+    /// operation's duration so the covering extension outlives it.
+    /// The descriptor is `openat(fd, ".")`, NOT a dup: a dup shares
+    /// the open file description and its directory seek offset, so a
+    /// scan that readdir'd to EOF would leave the grant (and every
+    /// later dup) at EOF — the next scan/purge would read nothing
+    /// and report a fake zero. The closure must not retain the fd.
+    ///
+    /// Capability: success alone verifies nothing — an operation
+    /// can return normally while every unlink failed with EACCES,
+    /// or a list walk was cancelled / hit inaccessible entries.
+    /// Callers pass `capabilityVerified` reporting whether the
+    /// result actually proves the action (complete, uncancelled,
+    /// nothing inaccessible); the default verifies nothing.
+    func withRootFD<T: Sendable>(
+        for action: AccessAction = .list,
+        capabilityVerified: @escaping @Sendable (T) -> Bool = { _ in false },
+        _ operation: @escaping @Sendable (Int32) throws -> T
+    ) async throws -> T {
+        if ContinuousClock.now >= deadline { finish(.expired) }
+        guard let grant else { throw ended ?? SystemAccessError.closed }
+        guard actions.contains(action) else {
+            capabilities[action] = .denied
+            throw SystemAccessError.permissionDenied
+        }
+        guard grant.retain() else { throw SystemAccessError.closed }
+        let rootFD = ".".withCString {
+            Darwin.openat(
+                grant.fd, $0,
+                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard rootFD >= 0 else {
+            let code = errno
+            grant.release()
+            throw SystemAccessError.system(code)
+        }
+        let task = Task.detached(priority: .userInitiated) {
+            defer {
+                Darwin.close(rootFD)
+                grant.release()
+            }
+            try Task.checkCancellation()
+            return try operation(rootFD)
+        }
+        do {
+            let result = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            // The lease may have ended while the operation ran
+            // off-actor; do not resurrect a capability on it.
+            if self.grant != nil, capabilityVerified(result) {
+                capabilities[action] = .verified
+            }
+            return result
+        } catch SystemAccessError.permissionDenied {
+            if self.grant != nil { capabilities[action] = .denied }
+            throw SystemAccessError.permissionDenied
+        }
+    }
+
+    /// fstat identity of the leased directory itself. Identity
+    /// only: a successful fstat proves nothing about listing, so
+    /// this must not mark `.list` verified the way `perform`
+    /// would — the action is checked, the capability is not
+    /// promoted.
+    func rootIdentity() throws -> PosixStat {
+        if ContinuousClock.now >= deadline { finish(.expired) }
+        guard let grant else { throw ended ?? SystemAccessError.closed }
+        guard actions.contains(.list) else {
+            throw SystemAccessError.permissionDenied
+        }
+        switch PosixStat.fstat(fd: grant.fd) {
+        case .success(let st): return st
+        case .failure(let err): throw err
+        }
+    }
+
     func list() throws -> [AccessEntry] {
         try perform(.list) { fd in
             guard let stream = osmListDirectory(fd) else { throw SystemAccessError.system() }
@@ -151,6 +235,35 @@ actor DirectoryWorkspace: AccessLease {
     func read(_ name: String) throws -> Data {
         try DirectoryGrant.validate(name)
         return try perform(.read) { try contents($0, name) }
+    }
+
+    /// Bounded read: nil when the file exceeds `maxBytes`,
+    /// checked while reading — a stat-then-read size check is
+    /// not a bound if the file grows or is swapped between
+    /// the two (stage 29, container metadata / create
+    /// readback). Cancellation is checked per chunk.
+    func readCapped(_ name: String, maxBytes: Int) throws -> Data? {
+        try DirectoryGrant.validate(name)
+        return try perform(.read) { fd in
+            let file = osmOpenRegular(fd, name)
+            guard file >= 0 else { throw SystemAccessError.system() }
+            defer { Darwin.close(file) }
+            var result = Data()
+            var buffer = [UInt8](repeating: 0, count: 65536)
+            while true {
+                try Task.checkCancellation()
+                let count = buffer.withUnsafeMutableBytes {
+                    Darwin.read(file, $0.baseAddress, $0.count)
+                }
+                if count == 0 { return result }
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    throw SystemAccessError.system()
+                }
+                if result.count + count > maxBytes { return nil }
+                result.append(contentsOf: buffer.prefix(count))
+            }
+        }
     }
 
     func readFileData(relativePath: String) throws -> Data? {

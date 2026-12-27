@@ -375,6 +375,11 @@ public struct DataBackupModuleView: View {
                     Text("backup.plan.footer")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    ForEach(Array(plan.warnings.enumerated()), id: \.offset) { _, warning in
+                        Text(warning)
+                            .font(.footnote)
+                            .foregroundStyle(StatusTone.warning.foregroundColor)
+                    }
                     if !model.planIsCurrent {
                         Label("backup.plan.stale", systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote)
@@ -417,6 +422,17 @@ public struct DataBackupModuleView: View {
                                 Text(AppSizeFormatter.text(record.allocatedBytes))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
+                                if let skipped = record.manifest
+                                    .skippedSpecialFiles,
+                                   skipped > 0 {
+                                    Text(String(
+                                        format: NSLocalizedString(
+                                            "backup.history.skipped_specials_format",
+                                            comment: ""),
+                                        skipped))
+                                        .font(.caption2)
+                                        .foregroundStyle(StatusTone.warning.foregroundColor)
+                                }
                                 if record.manifest.takenWhileChanging {
                                     Text("backup.history.changing")
                                         .font(.caption2)
