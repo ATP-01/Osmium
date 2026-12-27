@@ -917,7 +917,11 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
 
 + (NSString *)plannedRouteForPath:(NSString *)path {
     NSString *canonical = GXHDNormalizedPath(path);
-    if ([canonical hasPrefix:@"/private/var/mobile/Containers/"]) return @"photos";
+    // Exact Containers parent too (0.3.7 audit A1): the cleaner
+    // holds the parent grant; without the exact match it fell to
+    // the LocalStorage fid scan and a -5 armed the global backoff.
+    if ([canonical isEqualToString:@"/private/var/mobile/Containers"] ||
+        [canonical hasPrefix:@"/private/var/mobile/Containers/"]) return @"photos";
     if ([canonical isEqualToString:@"/private/var/mobile/Media"] ||
         [canonical hasPrefix:@"/private/var/mobile/Media/"]) return @"photos";
     if (canonical.length) return @"fid";
@@ -947,10 +951,16 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     // the LocalStorage fid route, which resolves Preferences file targets
     // back to the carrier instead of granting them.
     NSMutableArray<NSDictionary *> *attempts = [NSMutableArray array];
-    if ([canonical hasPrefix:@"/private/var/mobile/Containers/"]) {
+    if ([canonical isEqualToString:@"/private/var/mobile/Containers"] ||
+        [canonical hasPrefix:@"/private/var/mobile/Containers/"]) {
         // PhotosFileProvider sits four levels under Containers.
+        // The exact parent uses the Media shape (five ups + name);
+        // the resolved-canonical check below still requires an
+        // exact match before any scope is handed back.
         provider = @"com.apple.mobileslideshow.PhotosFileProvider";
-        item = [@"../../../../" stringByAppendingString:
+        item = [canonical isEqualToString:@"/private/var/mobile/Containers"]
+            ? @"../../../../../Containers"
+            : [@"../../../../" stringByAppendingString:
                 [canonical substringFromIndex:[@"/private/var/mobile/Containers/" length]]];
         routeName = @"photos";
     } else if ([canonical isEqualToString:@"/private/var/mobile/Media"] ||

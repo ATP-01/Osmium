@@ -26,6 +26,12 @@ extension CacheScanner {
         /// excluded before counting.
         let listedContainers: Int
         let identityUnreadable: Int
+        /// UUID-fallback unknown containers (.directoryName):
+        /// counted separately from identityUnreadable so a
+        /// scoped rescan that misses its target cannot read
+        /// completed over containers nobody identified
+        /// (audit G6/A2).
+        let unidentifiedContainers: Int
         let cancelled: Bool
         /// A LiveContainer host container was enumerated. Its
         /// guest instances (host-local Documents/Data/Application
@@ -93,7 +99,8 @@ extension CacheScanner {
         } catch is CancellationError {
             return FDEnumeration(
                 instances: [], listedContainers: 0,
-                identityUnreadable: 0, cancelled: true,
+                identityUnreadable: 0, unidentifiedContainers: 0,
+                cancelled: true,
                 liveContainerGuestsUnchecked: false)
         }
         // Container directories are UUID-named; anything else under
@@ -107,6 +114,7 @@ extension CacheScanner {
             .sorted { $0.file.relativePath < $1.file.relativePath }
         var instances: [AppInstance] = []
         var unreadable = 0
+        var unidentified = 0
         var cancelled = cancellation?.isCancelled == true
         var liveContainerHostSeen = false
         for entry in entries {
@@ -130,9 +138,9 @@ extension CacheScanner {
                 unreadable += 1
                 continue
             }
-            let bundleID: String?
+            let identified: (String, AppMetadataSource)?
             do {
-                bundleID = try await readMetadataIdentifier(child: child)
+                identified = try await readMetadataIdentifier(child: child)
             } catch is CancellationError {
                 await child.close()
                 cancelled = true
@@ -141,7 +149,7 @@ extension CacheScanner {
             // Host detection mirrors InstanceResolver, and runs
             // before the identity guard below: a host whose
             // identity is unreadable still may carry guests.
-            if bundleID?.lowercased().contains("livecontainer")
+            if identified?.0.lowercased().contains("livecontainer")
                 == true {
                 liveContainerHostSeen = true
             }
@@ -176,7 +184,7 @@ extension CacheScanner {
             // as the old app, with identityUnreadable still 0
             // and the report completed. Omit and count it,
             // exactly like an unreadable identifier.
-            guard let bundleID, identity != nil else {
+            guard identity != nil else {
                 unreadable += 1
                 continue
             }
@@ -187,9 +195,20 @@ extension CacheScanner {
             // for the same container on this route.
             let containerPath = AppPathSafety.canonicalPath(
                 roots.applicationDataRoot + "/" + name)
+            // 0.3.7: identity metadata unreadable but the
+            // container itself verified (device/inode from the
+            // child descriptor) — scan it by UUID as an unknown
+            // app instead of checking 0 containers (device
+            // 2026-12-28: 419 listed, 419 identity-unreadable,
+            // 0 checked). scanFD marks directoryName rows
+            // limited and never selected by default, so the
+            // report stays honestly partial.
+            let bundleID = identified?.0
+            if bundleID == nil { unidentified += 1 }
+            let resolvedBundleID = bundleID ?? name.lowercased()
             instances.append(AppInstance(
                 deviceID: roots.deviceID,
-                bundleID: bundleID,
+                bundleID: resolvedBundleID,
                 // Display name from the caller's catalog mapping
                 // (keyed by container path, then bundle ID) when
                 // available; the bundle ID is the honest fallback,
@@ -197,55 +216,115 @@ extension CacheScanner {
                 displayName: displayNames[containerPath]
                     ?? displayNames[
                         roots.applicationDataRoot + "/" + name]
-                    ?? displayNames[bundleID]
-                    ?? displayNames[bundleID.lowercased()]
-                    ?? bundleID,
+                    ?? displayNames[resolvedBundleID]
+                    ?? displayNames[resolvedBundleID.lowercased()]
+                    // Unknown rows carry the UUID as display
+                    // name; the UI localizes the unknown-
+                    // container label (audit G7).
+                    ?? resolvedBundleID,
                 origin: .native,
                 containerKind: .application,
                 dataContainerPath: containerPath,
                 dataIdentity: identity,
-                metadataSource: .containerMetadata))
+                metadataSource: identified?.1 ?? .directoryName))
         }
         return FDEnumeration(
             instances: instances,
             listedContainers: entries.count,
             identityUnreadable: unreadable,
+            unidentifiedContainers: unidentified,
             cancelled: cancelled,
             liveContainerGuestsUnchecked: liveContainerHostSeen)
     }
 
     private static func readMetadataIdentifier(
         child: any AccessLease
-    ) async throws -> String? {
+    ) async throws -> (String, AppMetadataSource)? {
         // Cancellation propagates: swallowing it as "identity
         // unreadable" would keep walking every container.
+        // 0.3.7: read the metadata file directly first. The
+        // old route listed the whole container root to find
+        // it, and DirectoryWorkspace.list() throws when ANY
+        // entry's fstatat fails — one stat-denied entry made
+        // every container identity-unreadable (device
+        // 2026-12-28: 419/419). A direct capped read needs
+        // only the metadata file itself.
+        if let data = try await readMetadataData(
+                child: child,
+                name: AppPathSafety.containerMetadataFileName),
+           let identifier = AppPathSafety.containerIdentity(
+                from: data) {
+            return (identifier, .containerMetadata)
+        }
+        // Xattr next (audit G7): one fgetxattr on the child
+        // descriptor beats listing the whole container root,
+        // whose list() throws on any stat-denied entry.
+        if let identifier = try await readIdentityXattr(
+                child: child) {
+            return (identifier, .extendedAttribute)
+        }
+        // Case-variant on-disk spelling (stage 52) last: APFS
+        // is case-insensitive, so the direct read above
+        // already opens it; the listing fallback only matters
+        // when the direct read failed for another reason and a
+        // differently-spelled entry exists.
         let entries: [AccessEntry]
         do { entries = try await child.list() }
         catch is CancellationError { throw CancellationError() }
-        catch { return nil }
-        // Case-folded (stage 52): APFS is case-insensitive,
-        // so a case-variant metadata name is the same file
-        // the plain resolver opens by canonical path. The
-        // exact list match counted that container identity-
-        // unreadable forever on the FD route — never
-        // scanned, never cleaned, every report incomplete.
-        // Read by the on-disk spelling the listing carries.
-        guard let metadata = entries.first(where: {
-                  $0.file.relativePath.lowercased()
-                      == AppPathSafety.containerMetadataFileName
-                          .lowercased()
-              }),
-              metadata.file.bytes > 0,
-              metadata.file.bytes <= 1_048_576,
-              let data = try await readMetadataData(
-                  child: child,
-                  name: metadata.file.relativePath),
-              let plist = try? PropertyListSerialization.propertyList(
-                  from: data, format: nil) as? [String: Any],
-              let identifier = plist["MCMMetadataIdentifier"] as? String,
-              AppPathSafety.isValidBundleID(identifier)
+        catch { entries = [] }
+        if let metadata = entries.first(where: {
+                $0.file.relativePath.lowercased()
+                    == AppPathSafety.containerMetadataFileName
+                        .lowercased()
+                    && $0.file.relativePath
+                        != AppPathSafety.containerMetadataFileName
+            }),
+           metadata.file.bytes > 0,
+           metadata.file.bytes <= 1_048_576,
+           let data = try await readMetadataData(
+               child: child,
+               name: metadata.file.relativePath),
+           let identifier = AppPathSafety.containerIdentity(
+               from: data) {
+            return (identifier, .containerMetadata)
+        }
+        return nil
+    }
+
+    private static func readIdentityXattr(
+        child: any AccessLease
+    ) async throws -> String? {
+        guard let workspace = child as? DirectoryWorkspace
         else { return nil }
-        return identifier
+        do {
+            return try await workspace.withRootFD(for: .list) {
+                rootFD in
+                // Both spellings, shared list (audit R2).
+                for name in AppPathSafety
+                    .containerIdentityXattrNames {
+                    let length = name.withCString {
+                        Darwin.fgetxattr(rootFD, $0, nil, 0, 0, 0)
+                    }
+                    guard length > 0, length <= 65_536 else {
+                        continue
+                    }
+                    var buffer = [UInt8](
+                        repeating: 0, count: length)
+                    let read = name.withCString {
+                        Darwin.fgetxattr(
+                            rootFD, $0, &buffer, length, 0, 0)
+                    }
+                    guard read == length,
+                          let identifier = AppPathSafety
+                            .containerIdentity(from: Data(buffer))
+                    else { continue }
+                    return identifier
+                }
+                return nil
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch { return nil }
     }
 
     private static func readMetadataData(
@@ -295,6 +374,7 @@ extension CacheScanner {
         var excludedCount = 0
         var duplicates = 0
         var cancelled = cancellation?.isCancelled == true
+        var leaseEnded = false
         var notes: [String] = []
 
         let deduplicated = Self.deduplicatedInstances(instances)
@@ -341,6 +421,7 @@ extension CacheScanner {
                         // would fail identically. Stop and say so
                         // instead of minting hundreds of limited
                         // entries that look like per-app failures.
+                        leaseEnded = true
                         notes.append(NSLocalizedString(
                             "cleaner.note.app_data_lease_ended",
                             comment: ""))
@@ -350,15 +431,21 @@ extension CacheScanner {
                         // limited remainder intent/merged
                         // verdicts report. Excluded rows are
                         // designed skips and stay uncounted,
-                        // exactly as reached limited rows are.
+                        // exactly as reached limited rows are —
+                        // except unknown containers, which count
+                        // even when excluded (audit R2).
                         limitedCount += deduplicated[
                             instanceIndex...].filter {
                                 !$0.isGroupContainer
-                                    && !Self.isOwnBundle($0.bundleID)
-                                    && !exclusions.isExcluded(
-                                        bundleID: $0.bundleID,
-                                        instanceID: $0.id,
-                                        path: $0.dataContainerPath)
+                                    && ($0.metadataSource
+                                            == .directoryName
+                                        || (!Self.isOwnBundle(
+                                                $0.bundleID)
+                                            && !exclusions.isExcluded(
+                                                bundleID: $0.bundleID,
+                                                instanceID: $0.id,
+                                                path: $0
+                                                    .dataContainerPath)))
                             }.count
                         checked -= 1
                         break
@@ -493,12 +580,23 @@ extension CacheScanner {
             let identityUnknown = snapshots.contains {
                 $0.existed && !$0.identityKnown
             }
+            // Unknown-identity containers (0.3.7 UUID fallback)
+            // are measured and shown, but limited and never
+            // selected by default: nobody proved which app
+            // this is, so a bulk clean must not take it.
             let limited = containerIdentity == nil
                 || identityMismatch || !cacheKnown
                 || !tempKnown || identityUnknown
+                || instance.metadataSource == .directoryName
             // Excluded rows are designed skips; their limitedness
             // must not poison `completed` (stage 20).
-            if limited && !isExcluded { limitedCount += 1 }
+            // Unknown containers count even when excluded:
+            // exclusion by UUID must not launder an
+            // unidentified container into completed (G1).
+            if limited && (!isExcluded
+                || instance.metadataSource == .directoryName) {
+                limitedCount += 1
+            }
             let total = max(
                 cacheMeasure.allocatedBytes &+ tempMeasure.allocatedBytes,
                 cacheMeasure.logicalBytes &+ tempMeasure.logicalBytes)
@@ -529,7 +627,9 @@ extension CacheScanner {
                     selectedByDefault: !limited && !isExcluded,
                     hardLinkDuplicatesSkipped:
                         cacheMeasure.hardLinkDuplicatesSkipped
-                        + tempMeasure.hardLinkDuplicatesSkipped))
+                        + tempMeasure.hardLinkDuplicatesSkipped,
+                    identityVerified:
+                        instance.metadataSource != .directoryName))
             }
         }
 
@@ -550,7 +650,9 @@ extension CacheScanner {
             return $0.totalLogicalBytes > $1.totalLogicalBytes
         }
         let reclaimable = Self.withoutCovered(
-            entries.filter { !$0.excluded && !$0.limited })
+            entries.filter {
+                !$0.excluded && !$0.limited && $0.identityVerified
+            })
         return CacheScanReport(
             entries: entries,
             checkedContainers: checked,
@@ -563,7 +665,11 @@ extension CacheScanner {
                 $0 &+ $1.totalAllocatedBytes
             },
             totalHardLinkDuplicatesSkipped: duplicates,
-            completed: !cancelled && limitedCount == 0,
+            // A dead lease is never a completed scan, even
+            // when every remaining container was excluded
+            // (audit R2 fake-completed).
+            completed: !cancelled && !leaseEnded
+                && limitedCount == 0,
             cancelled: cancelled,
             notes: notes,
             scannedAt: scannedAt)
@@ -997,6 +1103,20 @@ extension CacheScanner {
                         // containers), like scanFD's dead-lease
                         // remainder; excluded rows stay
                         // uncounted as designed skips.
+                        // Gate stage 4: unknown
+                        // (.directoryName) containers are the
+                        // exception — the service always runs
+                        // scanFD over the same instances first
+                        // (and skips this scan when it
+                        // cancelled), and scanFD already counts
+                        // each unknown container exactly once,
+                        // as a limited row or in its own
+                        // dead-lease remainder. Counting it
+                        // again here double-counted one
+                        // container, and with no custom row in
+                        // entries hiddenLimitedCount could not
+                        // back the duplicate out. The scan
+                        // stays incomplete above either way.
                         for remaining in deduplicated[
                             instanceIndex...] {
                             let remainingExcluded =
@@ -1008,12 +1128,16 @@ extension CacheScanner {
                             for target in Self
                                 .deduplicatedCustomTargets(
                                     matchingTargets(for: remaining))
-                            where !remainingExcluded
+                            where remaining.metadataSource
+                                    != .directoryName
+                                && !remainingExcluded
                                 && !exclusions.isExcluded(
                                     bundleID: remaining.bundleID,
                                     instanceID: remaining.id,
-                                    path: remaining.dataContainerPath
-                                        + "/" + target.relativePath) {
+                                    path: remaining
+                                        .dataContainerPath
+                                        + "/"
+                                        + target.relativePath) {
                                 limitedCount += 1
                             }
                         }
@@ -1123,7 +1247,11 @@ extension CacheScanner {
                     measured.measure.hardLinkDuplicatesSkipped
                 let limited = containerIdentity == nil
                     || identityMismatch || !measured.known
-                if limited && !customExcluded { limitedCount += 1 }
+                    || instance.metadataSource == .directoryName
+                if limited && (!customExcluded
+                    || instance.metadataSource == .directoryName) {
+                    limitedCount += 1
+                }
                 entries.append(CacheScanEntry(
                     // Kind + canonical container, matching the
                     // plain scanner (stage 32, see scanFD).
@@ -1149,7 +1277,9 @@ extension CacheScanner {
                     customIsFile: custom.isFile,
                     customAutoSelect: custom.autoSelect,
                     hardLinkDuplicatesSkipped:
-                        measured.measure.hardLinkDuplicatesSkipped))
+                        measured.measure.hardLinkDuplicatesSkipped,
+                    identityVerified:
+                        instance.metadataSource != .directoryName))
             }
             if let child { await child.close() }
             if cancelled { break }
@@ -1287,7 +1417,7 @@ extension CacheScanner {
             // zero times and report cleaned + remaining 0 for an
             // entry that named nothing (plain clean rejects it
             // via its count checks).
-            guard !entry.limited,
+            guard !entry.limited, entry.identityVerified,
                   !entry.targetSnapshots.isEmpty,
                   entry.kind == .appCacheAndTemp
                     || entry.kind == .customDirectory
@@ -1841,7 +1971,7 @@ extension CacheScanner {
         remaining: inout [String: UInt64]
     ) async -> CrashCleanOutcome {
         if cancellation?.isCancelled == true { return .cancelled }
-        guard !entry.limited,
+        guard !entry.limited, entry.identityVerified,
               entry.customRelativePath == nil,
               entry.containerPath == nil
                   || entry.containerPath

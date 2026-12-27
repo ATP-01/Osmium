@@ -415,7 +415,12 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
         // Plug-ins/Bundle roots are never acquired: cleaner never
         // includes extension containers and the Bundle root is
         // structurally ungrantable.
+        // 0.3.7: Containers parent grant first (subtree token
+        // covers container contents; the Data/Application root
+        // token alone did not), then the two roots, then crash
+        // logs.
         XCTAssertEqual(acquiredPaths, [
+            "/private/var/mobile/Containers",
             roots.applicationDataRoot, roots.appGroupRoot,
             AppCrashLogLocation.directoryPath
         ])
@@ -427,7 +432,7 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
         XCTAssertNotNil(grant.crashLogLease)
 
         let leases = await access.leases
-        XCTAssertEqual(leases.count, 3)
+        XCTAssertEqual(leases.count, 4)
         for lease in leases {
             _ = try await lease.list()
         }
@@ -465,7 +470,66 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
             XCTAssertTrue(reasons.contains(busy.localizedDescription), reasons)
         }
         let paths = await acquiredPaths(access)
-        XCTAssertEqual(paths, [roots.applicationDataRoot])
+        XCTAssertEqual(paths, [
+            "/private/var/mobile/Containers",
+            roots.applicationDataRoot])
+        // Audit G5/A3: the held Containers parent lease is
+        // closed before the denied throw, not leaked.
+        for lease in await access.leases {
+            do {
+                _ = try await lease.list()
+                XCTFail("leases must close on denied throw")
+            } catch {
+                XCTAssertEqual(error as? SystemAccessError, .closed)
+            }
+        }
+    }
+
+    /// Parent hard refusal falls back to per-root acquires;
+    /// parent transient stops the round with no root asks.
+    @MainActor
+    func testContainersParentRefusalFallbackAndTransientStop()
+        async throws
+    {
+        let roots = AppContainerRoots(deviceID: "test-device")
+        let (provider, access, _) = try makeProvider(
+            failuresByPath: [
+                "/private/var/mobile/Containers":
+                    .permissionDenied
+            ])
+        let grant = try await provider.acquireAppRoots()
+        XCTAssertEqual(grant.rootStates.map(\.granted),
+                       [true, true])
+        let acquired = await acquiredPaths(access)
+        XCTAssertEqual(acquired, [
+            "/private/var/mobile/Containers",
+            roots.applicationDataRoot, roots.appGroupRoot,
+            AppCrashLogLocation.directoryPath
+        ])
+        await provider.releaseAppRoots(grant)
+
+        let busy = SystemAccessError.acquisitionFailed(
+            route: .hotd0g, code: -2, reason: "did not answer")
+        let (provider2, access2, _) = try makeProvider(
+            failuresByPath: [
+                "/private/var/mobile/Containers": busy
+            ])
+        do {
+            _ = try await provider2.acquireAppRoots()
+            XCTFail("transient parent must stop the round")
+        } catch AppRootAccessError.denied {
+            // expected
+        }
+        let acquired2 = await acquiredPaths(access2)
+        XCTAssertEqual(acquired2, ["/private/var/mobile/Containers"])
+        for lease in await access2.leases {
+            do {
+                _ = try await lease.list()
+                XCTFail("leases must close on denied throw")
+            } catch {
+                XCTAssertEqual(error as? SystemAccessError, .closed)
+            }
+        }
     }
 
     /// Med2: App Data granted, App Groups answers -2: the grant
@@ -487,7 +551,7 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
         XCTAssertEqual(
             grant.crashLogUnavailableReason, busy.localizedDescription)
         let paths = await acquiredPaths(access)
-        XCTAssertEqual(paths, [roots.applicationDataRoot, roots.appGroupRoot])
+        XCTAssertEqual(paths, ["/private/var/mobile/Containers", roots.applicationDataRoot, roots.appGroupRoot])
         await provider.releaseAppRoots(grant)
     }
 
@@ -505,6 +569,7 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
         XCTAssertEqual(grant.crashLogPaths, [AppCrashLogLocation.directoryPath])
         let paths = await acquiredPaths(access)
         XCTAssertEqual(paths, [
+            "/private/var/mobile/Containers",
             roots.applicationDataRoot, roots.appGroupRoot,
             AppCrashLogLocation.directoryPath
         ])

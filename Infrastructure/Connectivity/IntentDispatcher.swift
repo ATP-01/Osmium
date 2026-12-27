@@ -644,7 +644,9 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
                 throw IntentDispatchError.notFound(bundleID)
             }
             let matching = scan.report.entries.filter { $0.bundleID?.lowercased() == bundleID.lowercased() }
-            let entries = matching.filter { !$0.excluded && !$0.limited }
+            let entries = matching.filter {
+                !$0.excluded && !$0.limited && $0.identityVerified
+            }
             if entries.isEmpty {
                 // Nothing cleanable: only a real zero when the app has no
                 // cache entries at all in a completed scan. A scan
@@ -705,11 +707,15 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
                     "Cache clean was partial: the scan was cancelled before it completed."
                 )
             }
-            let entries = scan.report.entries.filter { !$0.excluded && !$0.limited }
+            let entries = scan.report.entries.filter {
+                !$0.excluded && !$0.limited && $0.identityVerified
+            }
             // Excluded rows are designed skips, not partial
             // results, even when also limited (stage 20).
             let limitedCount = scan.report.entries
-                .filter { $0.limited && !$0.excluded }.count
+                .filter {
+                    $0.limited && !$0.excluded && $0.identityVerified
+                }.count
             // Limited containers with no entry row (identity
             // unreadable / walk stopped early): partial too,
             // and named as such instead of "0 limited entries"
@@ -882,12 +888,54 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
     /// scan actually reached produces a limited entry row, so
     /// the excess of `limitedContainers` over limited
     /// non-excluded rows is exactly the unnamed remainder.
-    private static func hiddenLimitedCount(
+    // Internal for regression tests (audit R2).
+    static func hiddenLimitedCount(
         in report: CacheScanReport
     ) -> Int {
-        let namedLimited = report.entries
-            .filter { $0.limited && !$0.excluded }.count
-        return max(0, report.limitedContainers - namedLimited)
+        // Unknown (.directoryName) containers count in
+        // limitedContainers even when excluded (exclusion by
+        // UUID must not launder them), and they may belong to
+        // any bundle exactly like the unnamed remainder
+        // (audit A2). Deducting only verified named limited
+        // rows and taking the max avoids double-counting an
+        // excluded unknown row (audit R2).
+        let verifiedNamedLimited = report.entries
+            .filter {
+                $0.limited && !$0.excluded && $0.identityVerified
+            }.count
+        // One unknown container can carry several rows (app
+        // cache + custom targets, same instance/container),
+        // and the scanners count each limited row in
+        // limitedContainers — dedupe by container so the
+        // intent error names containers, not rows (gate
+        // stage 3). The duplicate limited rows are also
+        // backed out of the limitedContainers term, or that
+        // term would reintroduce the double count.
+        func containerKey(_ entry: CacheScanEntry) -> String {
+            if let instanceID = entry.instanceID,
+                !instanceID.isEmpty
+            {
+                return "instance:" + instanceID.lowercased()
+            }
+            if let containerPath = entry.containerPath,
+                !containerPath.isEmpty
+            {
+                return "path:" + containerPath.lowercased()
+            }
+            return "row:" + entry.id.lowercased()
+        }
+        let unknownRows = report.entries
+            .filter { !$0.identityVerified }
+        let unknownContainers = Set(
+            unknownRows.map(containerKey)).count
+        let limitedUnknownRows = unknownRows.filter(\.limited)
+        let duplicateLimitedUnknownRows =
+            limitedUnknownRows.count
+            - Set(limitedUnknownRows.map(containerKey)).count
+        return max(
+            unknownContainers,
+            report.limitedContainers - verifiedNamedLimited
+                - duplicateLimitedUnknownRows)
     }
 
     static func requireFullyCleaned(_ outcome: AppCacheCleanOutcome) throws {

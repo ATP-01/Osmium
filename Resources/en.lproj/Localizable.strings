@@ -652,6 +652,7 @@
 "cleaner.entry.cache" = "App Cache & Temp";
 "cleaner.entry.custom" = "Custom Target";
 "cleaner.entry.crash" = "Crash Logs";
+"cleaner.entry.unknown_container_format" = "Unknown app (%@)";
 "cleaner.entry.excluded" = "Excluded";
 "cleaner.entry.limited" = "Limited Access";
 "cleaner.entry.partial" = "Partial";

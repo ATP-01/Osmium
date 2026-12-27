@@ -652,6 +652,7 @@
 "cleaner.entry.cache" = "應用程式快取與暫存目錄";
 "cleaner.entry.custom" = "自訂目標";
 "cleaner.entry.crash" = "崩潰日誌";
+"cleaner.entry.unknown_container_format" = "未知應用（%@）";
 "cleaner.entry.excluded" = "已排除";
 "cleaner.entry.limited" = "存取受限";
 "cleaner.entry.partial" = "不完整";

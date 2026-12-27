@@ -222,6 +222,53 @@ final class FileLocationsTests: XCTestCase {
         }
         // No App Group row is invented when the container does not resolve.
         XCTAssertFalse(locations.contains { $0.id == "own-app-group" })
+        // 0.3.7: configuration profiles grant the leaf
+        // ConfigurationProfiles directory (the Library-level
+        // acquire was refused -5 on device).
+        let profiles = try XCTUnwrap(locations.first {
+            $0.id == "configuration-profiles-container"
+        })
+        XCTAssertEqual(
+            profiles.openPath,
+            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles")
+    }
+
+    /// 0.3.7 (Yuhao + audit G2/A4): privileged acquired+listed
+    /// locations show green assumed-writable, except
+    /// configuration profiles; a real unconfirmed write
+    /// (unverified) stays grey, denied stays plain readable.
+    func testWriteStateBadgePolicy() {
+        XCTAssertEqual(
+            LocationWriteState.verified.labelKey,
+            "files.locations.probe.readable_writable")
+        XCTAssertEqual(
+            LocationWriteState.assumedWritable.labelKey,
+            "files.locations.probe.readable_writable")
+        XCTAssertTrue(
+            LocationWriteState.assumedWritable.showsWritableBadge)
+        XCTAssertEqual(
+            LocationWriteState.unverified.labelKey,
+            "files.locations.probe.readable_write_unverified")
+        XCTAssertFalse(
+            LocationWriteState.unverified.showsWritableBadge)
+        XCTAssertEqual(
+            LocationWriteState.readOnly.labelKey,
+            "files.locations.probe.readable")
+        XCTAssertFalse(LocationWriteState.readOnly.showsWritableBadge)
+        // Explicit-flag policy: profiles never green
+        // unverified (flag false), others assumed-writable.
+        XCTAssertEqual(
+            LocationWriteState.unverified
+                .assumingWritable(allowed: true),
+            .assumedWritable)
+        XCTAssertEqual(
+            LocationWriteState.unverified
+                .assumingWritable(allowed: false),
+            .unverified)
+        XCTAssertEqual(
+            LocationWriteState.readOnly
+                .assumingWritable(allowed: true),
+            .readOnly)
     }
 
     func testRequestMappingKeepsEachLocationOnItsOwnRoute() throws {
@@ -401,9 +448,10 @@ final class FileLocationsTests: XCTestCase {
         else {
             return XCTFail("expected available probe")
         }
-        // Privileged directories are never probe-written: listing
-        // proves read only, write stays unverified.
-        XCTAssertEqual(writeState, .unverified)
+        // Privileged directories are never probe-written;
+        // the green badge is the assumed-writable display
+        // policy, not a probe write.
+        XCTAssertEqual(writeState, .assumedWritable)
         XCTAssertEqual(entryCount, 1)
 
         // The mismatched-certificate state: every privileged acquisition
@@ -440,6 +488,7 @@ final class FileLocationsTests: XCTestCase {
         let model = PrivilegedDirectoryModel(
             locationAccess: .privateDirectory(rootPath: "/private/var/mobile/Library"),
             path: "/private/var/mobile/Library",
+            allowsAssumedWritable: true,
             access: FileLocationsAccessSpy(root: root)
         )
         await model.load()
@@ -449,7 +498,7 @@ final class FileLocationsTests: XCTestCase {
             model.entries.last?.absolutePath,
             "/private/var/mobile/Library/a.txt"
         )
-        XCTAssertEqual(model.writeState, .unverified)
+        XCTAssertEqual(model.writeState, .assumedWritable)
 
         let folderError = await model.createFolder(named: "Created")
         XCTAssertNil(folderError)
@@ -1580,13 +1629,14 @@ final class PrivilegedWriteStateAndEvidenceTests: XCTestCase {
         let model = PrivilegedDirectoryModel(
             locationAccess: .privateDirectory(rootPath: "/private/var/mobile/Library"),
             path: "/private/var/mobile/Library",
+            allowsAssumedWritable: true,
             access: FileLocationsAccessSpy(root: root)
         )
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o555], ofItemAtPath: root.path)
         await model.load()
         XCTAssertNil(model.errorMessage)
-        XCTAssertEqual(model.writeState, .unverified)
+        XCTAssertEqual(model.writeState, .assumedWritable)
 
         let deniedError = await model.createFolder(named: "Created")
         XCTAssertNotNil(deniedError)
@@ -1619,5 +1669,51 @@ final class PrivilegedWriteStateAndEvidenceTests: XCTestCase {
             named: longName, content: "x")
         XCTAssertNotNil(longFileError)
         XCTAssertEqual(model.writeState, .verified)
+    }
+
+    /// Audit R2: profiles (flag false) never paint green on
+    /// load; a denied write downgrades assumed-writable and
+    /// a later reload does not repaint it green.
+    @MainActor
+    func testProfilesNotGreenAndDowngradeSticky() async throws {
+        let root = try makeTemporaryDirectory()
+        let profiles = PrivilegedDirectoryModel(
+            locationAccess: .privateDirectory(
+                rootPath: "/private/var/mobile/Library"),
+            path: "/private/var/mobile/Library",
+            allowsAssumedWritable: false,
+            access: FileLocationsAccessSpy(root: root))
+        await profiles.load()
+        XCTAssertEqual(profiles.writeState, .unverified)
+
+        // Gate L1: green is opt-in — omitting the flag must
+        // stay grey unverified, never assumed-writable.
+        let defaulted = PrivilegedDirectoryModel(
+            locationAccess: .privateDirectory(
+                rootPath: "/private/var/mobile/Library"),
+            path: "/private/var/mobile/Library",
+            access: FileLocationsAccessSpy(root: root))
+        await defaulted.load()
+        XCTAssertEqual(defaulted.writeState, .unverified)
+
+        let model = PrivilegedDirectoryModel(
+            locationAccess: .privateDirectory(
+                rootPath: "/private/var/mobile/Library"),
+            path: "/private/var/mobile/Library",
+            allowsAssumedWritable: true,
+            access: FileLocationsAccessSpy(root: root))
+        await model.load()
+        XCTAssertEqual(model.writeState, .assumedWritable)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o555], ofItemAtPath: root.path)
+        let denied = await model.createFolder(named: "Nope")
+        XCTAssertNotNil(denied)
+        XCTAssertEqual(model.writeState, .readOnly)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: root.path)
+        await model.load()
+        XCTAssertEqual(
+            model.writeState, .readOnly,
+            "reload must not repaint a downgrade green")
     }
 }

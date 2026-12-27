@@ -445,7 +445,15 @@ public struct InstalledAppsView: View {
                             .privilegedDirectory(
                                 access: .privateDirectory(
                                     rootPath: app.bundlePath),
-                                path: app.bundlePath),
+                                path: app.bundlePath,
+                                // Signed app bundles sit outside
+                                // the green-badge policy and are
+                                // almost certainly write-denied:
+                                // grey unverified until a real
+                                // write earns verified. Sub-
+                                // directories inherit this flag
+                                // (PrivilegedDirectoryView.open).
+                                allowsAssumedWritable: false),
                             in: .home)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {

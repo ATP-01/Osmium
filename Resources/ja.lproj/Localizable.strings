@@ -652,6 +652,7 @@
 "cleaner.entry.cache" = "アプリキャッシュと一時ファイル";
 "cleaner.entry.custom" = "カスタム対象";
 "cleaner.entry.crash" = "クラッシュログ";
+"cleaner.entry.unknown_container_format" = "不明なアプリ (%@)";
 "cleaner.entry.excluded" = "除外済み";
 "cleaner.entry.limited" = "アクセス制限あり";
 "cleaner.entry.partial" = "一部";

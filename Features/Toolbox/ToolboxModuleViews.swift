@@ -967,7 +967,7 @@ private struct CleanerEntryRow: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(entry.displayName)
+                    Text(entryTitle)
                         .font(.body)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -1010,7 +1010,22 @@ private struct CleanerEntryRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(entry.excluded || entry.limited)
+        .disabled(entry.excluded || entry.limited
+            || !entry.identityVerified)
+    }
+
+    private var entryTitle: String {
+        // Unknown containers: localized label + short UUID
+        // (the entry itself carries the full UUID).
+        guard !entry.identityVerified else {
+            return entry.displayName
+        }
+        return String(
+            format: NSLocalizedString(
+                "cleaner.entry.unknown_container_format",
+                comment: ""),
+            String((entry.bundleID ?? entry.displayName)
+                .prefix(8)))
     }
 
     private var kindLabel: LocalizedStringKey {

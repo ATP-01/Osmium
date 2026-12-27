@@ -18,10 +18,15 @@ public struct PrivilegedDirectoryView: View {
         var id: String { rawValue }
     }
 
-    public init(access: FileLocationAccess, path: String, router: AppRouter) {
+    public init(
+        access: FileLocationAccess, path: String,
+        allowsAssumedWritable: Bool, router: AppRouter
+    ) {
         self.router = router
         self._model = State(
-            initialValue: PrivilegedDirectoryModel(locationAccess: access, path: path)
+            initialValue: PrivilegedDirectoryModel(
+                locationAccess: access, path: path,
+                allowsAssumedWritable: allowsAssumedWritable)
         )
     }
 
@@ -124,11 +129,11 @@ public struct PrivilegedDirectoryView: View {
                     Text(LocalizedStringKey(writeState.labelKey))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(
-                            writeState == .verified ? Color.green : Color.secondary)
+                            writeState.showsWritableBadge ? Color.green : Color.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(
-                            (writeState == .verified ? Color.green : Color.secondary)
+                            (writeState.showsWritableBadge ? Color.green : Color.secondary)
                                 .opacity(0.12),
                             in: Capsule()
                         )
@@ -278,7 +283,11 @@ public struct PrivilegedDirectoryView: View {
     private func open(_ entry: PrivilegedEntry) {
         if entry.isDirectory {
             router.push(
-                .privilegedDirectory(access: model.locationAccess, path: entry.absolutePath),
+                .privilegedDirectory(
+                    access: model.locationAccess,
+                    path: entry.absolutePath,
+                    allowsAssumedWritable:
+                        model.allowsAssumedWritable),
                 in: .home
             )
         } else {

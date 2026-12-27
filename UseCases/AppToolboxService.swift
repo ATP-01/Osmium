@@ -1102,9 +1102,43 @@ public final class AppToolboxService: Sendable {
                     found.contains($0.lowercased())
                 }
             } ?? false
+            // Unknown (.directoryName) containers already
+            // produce limited rows on a full scan, so they
+            // join the unnamed remainder only when a scoped
+            // target went missing — it may be one of them
+            // under its UUID identity (audit A2: scoped
+            // rescan read completed over a container whose
+            // metadata went unreadable). Gate stage 4: an
+            // unknown container the scoped rescan itself
+            // found already produces its limited row in
+            // scanFD below, so only unidentified containers
+            // outside the scope join the remainder — the
+            // missing target cannot be a container that was
+            // found under the ID the scope named, and
+            // counting it in both places showed one
+            // container as two. Its row still keeps the
+            // report incomplete.
+            let scopedUnknownFD = CacheScanner
+                .deduplicatedInstances(instances)
+                .filter {
+                    $0.metadataSource == .directoryName
+                        && !$0.isGroupContainer
+                }.count
             let identityRemainderFD =
+                request.onlyInstanceIDs == nil
+                ? enumeration.identityUnreadable
+                : scopedMissingFD
+                    ? enumeration.identityUnreadable
+                        + max(
+                            0,
+                            enumeration.unidentifiedContainers
+                                - scopedUnknownFD)
+                    : 0
+            let identityNoteCountFD =
                 request.onlyInstanceIDs == nil || scopedMissingFD
-                ? enumeration.identityUnreadable : 0
+                ? enumeration.identityUnreadable
+                    + enumeration.unidentifiedContainers
+                : 0
             // Stage 52: the guests remainder follows the same
             // missing-scoped rule. A scoped rescan naming a
             // LiveContainer guest can never find it in the
@@ -1125,13 +1159,13 @@ public final class AppToolboxService: Sendable {
                     }
                 } ?? false
             var notes: [String] = []
-            if identityRemainderFD > 0 {
+            if identityNoteCountFD > 0 {
                 notes.append(String(
                     format: NSLocalizedString(
                         "cleaner.note.containers_listed_identity_unreadable_format",
                         comment: ""),
                     Int64(enumeration.listedContainers),
-                    Int64(identityRemainderFD)))
+                    Int64(identityNoteCountFD)))
             }
             notes += deniedNotes
             // Stage 34: the FD enumeration walks native
@@ -1422,7 +1456,9 @@ public final class AppToolboxService: Sendable {
         _ entries: [CacheScanEntry]
     ) -> (logical: UInt64, allocated: UInt64) {
         let reclaimable = CacheScanner.withoutCovered(
-            entries.filter { !$0.excluded && !$0.limited })
+            entries.filter {
+                !$0.excluded && !$0.limited && $0.identityVerified
+            })
         return (
             reclaimable.reduce(UInt64(0)) { $0 &+ $1.totalLogicalBytes },
             reclaimable.reduce(UInt64(0)) {

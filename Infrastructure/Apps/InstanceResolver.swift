@@ -1519,12 +1519,16 @@ public final class InstanceResolver: Sendable {
             return (identifier, .containerMetadata)
         }
 
-        // 2. Extended attribute com.apple.containermanager.identifier
-        if let xattrID = AppPathSafety.readExtendedAttribute(
-            path: containerPath,
-            name: "com.apple.containermanager.identifier"
-        ), AppPathSafety.isValidBundleID(xattrID) {
-            return (xattrID, .extendedAttribute)
+        // 2. Containermanager identity xattr (both spellings,
+        // shared list; the value is a plist blob with
+        // MCMMetadataIdentifier, parsed by the shared parser).
+        for name in AppPathSafety.containerIdentityXattrNames {
+            if let blob = AppPathSafety.readExtendedAttributeData(
+                path: containerPath, name: name
+            ), let identifier = AppPathSafety.containerIdentity(
+                from: blob) {
+                return (identifier, .extendedAttribute)
+            }
         }
 
         // 3. LaunchServices CSStore2 mapping
