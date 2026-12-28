@@ -116,7 +116,7 @@ typedef NS_ENUM(NSInteger, GXCarrierOutcome) {
 + (NSArray<NSString *> *)orderedCarrierAnchors:(NSArray<NSString *> *)anchors
                                         scores:(NSDictionary<NSString *, NSNumber *> *)scores;
 /// Pure score update for one outcome.
-+ (NSInteger)carrierScore:(NSInteger)score afterOutcome:(GXCarrierOutcome)outcome;
++ (NSInteger)updatedCarrierScore:(NSInteger)score afterOutcome:(GXCarrierOutcome)outcome;
 
 + (NSDictionary<NSString *, id> *)diagnostics;
 + (NSString *)descriptionForError:(int64_t)code;

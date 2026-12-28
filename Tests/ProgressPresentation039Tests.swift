@@ -247,15 +247,15 @@ final class ProgressPresentation039Tests: XCTestCase {
 
     func testCarrierScoreOutcomes() {
         XCTAssertEqual(
-            GXHotd0gAccess.carrierScore(0, afterOutcome: .success), 3)
+            GXHotd0gAccess.updatedCarrierScore(0, afterOutcome: .success), 3)
         XCTAssertEqual(
-            GXHotd0gAccess.carrierScore(0, afterOutcome: .refused), -2)
+            GXHotd0gAccess.updatedCarrierScore(0, afterOutcome: .refused), -2)
         // Discard (token resolved to the carrier itself, e.g.
         // .GlobalPreferences via Caches) is never a success.
         XCTAssertEqual(
-            GXHotd0gAccess.carrierScore(0, afterOutcome: .discarded), 0)
+            GXHotd0gAccess.updatedCarrierScore(0, afterOutcome: .discarded), 0)
         XCTAssertEqual(
-            GXHotd0gAccess.carrierScore(5, afterOutcome: .transient), 5)
+            GXHotd0gAccess.updatedCarrierScore(5, afterOutcome: .transient), 5)
     }
 
     // MARK: - MobileGestalt matrix

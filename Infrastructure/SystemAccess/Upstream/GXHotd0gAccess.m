@@ -679,7 +679,7 @@ static void GXHDRecordCarrierOutcomeLocked(NSString *provider, NSString *anchor,
         || outcome == GXCarrierOutcomeTransient) return;
     if (!gCarrierScores) gCarrierScores = [NSMutableDictionary dictionary];
     NSString *key = GXHDCarrierScoreKey(provider, anchor);
-    NSInteger score = [GXHotd0gAccess carrierScore:gCarrierScores[key].integerValue
+    NSInteger score = [GXHotd0gAccess updatedCarrierScore:gCarrierScores[key].integerValue
                                       afterOutcome:outcome];
     gCarrierScores[key] = @(score);
 }
@@ -1535,7 +1535,7 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     return ordered;
 }
 
-+ (NSInteger)carrierScore:(NSInteger)score afterOutcome:(GXCarrierOutcome)outcome {
++ (NSInteger)updatedCarrierScore:(NSInteger)score afterOutcome:(GXCarrierOutcome)outcome {
     switch (outcome) {
         case GXCarrierOutcomeSuccess: return MIN(score + 3, 30);
         case GXCarrierOutcomeRefused: return MAX(score - 2, -30);
