@@ -991,8 +991,12 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     NSLock *lock = GXHDLock();
     [lock lock];
     if (gNextRetry && [gNextRetry timeIntervalSinceNow] > 0) {
+        // 0.3.8: backoff short-circuit must not impersonate a
+        // daemon that did not answer. Distinct code, one log
+        // line, daemon untouched.
+        GXHLog(@"backoff in force for %@ (daemon not contacted)", canonical);
         [lock unlock];
-        return GXHotd0gErrorConnect;
+        return GXHotd0gErrorBackoff;
     }
     if (!GXHDCarriersLocked()) {
         [lock unlock];
@@ -1017,8 +1021,14 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     NSString *failure = nil;
     NSString *carrierUsed = nil;
     NSData *scope = nil;
-    int64_t failureCode = GXHotd0gErrorRefused;
-    NSInteger start = gStrategyInUse >= 0 ? gStrategyInUse : 0;
+    // Initial code is Connect, never Refused: a scan that
+    // never reached the daemon must not fabricate a refusal
+    // (Gemini R1 P1-4). Refusal stop is strategy-scoped below;
+    int64_t failureCode = GXHotd0gErrorConnect;
+    BOOL sawRefused = NO;
+    BOOL transientStopAttempts = NO;
+    NSInteger previousStrategy = gStrategyInUse;
+    NSInteger start = previousStrategy >= 0 ? previousStrategy : 0;
     for (NSDictionary *attempt in attempts) {
     provider = attempt[@"provider"];
     item = attempt[@"item"];
@@ -1027,7 +1037,13 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     // A service that kills even a bare message will not care about arity or options;
     // stop after two strategies instead of burning twenty seconds on eight.
     NSInteger strategyCount = gServiceReachable ? 8 : 2;
-    for (NSInteger n = 0; n < strategyCount && !scope.length; n++) {
+    BOOL refusedStop = NO;
+    for (NSInteger n = 0; n < strategyCount && !scope.length && !refusedStop; n++) {
+        // 0.3.8 audit: -5 stops the strategy scan only after
+        // EVERY carrier under this strategy was refused or
+        // discarded; refusal can be carrier-specific.
+        BOOL strategyAllRefused = gCarrierCandidates.count > 0;
+        BOOL strategySawRefused = NO;
         if (OSMSystemAccessDeadlineExceeded()) break;
         NSInteger strategy = (start + n) % 8;
         atomic_store(&gInterrupted, false);
@@ -1047,6 +1063,7 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
             if (!forged) {
                 GXHLog(@"forge failed on %@: %@", candidate[@"anchor"], rewriteError);
                 failureCode = GXHotd0gErrorForge;
+                strategyAllRefused = NO;
                 continue;
             }
             GXHLog(@"resolve %@ via %@ (item=%@, fpid=%@, carrier=%@, strategy=%ld)",
@@ -1060,8 +1077,41 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
                 GXHLog(@"strategy %ld carrier %@: %@", (long)strategy, candidate[@"anchor"],
                        candidateFailure ?: @"no scope token");
                 failure = candidateFailure;
-                failureCode = atomic_load(&gInterrupted) ? GXHotd0gErrorConnect : GXHotd0gErrorRefused;
-                if (atomic_load(&gInterrupted)) break;
+                // Interruption first: a dropped XPC connection
+                // also surfaces as a resolve timeout (reply
+                // block dropped), and that shape must advance
+                // to the next strategy, not stop as -6.
+                if (atomic_load(&gInterrupted)) {
+                    failureCode = GXHotd0gErrorConnect;
+                    strategyAllRefused = NO;
+                    break;
+                }
+                BOOL timedOut = [candidateFailure hasPrefix:@"no reply within"];
+                if (timedOut) {
+                    // 0.3.8 audit: a hung daemon is transient
+                    // (-6), never a hard refusal. Stop this
+                    // provider and arm backoff below.
+                    failureCode = GXHotd0gErrorTimeout;
+                    refusedStop = YES;
+                    transientStopAttempts = YES;
+                    break;
+                }
+                // Local failures (no proxy / KVC / invoke) are
+                // interface/arity-shaped, not daemon refusals:
+                // they must not trigger refusedStop, scanning
+                // other strategies is the whole point (audit).
+                if ([candidateFailure hasPrefix:@"no proxy"] ||
+                    [candidateFailure hasPrefix:@"KVC on wrapper"] ||
+                    [candidateFailure hasPrefix:@"invoke failed"]) {
+                    failureCode = GXHotd0gErrorForge;
+                    strategyAllRefused = NO;
+                    continue;
+                }
+                failureCode = GXHotd0gErrorRefused;
+                // Daemon answered and refused this carrier;
+                // remaining carriers may still succeed.
+                sawRefused = YES;
+                strategySawRefused = YES;
                 continue;
             }
             // A token that resolved somewhere else (observed for
@@ -1076,6 +1126,8 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
                 failure = [NSString stringWithFormat:@"token resolved to %@",
                            candidateCanonical.length ? candidateCanonical : @"?"];
                 failureCode = GXHotd0gErrorRefused;
+                sawRefused = YES;
+                strategySawRefused = YES;
                 continue;
             }
             scope = candidateScope;
@@ -1083,9 +1135,16 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
             carrierUsed = candidate[@"anchor"];
             break;
         }
+        if (!scope.length && strategyAllRefused && strategySawRefused) {
+            // Every carrier refused/discarded under this
+            // strategy: scanning remaining strategies only
+            // risks overwriting -5 with -2 (0.3.8).
+            refusedStop = YES;
+        }
         if (!scope.length && atomic_load(&gInterrupted)) continue;   // daemon closed us: next strategy
     }
     if (scope.length) break;
+    if (transientStopAttempts) break;
     // This provider produced no usable scope; reset the retry backoff so
     // the next provider attempt is not blocked by it, then try it.
     gNextRetry = nil;
@@ -1095,12 +1154,51 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
             // Caller deadline aborted the attempt; the daemon was not
             // proven refusing. Do not poison the next 60s with backoff,
             // and report a transient connect failure, not refused.
+            // Deadline reports Connect (-2): drop the
+            // connection unconditionally, a resolve may be
+            // stuck on it; restore the pre-scan label (-1
+            // stays -1, never polluted to 0).
+            [gConnection invalidate];
+            gConnection = nil;
+            gProxy = nil;
+            gConnectionState = 0;
+            gStrategyInUse = previousStrategy;
             [lock unlock];
             GXHLog(@"deadline aborted acquire for %@", canonical);
             return GXHotd0gErrorConnect;
         }
-        // Every strategy died at the same place: back off instead of stalling each read.
-        gNextRetry = [NSDate dateWithTimeIntervalSinceNow:60];
+        // 0.3.8: a hard refusal (-5) is the daemon answering;
+        // it must neither arm the global 60s backoff (one
+        // refused target poisoned every container acquire on
+        // device) nor be overwritten by a later -2. Backoff
+        // arms only on a genuine connect failure. Restore the
+        // strategy label so a failed scan does not pin the
+        // next acquire to a strategy that never succeeded.
+        // Refusal wins over a later Connect: the daemon
+        // answered, so no backoff may arm (Gemini R1 P0-1).
+        // Only a genuine Timeout outranks refusal (hung
+        // daemon: arm backoff below).
+        if (sawRefused && failureCode != GXHotd0gErrorTimeout) {
+            failureCode = GXHotd0gErrorRefused;
+        }
+        if (failureCode == GXHotd0gErrorConnect ||
+            failureCode == GXHotd0gErrorTimeout) {
+            gNextRetry = [NSDate dateWithTimeIntervalSinceNow:60];
+        }
+        // Restore the pre-scan label (-1 stays -1) AND drop
+        // the connection when it mismatches that label or
+        // the failure is transient (-2/-6): a same-strategy
+        // timeout otherwise keeps a stuck connection pinned
+        // forever (Gemini R1 P2-5).
+        if (gStrategyInUse != previousStrategy ||
+            failureCode == GXHotd0gErrorConnect ||
+            failureCode == GXHotd0gErrorTimeout) {
+            [gConnection invalidate];
+            gConnection = nil;
+            gProxy = nil;
+            gConnectionState = 0;
+        }
+        gStrategyInUse = previousStrategy;
         [lock unlock];
         GXHLog(@"no scope for %@ after every strategy (%@)", canonical, failure ?: @"no reply");
         if (gMethodTypes.length) GXHLog(@"daemon protocol types: %@", gMethodTypes);
@@ -1147,7 +1245,23 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     return handle;
 }
 
++ (BOOL)hasProbedStrategy {
+    NSLock *lock = GXHDLock();
+    [lock lock];
+    BOOL probed = gStrategyInUse >= 0;
+    [lock unlock];
+    return probed;
+}
+
 + (int64_t)acquireDirectBookmarkPath:(NSString *)path {
+    return [self acquireDirectBookmarkPath:path
+            armBackoffOnTransientFailure:NO];
+}
+
++ (int64_t)acquireDirectBookmarkPath:(NSString *)path
+    armBackoffOnTransientFailure:(BOOL)armBackoff {
+    if (![self supported]) return GXHotd0gErrorUnsupported;
+    if (OSMSystemAccessDeadlineExceeded()) return GXHotd0gErrorConnect;
     NSString *canonical = GXHDNormalizedPath([path stringByStandardizingPath]);
     if (!canonical.length) return GXHotd0gErrorOutside;
     NSError *bookmarkError = nil;
@@ -1162,21 +1276,104 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     NSLock *lock = GXHDLock();
     [lock lock];
     @try {
+        if (gNextRetry && [gNextRetry timeIntervalSinceNow] > 0) {
+            GXHLog(@"backoff in force for %@ (direct, daemon not contacted)", canonical);
+            return GXHotd0gErrorBackoff;
+        }
+        // Gemini R2 P1-1: a cold-start direct attempt
+        // connects strategy 0, which writes gStrategyInUse
+        // = 0 and breaks hasProbedStrategy (the bridge
+        // then skips the full strategy scan) even when
+        // this attempt fails. Save the label; every
+        // failure exit on an unknown strategy destroys
+        // the connection and restores it (-1 stays -1).
+        NSInteger previousStrategy = gStrategyInUse;
+        BOOL knownStrategy = previousStrategy >= 0;
+        void (^invalidateConnection)(void) = ^{
+            [gConnection invalidate];
+            gConnection = nil;
+            gProxy = nil;
+            gConnectionState = 0;
+        };
+        void (^restoreUnknownStrategy)(void) = ^{
+            if (!knownStrategy) {
+                invalidateConnection();
+                gStrategyInUse = previousStrategy;
+            }
+        };
         if (!gProxy) {
-            NSInteger strategy = gStrategyInUse >= 0 ? gStrategyInUse : 0;
+            NSInteger strategy = knownStrategy ? gStrategyInUse : 0;
             if (!GXHDConnectStrategyLocked(strategy)) {
                 GXHLog(@"direct bookmark connect failed for %@", canonical);
+                // Gemini R2 P1-2: caller deadline first —
+                // no backoff arming, no refusal verdict,
+                // stuck connection dropped, label restored.
+                if (OSMSystemAccessDeadlineExceeded()) {
+                    invalidateConnection();
+                    gStrategyInUse = previousStrategy;
+                    return GXHotd0gErrorConnect;
+                }
+                if (armBackoff && knownStrategy) {
+                    gNextRetry = [NSDate dateWithTimeIntervalSinceNow:60];
+                }
+                restoreUnknownStrategy();
                 return GXHotd0gErrorConnect;
             }
         }
         NSString *url = nil;
         NSString *failure = nil;
         NSData *scope = nil;
+        atomic_store(&gInterrupted, false);
         BOOL resolved = GXHDResolveLocked(bookmark, &url, &scope, &failure, 6);
         if (!resolved && !scope.length) {
             GXHLog(@"direct bookmark resolve failed for %@: %@", canonical, failure ?: @"no scope token");
+            // Gemini R2 P1-2: deadline before every other
+            // classification — a deadline abort must not
+            // arm the 60s backoff, and a non-no-reply
+            // failure text under deadline is Connect,
+            // never a fabricated -5 refusal.
+            if (OSMSystemAccessDeadlineExceeded()) {
+                invalidateConnection();
+                gStrategyInUse = previousStrategy;
+                return GXHotd0gErrorConnect;
+            }
+            // Backoff arming is opt-in: the MobileGestalt
+            // caller falls back to acquirePath, which owns
+            // arming there (arming here broke that fallback).
+            // The Containers-parent caller early-returns on
+            // transient failure instead, so it opts in: a
+            // known-strategy -2/-6 arms normally
+            // (Gemini R1 P1-3/P2-5). Dropping the stuck
+            // connection is NOT opt-in (Gemini R2 P1-1):
+            // interrupted/no-reply invalidates
+            // unconditionally, only gNextRetry stays
+            // inside armBackoff && knownStrategy.
+            if (atomic_load(&gInterrupted)) {
+                if (armBackoff && knownStrategy) {
+                    gNextRetry = [NSDate dateWithTimeIntervalSinceNow:60];
+                }
+                invalidateConnection();
+                if (!knownStrategy) gStrategyInUse = previousStrategy;
+                return GXHotd0gErrorConnect;
+            }
+            if ([failure hasPrefix:@"no reply within"]) {
+                if (armBackoff && knownStrategy) {
+                    gNextRetry = [NSDate dateWithTimeIntervalSinceNow:60];
+                }
+                invalidateConnection();
+                if (!knownStrategy) gStrategyInUse = previousStrategy;
+                return GXHotd0gErrorTimeout;
+            }
+            if ([failure hasPrefix:@"no proxy"] ||
+                [failure hasPrefix:@"KVC on wrapper"] ||
+                [failure hasPrefix:@"invoke failed"]) {
+                restoreUnknownStrategy();
+                return GXHotd0gErrorForge;
+            }
+            restoreUnknownStrategy();
             return GXHotd0gErrorRefused;
         }
+        gNextRetry = nil;
         int64_t handle = GXHDConsumeToken(scope);
         NSString *resolvedCanonical = GXHDNormalizedPath([url stringByStandardizingPath]);
         BOOL matches = [resolvedCanonical isEqualToString:canonical];
@@ -1186,9 +1383,13 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
         if (handle >= 0 && !matches) {
             GXHLog(@"discard direct bookmark token for %@: resolved to %@", canonical, resolvedCanonical ?: @"?");
             if (GXHDRelease) GXHDRelease(handle);
+            restoreUnknownStrategy();
             return GXHotd0gErrorRefused;
         }
-        if (handle < 0) return GXHotd0gErrorConsume;
+        if (handle < 0) {
+            restoreUnknownStrategy();
+            return GXHotd0gErrorConsume;
+        }
         return handle;
     } @finally {
         [lock unlock];
@@ -1225,6 +1426,7 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
         case GXHotd0gErrorNoInode: return @"target inode is unknown";
         case GXHotd0gErrorConsume: return @"the scope token was rejected";
         case GXHotd0gErrorOutside: return @"target is outside every reachable root";
+        case GXHotd0gErrorBackoff: return @"retry backoff in force; daemon not contacted, try again shortly";
         default: return @"unknown hotd0g failure";
     }
 }

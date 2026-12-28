@@ -37,6 +37,7 @@ typedef NS_ENUM(NSInteger, GXHotd0gError) {
     GXHotd0gErrorNoInode = -7,       // LocalStorage route: target inode unknown
     GXHotd0gErrorConsume = -8,       // sandbox_extension_consume rejected the token
     GXHotd0gErrorOutside = -9,       // target outside every root this route reaches
+    GXHotd0gErrorBackoff = -10,     // 60s retry backoff in force; daemon NOT contacted
 };
 
 typedef NS_ENUM(NSInteger, GXAccessRoute) {
@@ -80,6 +81,16 @@ NSString *GXAccessRouteName(GXAccessRoute route);
 /// Resolve a plain bookmark of `path` through siriactionsd (ungated method). Used
 /// when the path itself is bookmarkable by the app, e.g. the App Group parent.
 + (int64_t)acquireDirectBookmarkPath:(NSString *)path;
+/// YES once a strategy has actually been probed/connected
+/// (gStrategyInUse >= 0). Cold-start direct attempts pin
+/// strategy 0 without probing the rest (Gemini R1 P1-3).
++ (BOOL)hasProbedStrategy;
+/// Direct variant for callers that early-return on transient
+/// failure instead of falling back to acquirePath: a
+/// known-strategy Connect/Timeout arms the 60s backoff and
+/// drops the stuck connection, like acquirePath does.
++ (int64_t)acquireDirectBookmarkPath:(NSString *)path
+    armBackoffOnTransientFailure:(BOOL)armBackoff;
 + (int64_t)acquirePath:(NSString *)path
                  route:(NSString *_Nullable *_Nullable)route
                 detail:(NSDictionary<NSString *, id> *_Nullable *_Nullable)detail;
