@@ -648,6 +648,87 @@ static NSString *GXHDTokenClass(NSData *token) {
 
 static NSArray<NSDictionary *> *gCarrierCandidates;
 static NSInteger gCarrierState;   // 0 untried, 1 ready, 2 failed
+/// Learned carrier scores keyed "provider|anchor" (0.3.9).
+/// Device log 2026-12-28: the container-root carrier was
+/// refused EPERM on every one of 419 container acquires and
+/// the Documents carrier then succeeded — 419 wasted daemon
+/// round-trips per scan. Success promotes, a daemon refusal
+/// demotes, discard/transient are neutral. Process-lifetime
+/// only; reset clears it with the candidates.
+static NSMutableDictionary<NSString *, NSNumber *> *gCarrierScores;
+/// Bumped by every reset. The success writeback runs after
+/// the acquire lock is released (consume + access checks),
+/// so a reset AND a fresh carrier rebuild can both land
+/// before it; `gCarrierState == 1` alone then resurrects
+/// the old route's score into the new table (gate stage 4).
+static NSUInteger gCarrierGeneration;
+
+static NSString *GXHDCarrierScoreKey(NSString *provider, NSString *anchor) {
+    return [NSString stringWithFormat:@"%@|%@", provider ?: @"", anchor ?: @""];
+}
+
+/// Caller must hold GXHDLock.
+static void GXHDRecordCarrierOutcomeLocked(NSString *provider, NSString *anchor,
+                                           GXCarrierOutcome outcome) {
+    if (!anchor.length) return;
+    // Neutral outcomes change no score; recording them
+    // anyway minted a 0-score entry that made the learned
+    // table look populated (and diagnostics claim learning
+    // happened) after discard-only acquires.
+    if (outcome == GXCarrierOutcomeDiscarded
+        || outcome == GXCarrierOutcomeTransient) return;
+    if (!gCarrierScores) gCarrierScores = [NSMutableDictionary dictionary];
+    NSString *key = GXHDCarrierScoreKey(provider, anchor);
+    NSInteger score = [GXHotd0gAccess updatedCarrierScore:gCarrierScores[key].integerValue
+                                      afterOutcome:outcome];
+    gCarrierScores[key] = @(score);
+}
+
+/// Candidates reordered by learned score for this provider.
+/// Caller must hold GXHDLock.
+static NSArray<NSDictionary *> *GXHDOrderedCarriersLocked(NSString *provider) {
+    if (!gCarrierScores.count) return gCarrierCandidates;
+    NSMutableDictionary<NSString *, NSNumber *> *scores =
+        [NSMutableDictionary dictionary];
+    for (NSDictionary *cand in gCarrierCandidates) {
+        NSString *anchor = cand[@"anchor"];
+        NSNumber *score = gCarrierScores[GXHDCarrierScoreKey(provider, anchor)];
+        if (score) scores[anchor] = score;
+    }
+    if (!scores.count) return gCarrierCandidates;
+    // Stable index sort by score. Matching back by anchor
+    // string + containsObject (value equality) dropped a
+    // duplicate-anchor candidate whose dictionary compared
+    // equal to its twin, the count check then fell back to
+    // the unlearned order and carrier learning silently
+    // never applied (agy 0.3.9 P3).
+    NSMutableArray<NSNumber *> *indices =
+        [NSMutableArray arrayWithCapacity:gCarrierCandidates.count];
+    for (NSUInteger i = 0; i < gCarrierCandidates.count; i++) {
+        [indices addObject:@(i)];
+    }
+    [indices sortUsingComparator:^NSComparisonResult(
+        NSNumber *a, NSNumber *b) {
+        NSInteger scoreA = scores[
+            gCarrierCandidates[a.unsignedIntegerValue][@"anchor"]]
+            .integerValue;
+        NSInteger scoreB = scores[
+            gCarrierCandidates[b.unsignedIntegerValue][@"anchor"]]
+            .integerValue;
+        if (scoreA != scoreB) {
+            return scoreA > scoreB
+                ? NSOrderedAscending : NSOrderedDescending;
+        }
+        return [a compare:b];
+    }];
+    NSMutableArray<NSDictionary *> *result =
+        [NSMutableArray arrayWithCapacity:indices.count];
+    for (NSNumber *index in indices) {
+        [result addObject:
+            gCarrierCandidates[index.unsignedIntegerValue]];
+    }
+    return result;
+}
 
 /// Placeholder for the HMAC prefix hotd0g proves the resolving path never validates.
 static NSString *const GXHDSyntheticBlob = @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -721,6 +802,15 @@ static BOOL GXHDCarriersLocked(void) {
     }
 
     for (NSString *anchor in anchors) {
+        // The bootstrapped CloudDocs candidate above is the
+        // same anchor the anchors list leads with; adding it
+        // twice minted a duplicate carrier.
+        if ([anchor isEqualToString:cloudPath]
+            && candidates.count
+            && [candidates.firstObject[@"anchor"]
+                isEqualToString:cloudPath]) {
+            continue;
+        }
         NSError *error = nil;
         NSData *bookmark = [[NSURL fileURLWithPath:anchor] bookmarkDataWithOptions:0
                                                 includingResourceValuesForKeys:nil
@@ -856,6 +946,8 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     gConnectionError = nil;
     gCarrierState = 0;
     gCarrierCandidates = nil;
+    gCarrierScores = nil;
+    gCarrierGeneration++;
     gInodeMap = nil;
     gInodeMisses = nil;
     gLastGrant = nil;
@@ -878,6 +970,8 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     gConnectionError = nil;
     gCarrierState = 0;
     gCarrierCandidates = nil;
+    gCarrierScores = nil;
+    gCarrierGeneration++;
     gInodeMap = nil;
     gInodeMisses = nil;
     gLastGrant = nil;
@@ -1002,6 +1096,7 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
         [lock unlock];
         return GXHotd0gErrorCarrier;
     }
+    NSUInteger carrierGeneration = gCarrierGeneration;
 
     static dispatch_once_t transportOnce;
     dispatch_once(&transportOnce, ^{
@@ -1051,7 +1146,7 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
             failureCode = GXHotd0gErrorConnect;
             continue;
         }
-        for (NSDictionary *candidate in gCarrierCandidates) {
+        for (NSDictionary *candidate in GXHDOrderedCarriersLocked(provider)) {
             if (OSMSystemAccessDeadlineExceeded()) break;
             // The Photos traversal and LocalStorage both want an empty domain:
             // fp:/<blob>/<provider>//<item> (the empty component still needs its slash).
@@ -1110,6 +1205,11 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
                 failureCode = GXHotd0gErrorRefused;
                 // Daemon answered and refused this carrier;
                 // remaining carriers may still succeed.
+                // Demote it for this provider so the next
+                // acquire tries a proven carrier first.
+                GXHDRecordCarrierOutcomeLocked(
+                    provider, candidate[@"anchor"],
+                    GXCarrierOutcomeRefused);
                 sawRefused = YES;
                 strategySawRefused = YES;
                 continue;
@@ -1126,6 +1226,12 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
                 failure = [NSString stringWithFormat:@"token resolved to %@",
                            candidateCanonical.length ? candidateCanonical : @"?"];
                 failureCode = GXHotd0gErrorRefused;
+                // Discard is NOT success (token resolved to
+                // the carrier itself, e.g. .GlobalPreferences
+                // via Caches): neutral score, never promoted.
+                GXHDRecordCarrierOutcomeLocked(
+                    provider, candidate[@"anchor"],
+                    GXCarrierOutcomeDiscarded);
                 sawRefused = YES;
                 strategySawRefused = YES;
                 continue;
@@ -1235,12 +1341,26 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
                                @"resolved": resolvedCanonical ?: @"", @"readable": @(readable),
                                @"writable": @(writable), @"reachable": @(reachable),
                                @"matches": @(matches)};
-    NSLock *snapshotLock = GXHDLock();
-    [snapshotLock lock];
-    gLastGrant = [NSMutableDictionary dictionaryWithDictionary:snapshot];
-    [snapshotLock unlock];
+    // One lock for score + last-grant writeback: two
+    // separate lockings let a reset land between them and
+    // resurrect the old route's score into the cleared
+    // table. The generation check also drops the writeback
+    // when a reset and a fresh carrier rebuild both landed
+    // while this acquire was consuming (state is ready
+    // again, but it is a different table; gate stage 4).
+    NSLock *writeLock = GXHDLock();
+    [writeLock lock];
+    if (gCarrierState == 1
+        && gCarrierGeneration == carrierGeneration) {
+        if (handle >= 0 && matches) {
+            GXHDRecordCarrierOutcomeLocked(
+                provider, carrierUsed, GXCarrierOutcomeSuccess);
+        }
+        gLastGrant = [NSMutableDictionary dictionaryWithDictionary:snapshot];
+    }
+    [writeLock unlock];
 
-    if (detail) *detail = gLastGrant;
+    if (detail) *detail = snapshot;
     if (handle < 0) return discarded ? GXHotd0gErrorRefused : GXHotd0gErrorConsume;
     return handle;
 }
@@ -1396,6 +1516,35 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
     }
 }
 
++ (NSArray<NSString *> *)orderedCarrierAnchors:(NSArray<NSString *> *)anchors
+                                        scores:(NSDictionary<NSString *, NSNumber *> *)scores {
+    // Stable insertion by score: equal scores keep the
+    // original preference order.
+    NSMutableArray<NSString *> *ordered = [NSMutableArray array];
+    for (NSString *anchor in anchors) {
+        NSInteger score = scores[anchor].integerValue;
+        NSUInteger index = ordered.count;
+        for (NSUInteger i = 0; i < ordered.count; i++) {
+            if (scores[ordered[i]].integerValue < score) {
+                index = i;
+                break;
+            }
+        }
+        [ordered insertObject:anchor atIndex:index];
+    }
+    return ordered;
+}
+
++ (NSInteger)updatedCarrierScore:(NSInteger)score afterOutcome:(GXCarrierOutcome)outcome {
+    switch (outcome) {
+        case GXCarrierOutcomeSuccess: return MIN(score + 3, 30);
+        case GXCarrierOutcomeRefused: return MAX(score - 2, -30);
+        case GXCarrierOutcomeDiscarded:
+        case GXCarrierOutcomeTransient:
+            return score;
+    }
+}
+
 + (NSDictionary<NSString *, id> *)diagnostics {
     NSLock *lock = GXHDLock();
     [lock lock];
@@ -1408,8 +1557,14 @@ static NSNumber *GXHDInodeForPath(NSString *path) {
         @"completionArity": @(gCompletionArity),
         @"carrier": @(gCarrierState == 1),
         @"carrierAnchors": @(gCarrierCandidates.count),
+        // Copies: the live mutable dictionaries are mutated
+        // in place under the lock by later acquires, and a
+        // caller enumerating the returned state after unlock
+        // would race that mutation.
+        @"carrierScores": gCarrierScores
+            ? [gCarrierScores copy] : @{},
         @"realBlobCarrier": @([gCarrierCandidates.firstObject[@"realBlob"] boolValue]),
-        @"lastGrant": gLastGrant ?: @{},
+        @"lastGrant": gLastGrant ? [gLastGrant copy] : @{},
     };
     [lock unlock];
     return state;

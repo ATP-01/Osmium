@@ -39,6 +39,9 @@ public struct FileLocationsView: View {
                     titleKey: "files.locations.section.sandbox",
                     locations: model.locations.filter { !$0.access.isPrivileged }
                 )
+                if model.isProbing, let progress = model.probeProgress {
+                    probeProgressRow(progress)
+                }
                 locationSection(
                     titleKey: "files.locations.section.privileged",
                     locations: model.locations.filter { $0.access.isPrivileged }
@@ -220,6 +223,51 @@ public struct FileLocationsView: View {
         }
     }
 
+
+    private func probeProgressRow(_ progress: ProbeProgress) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                if progress.waitingForTurn {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("files.locations.probe.waiting")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    // No current title yet (first frame / empty
+                    // list): plain probing text, never a
+                    // trailing empty colon.
+                    Text(progress.currentTitle.map {
+                        String(
+                            format: NSLocalizedString(
+                                "files.locations.probe.progress_format",
+                                comment: ""),
+                            $0)
+                    } ?? NSLocalizedString(
+                        "files.locations.probe.probing",
+                        comment: ""))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Text("\(progress.completed) / \(progress.total)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if !progress.waitingForTurn, progress.total > 0 {
+                ProgressView(
+                    value: Double(progress.completed),
+                    total: Double(progress.total))
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .accessibilityIdentifier("files.locations.probeProgress")
+    }
 
     @ViewBuilder
     private func locationSection(titleKey: String, locations: [FileLocation]) -> some View {

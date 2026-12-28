@@ -187,7 +187,8 @@ public final class CacheScanner: Sendable {
         crashLogPaths: [String] = [],
         exclusions: CacheExclusionPolicy = CacheExclusionPolicy(),
         minimumDisplayBytes: UInt64 = 0,
-        cancellation: AppCancellationToken? = nil
+        cancellation: AppCancellationToken? = nil,
+        onProgress: CacheProgressCallback? = nil
     ) -> CacheScanReport {
         let scannedAt = Date()
         var effectiveExclusions = exclusions
@@ -208,12 +209,25 @@ public final class CacheScanner: Sendable {
         // replay from cache / return a fake zero) over it.
         var invalidCustomTargets = false
 
-        for instance in Self.deduplicatedInstances(instances) {
+        let deduplicated = Self.deduplicatedInstances(instances)
+        let measureTotal = deduplicated.filter {
+            !$0.isGroupContainer
+        }.count
+        var measuredBytes: UInt64 = 0
+        onProgress?(CacheOperationProgress(
+            stage: .measuringCaches,
+            completed: 0, total: measureTotal, bytesSoFar: 0))
+        for instance in deduplicated {
             if cancellation?.isCancelled == true {
                 cancelled = true
                 break
             }
             if instance.isGroupContainer { continue }
+            onProgress?(CacheOperationProgress(
+                stage: .measuringCaches,
+                completed: checkedContainers, total: measureTotal,
+                currentLabel: instance.displayName,
+                bytesSoFar: measuredBytes))
             checkedContainers += 1
 
             let containerPath = AppPathSafety.canonicalPath(instance.dataContainerPath)
@@ -313,6 +327,18 @@ public final class CacheScanner: Sendable {
 
             let totalBytes = cacheMeasure.allocatedBytes &+ tempMeasure.allocatedBytes
             let totalLogical = cacheMeasure.logicalBytes &+ tempMeasure.logicalBytes
+            // Same caliber as the report's reclaimable
+            // allocated total the UI shows at the end:
+            // allocated bytes of rows that will actually be
+            // listed. max(allocated, logical) over every
+            // measured container (incl. below-threshold
+            // ones) could exceed the final total (gate
+            // stage 2).
+            if !limited && !isExcluded,
+               max(totalBytes, totalLogical)
+                   >= minimumDisplayBytes {
+                measuredBytes &+= totalBytes
+            }
             if max(totalBytes, totalLogical) >= minimumDisplayBytes || limited || isExcluded {
                 // A replaced container's targets are not this
                 // instance's snapshots (stage 28, as FD).
@@ -488,8 +514,16 @@ public final class CacheScanner: Sendable {
             if cancelled { break }
         }
 
+        if !cancelled {
+            onProgress?(CacheOperationProgress(
+                stage: .measuringCaches,
+                completed: checkedContainers, total: measureTotal,
+                bytesSoFar: measuredBytes))
+        }
         // Optional crash log directories
         if !cancelled && !crashLogPaths.isEmpty {
+            onProgress?(CacheOperationProgress(
+                stage: .scanningCrashLogs))
             var crashLogical: UInt64 = 0
             var crashAllocated: UInt64 = 0
             var crashDups = 0
@@ -597,6 +631,9 @@ public final class CacheScanner: Sendable {
             completed: !cancelled && limitedContainers == 0
                 && !invalidCustomTargets,
             cancelled: cancelled,
+            // Limited rows are enumerated; only invalid
+            // custom targets went entirely unscanned.
+            hasUnscannedScope: invalidCustomTargets,
             notes: notes,
             scannedAt: scannedAt
         )
@@ -694,7 +731,8 @@ public final class CacheScanner: Sendable {
         // directory (identity matching) purged it unchecked.
         allowedCrashLogPaths: [String] = [],
         cancellation: AppCancellationToken? = nil,
-        scannedAt: Date? = nil
+        scannedAt: Date? = nil,
+        onProgress: CacheProgressCallback? = nil
     ) -> CacheCleanResult {
         var effectiveExclusions = exclusions
         effectiveExclusions.protectedPathPrefixes.formUnion(protectedSystemPrefixes)
@@ -719,12 +757,19 @@ public final class CacheScanner: Sendable {
         let partition = Self.partitionCovered(
             entries, activeCustomTargets: activeCustomTargets,
             eligibleCoverIndices: eligibleCoverIndices)
+        var coveredCounts: [String: Int] = [:]
+        for covered in partition.covered {
+            coveredCounts[covered.coverID, default: 0] += 1
+        }
         let first = cleanDeduplicated(
             entries: partition.kept,
             effectiveExclusions: effectiveExclusions,
             activeCustomTargets: activeCustomTargets,
             allowedCrashLogPaths: allowedCrashLogPaths,
-            cancellation: cancellation, scannedAt: scannedAt)
+            cancellation: cancellation, scannedAt: scannedAt,
+            onProgress: onProgress,
+            progressTotal: entries.count,
+            coveredCounts: coveredCounts)
         // Stage 19: eligibility was proven before the round, not
         // at the cover's turn. A cover that then failed or was
         // skipped never cleaned the row it covered, so that row
@@ -740,11 +785,39 @@ public final class CacheScanner: Sendable {
             .filter { !first.cleanedEntryIDs.contains($0.coverID) }
             .map(\.entry)
         if retry.isEmpty { return first }
+        // Retry rows were not counted under their failed
+        // covers (see cleanDeduplicated), so offset this
+        // pass by the rows already decided and add its
+        // deleted bytes to the first pass's: one monotonic
+        // bar reaching entries.count only when the retry
+        // actually finishes (gate stage 2).
+        let retryProgress: CacheProgressCallback?
+        if let onProgress {
+            let baseCompleted = entries.count - retry.count
+            let baseBytes = first.deletedAllocatedBytes
+            let retryTotal = retry.count
+            let total = entries.count
+            retryProgress = { progress in
+                onProgress(CacheOperationProgress(
+                    stage: progress.stage,
+                    completed: progress.completed.map {
+                        min(baseCompleted
+                            + min($0, retryTotal), total)
+                    },
+                    total: total,
+                    currentLabel: progress.currentLabel,
+                    bytesSoFar: progress.bytesSoFar
+                        .map { baseBytes &+ $0 }))
+            }
+        } else {
+            retryProgress = nil
+        }
         let second = clean(
             entries: retry, exclusions: exclusions,
             activeCustomTargets: activeCustomTargets,
             allowedCrashLogPaths: allowedCrashLogPaths,
-            cancellation: cancellation, scannedAt: scannedAt)
+            cancellation: cancellation, scannedAt: scannedAt,
+            onProgress: retryProgress)
         return CacheCleanResult(
             deletedLogicalBytes: first.deletedLogicalBytes
                 &+ second.deletedLogicalBytes,
@@ -773,7 +846,10 @@ public final class CacheScanner: Sendable {
         activeCustomTargets: [CacheCustomTarget],
         allowedCrashLogPaths: [String],
         cancellation: AppCancellationToken?,
-        scannedAt: Date?
+        scannedAt: Date?,
+        onProgress: CacheProgressCallback? = nil,
+        progressTotal: Int = 0,
+        coveredCounts: [String: Int] = [:]
     ) -> CacheCleanResult {
         var deletedLogical: UInt64 = 0
         var deletedAllocated: UInt64 = 0
@@ -785,10 +861,38 @@ public final class CacheScanner: Sendable {
         var remainingByEntry: [String: UInt64] = [:]
         var cancelled = cancellation?.isCancelled == true
 
-        for entry in deduplicated {
+        // Covered rows removed by partition are not separate
+        // work, but they are part of the selected total:
+        // each cover counts its covered rows once it has
+        // actually cleaned, so completed reaches
+        // progressTotal instead of stalling at kept.count
+        // (agy 0.3.9 P2) — but a cover that fails or is
+        // skipped leaves its covered rows for the recursive
+        // retry, and counting them here showed 100% while
+        // that retry was still deleting (gate stage 2).
+        // The retry reports offset by the rows this pass
+        // decided, so the bar never goes backwards.
+        var coveredCounted = 0
+        onProgress?(CacheOperationProgress(
+            stage: .cleaningEntries,
+            completed: 0, total: progressTotal, bytesSoFar: 0))
+        for (entryIndex, entry) in deduplicated.enumerated() {
             if cancellation?.isCancelled == true {
                 cancelled = true
                 break
+            }
+            onProgress?(CacheOperationProgress(
+                stage: .cleaningEntries,
+                completed: min(
+                    entryIndex + coveredCounted,
+                    progressTotal),
+                total: progressTotal,
+                currentLabel: entry.displayName,
+                bytesSoFar: deletedAllocated))
+            defer {
+                if cleanedEntryIDs.contains(entry.id) {
+                    coveredCounted += coveredCounts[entry.id] ?? 0
+                }
             }
 
             // 1. Ironclad exclusion check (checked AGAIN right before deleting, catching late exclusions!).
@@ -995,6 +1099,15 @@ public final class CacheScanner: Sendable {
                 cleanedEntryIDs.append(entry.id)
             }
             if cancelled { break }
+        }
+        if !cancelled {
+            onProgress?(CacheOperationProgress(
+                stage: .cleaningEntries,
+                completed: min(
+                    deduplicated.count + coveredCounted,
+                    progressTotal),
+                total: progressTotal,
+                bytesSoFar: deletedAllocated))
         }
 
         return CacheCleanResult(

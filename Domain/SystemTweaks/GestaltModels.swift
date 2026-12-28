@@ -215,12 +215,24 @@ public struct CachedBooleanChange: Identifiable, Sendable, Equatable, Hashable {
 
 public struct DeviceEnvironment: Sendable, Equatable, Hashable {
     public let osMajor: Int
+    /// Minor OS version (27.3 -> 3); compatibility rules that
+    /// turn on a point release need it, major-only callers
+    /// keep the default.
+    public let osMinor: Int
     public let iPhoneMajor: Int?
+    /// Exact model identifier ("iPhone14,2" = 13 Pro); empty
+    /// when the caller only knows the family.
+    public let machineIdentifier: String
     public let isUnsandboxed: Bool
 
-    public init(osMajor: Int, iPhoneMajor: Int?, isUnsandboxed: Bool = false) {
+    public init(
+        osMajor: Int, iPhoneMajor: Int?, isUnsandboxed: Bool = false,
+        osMinor: Int = 0, machineIdentifier: String = ""
+    ) {
         self.osMajor = osMajor
+        self.osMinor = osMinor
         self.iPhoneMajor = iPhoneMajor
+        self.machineIdentifier = machineIdentifier
         self.isUnsandboxed = isUnsandboxed
     }
 
@@ -246,18 +258,26 @@ public struct DeviceEnvironment: Sendable, Equatable, Hashable {
         return Int(digits)
     }
 
-    public static var current: DeviceEnvironment {
+    /// Machine identifier and OS version cannot change
+    /// inside a process; cache instead of an uname syscall
+    /// per capability row render.
+    private static let cachedCurrent: DeviceEnvironment = {
         var sys = utsname()
         uname(&sys)
         let machine = withUnsafePointer(to: &sys.machine) {
             $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
         }
+        let version = ProcessInfo.processInfo.operatingSystemVersion
         return DeviceEnvironment(
-            osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+            osMajor: version.majorVersion,
             iPhoneMajor: parseIPhoneMajor(machineIdentifier: machine),
-            isUnsandboxed: false
+            isUnsandboxed: false,
+            osMinor: version.minorVersion,
+            machineIdentifier: machine
         )
-    }
+    }()
+
+    public static var current: DeviceEnvironment { cachedCurrent }
 }
 
 public enum CapabilityCategory: String, CaseIterable, Identifiable, Codable, Sendable, Hashable {

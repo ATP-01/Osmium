@@ -214,7 +214,8 @@ final class FileLocationsTests: XCTestCase {
             privilegedPaths.contains("/private/var/mobile/Containers/Data/Application")
         )
         XCTAssertTrue(privilegedPaths.contains("/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"))
-        XCTAssertTrue(privilegedPaths.contains("/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles"))
+        // 0.3.9 (Yuhao): configuration profiles entry removed.
+        XCTAssertFalse(privilegedPaths.contains("/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles"))
         XCTAssertFalse(privilegedPaths.contains("/private/var/containers/Shared/SystemGroup"))
         XCTAssertTrue(privilegedPaths.contains("/private/var/mobile/Library/Passes/Cards"))
         for path in privilegedPaths {
@@ -222,20 +223,14 @@ final class FileLocationsTests: XCTestCase {
         }
         // No App Group row is invented when the container does not resolve.
         XCTAssertFalse(locations.contains { $0.id == "own-app-group" })
-        // 0.3.7: configuration profiles grant the leaf
-        // ConfigurationProfiles directory (the Library-level
-        // acquire was refused -5 on device).
-        let profiles = try XCTUnwrap(locations.first {
+        XCTAssertFalse(locations.contains {
             $0.id == "configuration-profiles-container"
         })
-        XCTAssertEqual(
-            profiles.openPath,
-            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles")
     }
 
     /// 0.3.7 (Yuhao + audit G2/A4): privileged acquired+listed
-    /// locations show green assumed-writable, except
-    /// configuration profiles; a real unconfirmed write
+    /// locations show green assumed-writable; a real
+    /// unconfirmed write
     /// (unverified) stays grey, denied stays plain readable.
     func testWriteStateBadgePolicy() {
         XCTAssertEqual(
@@ -469,7 +464,7 @@ final class FileLocationsTests: XCTestCase {
         else {
             return XCTFail("expected unavailable probe")
         }
-        XCTAssertEqual(message, SystemAccessError.permissionDenied.localizedDescription)
+        XCTAssertTrue(message.lowercased().contains("denied access"), message)
         // Documents stays available: the sandbox is not the privileged route.
         guard case .available = deniedModel.probes["documents"] ?? .notProbed else {
             return XCTFail("expected Documents to remain available")
@@ -560,7 +555,7 @@ final class FileLocationsTests: XCTestCase {
         guard case .notGranted(let message) = denied.state else {
             return XCTFail("expected notGranted, got \(denied.state)")
         }
-        XCTAssertEqual(message, SystemAccessError.permissionDenied.localizedDescription)
+        XCTAssertTrue(message.lowercased().contains("denied access"), message)
         XCTAssertEqual(denied.lastLogLine, "[hotd0g] probe line")
 
         // Mixed results are partial, not a binary not-granted verdict.
@@ -1076,17 +1071,16 @@ final class FileLocationsTests: XCTestCase {
         // the refused SystemGroup/Bundle roots never are, and the
         // installed-apps CSStore scan runs on open only.
         XCTAssertNotNil(model.probes["mobilegestalt-container"])
-        // 0.3.8: profiles probe on open only, never automatic.
-        XCTAssertEqual(model.probes["configuration-profiles-container"],
-                       .notProbed)
-        XCTAssertTrue(FileLocationsModel.onDemandProbeIDs
+        // 0.3.9: profiles entry removed entirely.
+        XCTAssertNil(model.probes["configuration-profiles-container"])
+        XCTAssertFalse(FileLocationsModel.onDemandProbeIDs
             .contains("configuration-profiles-container"))
         XCTAssertEqual(model.probes["installed-apps"], .notProbed)
         let acquisitions = await spy.acquisitions
         XCTAssertFalse(acquisitions.contains {
             $0.contains("Shared/SystemGroup\"") || $0.contains("Bundle/Application\"")
                 || $0.contains("configurationprofiles")
-        }, "structural roots/profiles must not be probed: \(acquisitions)")
+        }, "structural roots must not be probed: \(acquisitions)")
         let firstCount = await spy.acquisitionCount()
         await model.probeAll()
         let cachedCount = await spy.acquisitionCount()
@@ -1100,21 +1094,22 @@ final class FileLocationsTests: XCTestCase {
     /// on-demand verdict over the cached .notProbed.
     func testMergeCachedProbesPreservesOnDemandVerdict() {
         let cached: [String: FileLocationProbe] = [
-            "configuration-profiles-container": .notProbed,
             "installed-apps": .notProbed,
             "springboard": .unavailable(message: "cached")
         ]
         let current: [String: FileLocationProbe] = [
-            "configuration-profiles-container":
-                .unavailable(message: "manual"),
+            "installed-apps": .unavailable(message: "manual"),
             "springboard": .partial(message: "stale")
         ]
         let merged = FileLocationsModel.mergeCachedProbes(
             cached, preserving: current)
         XCTAssertEqual(
-            merged["configuration-profiles-container"],
+            merged["installed-apps"],
             .unavailable(message: "manual"))
-        XCTAssertEqual(merged["installed-apps"], .notProbed)
+        // No manual verdict: the cached .notProbed stands.
+        let untouched = FileLocationsModel.mergeCachedProbes(
+            cached, preserving: [:])
+        XCTAssertEqual(untouched["installed-apps"], .notProbed)
         XCTAssertEqual(
             merged["springboard"], .unavailable(message: "cached"))
     }

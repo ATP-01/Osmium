@@ -55,11 +55,23 @@ enum GestaltActivation {
 
 struct MobileGestaltModuleView: View {
     let services: SystemTweakServices?
+    /// Resolved once per view, not per capability row.
+    private let environment = DeviceEnvironment.current
     @State private var editor: TweakEditor<GestaltDraft>
     @State private var query = ""
     @State private var importing = false
     @State private var local: PlistInspection?
     @State private var failureAlertPending = false
+    /// Compatibility reason behind a small red exclamation
+    /// mark (Yuhao 0.3.9): unsupported/unknown options stay
+    /// fully operable, no orange paragraph in the list.
+    @State private var compatibilityAlert: CompatibilityAlert?
+
+    private struct CompatibilityAlert: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
 
     init(services: SystemTweakServices?) {
         self.services = services
@@ -117,6 +129,16 @@ struct MobileGestaltModuleView: View {
                     editor.failure = tweakErrorText(error)
                 }
             }
+        }
+        .alert(
+            compatibilityAlert?.title ?? "",
+            isPresented: Binding(
+                get: { compatibilityAlert != nil },
+                set: { if !$0 { compatibilityAlert = nil } })
+        ) {
+            Button(tweakString("tweaks.done"), role: .cancel) {}
+        } message: {
+            Text(compatibilityAlert?.message ?? "")
         }
         .sheet(item: $local) { info in
             NavigationStack {
@@ -253,25 +275,64 @@ struct MobileGestaltModuleView: View {
                 if item.requiresEnableConfirmation { editor.draft.patch.confirmedInternalBuildEnable = false }
             }
         )
-        let currentValues = item.keys.map { field($0, doc) }.joined(separator: " / ")
-        Picker(selection: choice) {
-            ForEach(item.availableChoices) { value in
-                if value != .removeAdded || item.keys.allSatisfy({ editor.draft.snapshot?.originals[$0] == .absent }) {
-                    Text(choiceTitle(value)).tag(value)
+        let currentValues = item.id == "ipadApps"
+            ? ipadAppsCurrentValue(item, doc)
+            : item.keys.map { field($0, doc) }
+                .joined(separator: " / ")
+        let verdict = GestaltCompatibilityMatrix.verdict(
+            capabilityID: item.id,
+            environment: environment)
+        HStack(spacing: 8) {
+            Picker(selection: choice) {
+                ForEach(item.availableChoices) { value in
+                    if value != .removeAdded || item.keys.allSatisfy({ editor.draft.snapshot?.originals[$0] == .absent }) {
+                        Text(choiceTitle(value)).tag(value)
+                    }
+                }
+            } label: {
+                VStack(alignment: .leading) {
+                    Text(tweakTitles[item.id] ?? item.title)
+                    Text(tweakString(
+                        "tweaks.current_value", currentValues))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-        } label: {
-            VStack(alignment: .leading) {
-                Text(tweakTitles[item.id] ?? item.title)
-                Text(tweakString("tweaks.current_value", currentValues))
-                    .font(.caption).foregroundStyle(.secondary)
-                if item.caution {
-                    Text(item.id == "aod" ? tweakString("tweaks.gestalt.burn_in") : tweakString("tweaks.check_device_compatibility"))
-                        .font(.caption).foregroundStyle(StatusTone.warning.foregroundColor)
+            .accessibilityIdentifier("gestalt.\(item.id)")
+            // Small red exclamation only (Yuhao 0.3.9):
+            // unsupported and genuinely unknown options stay
+            // operable; tapping the mark explains why.
+            // Known-compatible options carry no mark at all.
+            if verdict.isUnsupported || verdict.isUnknown,
+               let noteKey = verdict.noteKey {
+                Button {
+                    var message = tweakString(noteKey)
+                    if item.id == "aod" {
+                        message += "\n"
+                            + tweakString("tweaks.gestalt.burn_in")
+                    }
+                    compatibilityAlert = CompatibilityAlert(
+                        title: tweakTitles[item.id] ?? item.title,
+                        message: message)
+                } label: {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(tweakString(
+                    "tweaks.gestalt.compatibility_reason"))
+                .accessibilityIdentifier(
+                    "gestalt.compat.\(item.id)")
             }
         }
-        .accessibilityIdentifier("gestalt.\(item.id)")
+        // Compatible-with-note (internal flags): grey caption,
+        // no red mark — the note must actually be visible,
+        // not a dead localization key.
+        if case .compatible(let noteKey?) = verdict {
+            Text(tweakString(noteKey))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
         if item.requiresEnableConfirmation && choice.wrappedValue == .enable {
             Toggle(tweakString("tweaks.gestalt.confirm_internal"), isOn: $editor.draft.patch.confirmedInternalBuildEnable)
         }
@@ -284,6 +345,36 @@ struct MobileGestaltModuleView: View {
         case .disable: tweakString("tweaks.restore_original")
         case .removeAdded: tweakString("tweaks.remove_added_keys")
         }
+    }
+
+    /// SupportedDeviceFamilies as people read it
+    /// ("iPhone" / "iPhone + iPad") instead of raw XML.
+    private func ipadAppsCurrentValue(
+        _ item: CapabilityDescriptor, _ doc: GestaltDocument
+    ) -> String {
+        guard let key = item.keys.first else {
+            return tweakString("tweaks.not_overridden")
+        }
+        let layout = try? MobileGestaltLayoutResolver.resolve(in: doc)
+        if let effective = doc.effectiveValue(for: key, using: layout) {
+            if let families = GestaltCompatibilityMatrix
+                .deviceFamiliesText(effective.value) {
+                return effective.isOverride
+                    ? tweakString("tweaks.override_value", families)
+                    : families
+            }
+            // Reuse the resolved layout/effective value
+            // instead of field() resolving the layout again.
+            return effective.isOverride
+                ? tweakString(
+                    "tweaks.override_value",
+                    effective.value.inspectionText)
+                : effective.value.inspectionText
+        }
+        if doc.extra[key] != nil {
+            return tweakString("tweaks.unable_to_decode")
+        }
+        return tweakString("tweaks.not_overridden")
     }
 
     private func field(_ key: String, _ doc: GestaltDocument) -> String {

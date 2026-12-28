@@ -1040,7 +1040,8 @@ public final class AppToolboxService: Sendable {
     public func scanCaches(
         session: AppAuthorizedSession,
         request: AppCacheScanRequest,
-        cancellation: AppCancellationToken? = nil
+        cancellation: AppCancellationToken? = nil,
+        onProgress: CacheProgressCallback? = nil
     ) async throws -> AppCacheScanOutcome {
         // Per-capability routing: each part of the scan uses the
         // strongest access actually granted, and the parts merge.
@@ -1075,7 +1076,8 @@ public final class AppToolboxService: Sendable {
                 roots: session.grant.roots,
                 displayNames: catalogDisplayNames(
                     deviceID: session.grant.roots.deviceID),
-                cancellation: cancellation)
+                cancellation: cancellation,
+                onProgress: onProgress)
             let instances = request.onlyInstanceIDs.map { only in
                 // Case-folded (stage 43): scoped IDs come from
                 // an earlier scan whose bundle/path spelling
@@ -1159,13 +1161,22 @@ public final class AppToolboxService: Sendable {
                     }
                 } ?? false
             var notes: [String] = []
-            if identityNoteCountFD > 0 {
-                notes.append(String(
-                    format: NSLocalizedString(
-                        "cleaner.note.containers_listed_identity_unreadable_format",
-                        comment: ""),
-                    Int64(enumeration.listedContainers),
-                    Int64(identityNoteCountFD)))
+            if identityNoteCountFD > 0,
+               scopedUnknownFD > 0
+                   || enumeration.identityUnreadable > 0 {
+                // One merged explanation (0.3.9): unknown rows
+                // already visible as limited entries and
+                // containers with no row at all are different
+                // sets; naming both counts separately stops
+                // "5 limited + 5 unreadable" reading as 10.
+                // Rows actually in this report: a scoped
+                // rescan lists only its named containers, so
+                // the enumeration-wide unidentified count
+                // would claim locked rows that are not here.
+                notes.append(Self.identityNote(
+                    listed: enumeration.listedContainers,
+                    unidentifiedRows: scopedUnknownFD,
+                    unreadableNoRow: enumeration.identityUnreadable))
             }
             notes += deniedNotes
             // Stage 34: the FD enumeration walks native
@@ -1208,7 +1219,8 @@ public final class AppToolboxService: Sendable {
                 instances: instances,
                 exclusions: exclusions,
                 minimumDisplayBytes: request.minimumDisplayBytes,
-                cancellation: cancellation)
+                cancellation: cancellation,
+                onProgress: onProgress)
             var customEntries: [CacheScanEntry] = []
             var customLimited = 0
             var customDuplicates = 0
@@ -1223,7 +1235,8 @@ public final class AppToolboxService: Sendable {
                         exclusions: exclusions,
                         noteUnmatchedTargets:
                             request.onlyInstanceIDs == nil,
-                        cancellation: cancellation)
+                        cancellation: cancellation,
+                        onProgress: onProgress)
                 customEntries = custom.entries
                 customLimited = custom.limitedCount
                 customDuplicates = custom.duplicates
@@ -1263,6 +1276,12 @@ public final class AppToolboxService: Sendable {
                     && identityRemainderFD == 0
                     && !guestsUnchecked,
                 cancelled: scanned.cancelled || customCancelled,
+                hasUnscannedScope: scanned.hasUnscannedScope
+                    || customIncomplete
+                    || !deniedNotes.isEmpty
+                    || crashLogsUnscannedNote != nil
+                    || identityRemainderFD > 0
+                    || guestsUnchecked,
                 notes: scanned.notes + notes
                     + (crashLogsUnscannedNote.map { [$0] } ?? []),
                 scannedAt: scanned.scannedAt)
@@ -1274,6 +1293,11 @@ public final class AppToolboxService: Sendable {
         // refused): plain-path scan for app/custom entries, but
         // crash logs still go through their FD lease when one was
         // granted instead of a plain path.
+        // Resolver walk is the listing stage; without this
+        // the UI kept claiming "acquiring authorization"
+        // for its whole duration (gate stage 2).
+        onProgress?(CacheOperationProgress(
+            stage: .listingContainers))
         let resolution = try session.resolver
             .resolveAllInstancesWithDiagnostics(
                 includeExtensions: false,
@@ -1293,7 +1317,8 @@ public final class AppToolboxService: Sendable {
                 ? session.grant.crashLogPaths : [],
             exclusions: exclusions,
             minimumDisplayBytes: request.minimumDisplayBytes,
-            cancellation: cancellation
+            cancellation: cancellation,
+            onProgress: onProgress
         )
         var entries = scanned.entries
         // Identity-unreadable containers the resolver omitted
@@ -1347,12 +1372,10 @@ public final class AppToolboxService: Sendable {
         var cancelled = scanned.cancelled
         var identityNotes: [String] = []
         if identityRemainderPlain > 0 {
-            identityNotes.append(String(
-                format: NSLocalizedString(
-                    "cleaner.note.containers_listed_identity_unreadable_format",
-                    comment: ""),
-                Int64(resolution.listedApplicationContainers),
-                Int64(identityRemainderPlain)))
+            identityNotes.append(Self.identityNote(
+                listed: resolution.listedApplicationContainers,
+                unidentifiedRows: 0,
+                unreadableNoRow: identityRemainderPlain))
         }
         if guestsUnreadable > 0 {
             identityNotes.append(NSLocalizedString(
@@ -1360,6 +1383,8 @@ public final class AppToolboxService: Sendable {
                 comment: ""))
         }
         if let crashLogLease, !cancelled {
+            onProgress?(CacheOperationProgress(
+                stage: .scanningCrashLogs))
             let outcome = await CacheScanner.crashLogEntryFD(
                 lease: crashLogLease, isLeaf: crashLogIsLeaf,
                 cancellation: cancellation)
@@ -1395,11 +1420,46 @@ public final class AppToolboxService: Sendable {
                 && deniedNotes.isEmpty
                 && unscannedNote == nil,
             cancelled: cancelled,
+            hasUnscannedScope: scanned.hasUnscannedScope
+                || identityRemainderPlain > 0
+                || guestsUnreadable > 0
+                || !deniedNotes.isEmpty
+                || unscannedNote != nil,
             notes: scanned.notes + deniedNotes + identityNotes
                 + (unscannedNote.map { [$0] } ?? []),
             scannedAt: scanned.scannedAt
         )
         return AppCacheScanOutcome(report: report, instances: instances)
+    }
+
+    /// Merged limited/identity explanation. Unknown-identity
+    /// containers appear as locked limited rows; containers
+    /// whose metadata could not be read at all have no row.
+    /// The two counts are named separately so they cannot be
+    /// misread as one set counted twice (device 0.3.8: 419
+    /// listed, 5 limited, 5 identity-unreadable — the same 5).
+    static func identityNote(
+        listed: Int, unidentifiedRows: Int, unreadableNoRow: Int
+    ) -> String {
+        if unreadableNoRow == 0 {
+            return String(
+                format: NSLocalizedString(
+                    "cleaner.note.identity_locked_rows_format",
+                    comment: ""),
+                Int64(listed), Int64(unidentifiedRows))
+        }
+        if unidentifiedRows == 0 {
+            return String(
+                format: NSLocalizedString(
+                    "cleaner.note.identity_no_row_format",
+                    comment: ""),
+                Int64(listed), Int64(unreadableNoRow))
+        }
+        return String(
+            format: NSLocalizedString(
+                "cleaner.note.identity_both_format", comment: ""),
+            Int64(listed), Int64(unidentifiedRows),
+            Int64(unreadableNoRow))
     }
 
     /// Why crash logs could not be scanned, as a report note:
@@ -1528,6 +1588,21 @@ public final class AppToolboxService: Sendable {
         return names
     }
 
+    /// Progress callback with each snapshot transformed.
+    /// `Optional.map` returning a `@Sendable` closure that
+    /// captures the wrapped callback does not typecheck
+    /// under Swift 6 (gate stage 2, verified with swiftc
+    /// 6.4.4 -swift-version 6); this shape does.
+    private static func remapProgress(
+        _ callback: CacheProgressCallback?,
+        _ transform: @escaping @Sendable (
+            CacheOperationProgress
+        ) -> CacheOperationProgress
+    ) -> CacheProgressCallback? {
+        guard let callback else { return nil }
+        return { callback(transform($0)) }
+    }
+
     /// Cleans the selected entries and immediately rescans; success is only reported from the rescan.
     /// A cancelled clean skips the rescan and returns its result
     /// with a cancelled rescan report: rescanning after cancel
@@ -1536,8 +1611,22 @@ public final class AppToolboxService: Sendable {
         session: AppAuthorizedSession,
         request: AppCacheCleanRequest,
         rescan: AppCacheScanRequest,
-        cancellation: AppCancellationToken? = nil
+        cancellation: AppCancellationToken? = nil,
+        onProgress: CacheProgressCallback? = nil
     ) async throws -> AppCacheCleanOutcome {
+        // Two real phases: deleting the selected entries,
+        // then the verification rescan. Each phase keeps its
+        // own counts; the step label stops the rescan's
+        // 0/N reading as the bar going backwards.
+        let cleanProgress = Self.remapProgress(onProgress) {
+            $0.withStep(index: 1, count: 2)
+        }
+        // Keep the rescan's real sub-stage counts
+        // (identify/measure); step 2/2 labels them as
+        // verification in the UI.
+        let rescanProgress = Self.remapProgress(onProgress) {
+            $0.withStep(index: 2, count: 2)
+        }
         var exclusions = request.exclusions
         exclusions.protectedPathPrefixes.formUnion(
             session.grant.protectedSystemPrefixes)
@@ -1558,7 +1647,8 @@ public final class AppToolboxService: Sendable {
                 exclusions: exclusions,
                 activeCustomTargets: activeCustomTargets,
                 cancellation: cancellation,
-                scannedAt: request.scannedAt)
+                scannedAt: request.scannedAt,
+                onProgress: cleanProgress)
         } else if let crashLogLease,
                   request.entries.contains(where: {
                       $0.kind == .crashLogs
@@ -1572,6 +1662,26 @@ public final class AppToolboxService: Sendable {
             let otherEntries = request.entries.filter {
                 $0.kind != .crashLogs
             }
+            // Split clean, one stage: both segments report
+            // against the combined total with the second
+            // segment offset by the first, or the bar runs
+            // 1/1 -> 0/N and deleted bytes reset to zero
+            // mid-stage (agy 0.3.9 P1).
+            let splitTotal = request.entries.count
+            let crashCount = crashEntries.count
+            let crashProgress = Self.remapProgress(cleanProgress) {
+                progress in
+                CacheOperationProgress(
+                    stage: progress.stage,
+                    stepIndex: progress.stepIndex,
+                    stepCount: progress.stepCount,
+                    completed: progress.completed.map {
+                        min($0, crashCount)
+                    },
+                    total: splitTotal,
+                    currentLabel: progress.currentLabel,
+                    bytesSoFar: progress.bytesSoFar)
+            }
             let crashResult = await session.cacheScanner.cleanFD(
                 appDataLease: nil,
                 crashLogLease: crashLogLease,
@@ -1580,10 +1690,29 @@ public final class AppToolboxService: Sendable {
                 exclusions: exclusions,
                 activeCustomTargets: activeCustomTargets,
                 cancellation: cancellation,
-                scannedAt: request.scannedAt)
+                scannedAt: request.scannedAt,
+                onProgress: otherEntries.isEmpty
+                    ? cleanProgress : crashProgress)
             if otherEntries.isEmpty || crashResult.cancelled {
                 result = crashResult
             } else {
+                let crashBytes = crashResult.deletedAllocatedBytes
+                let otherCount = otherEntries.count
+                let plainProgress = Self.remapProgress(
+                    cleanProgress
+                ) { progress in
+                    CacheOperationProgress(
+                        stage: progress.stage,
+                        stepIndex: progress.stepIndex,
+                        stepCount: progress.stepCount,
+                        completed: progress.completed.map {
+                            crashCount + min($0, otherCount)
+                        },
+                        total: splitTotal,
+                        currentLabel: progress.currentLabel,
+                        bytesSoFar: progress.bytesSoFar
+                            .map { crashBytes &+ $0 })
+                }
                 let plainResult = session.cacheScanner.clean(
                     entries: otherEntries,
                     exclusions: exclusions,
@@ -1591,7 +1720,8 @@ public final class AppToolboxService: Sendable {
                     allowedCrashLogPaths:
                         session.grant.crashLogPaths,
                     cancellation: cancellation,
-                    scannedAt: request.scannedAt
+                    scannedAt: request.scannedAt,
+                    onProgress: plainProgress
                 )
                 result = Self.mergeCleanResults(
                     crashResult, plainResult)
@@ -1607,7 +1737,8 @@ public final class AppToolboxService: Sendable {
                 // rejected, never purged by bare path.
                 allowedCrashLogPaths: session.grant.crashLogPaths,
                 cancellation: cancellation,
-                scannedAt: request.scannedAt
+                scannedAt: request.scannedAt,
+                onProgress: cleanProgress
             )
         }
         if result.cancelled || cancellation?.isCancelled == true {
@@ -1616,11 +1747,14 @@ public final class AppToolboxService: Sendable {
                 rescan: Self.cancelledRescanReport(
                     scannedAt: request.scannedAt))
         }
+        onProgress?(CacheOperationProgress(
+            stage: .verifyingRescan, stepIndex: 2, stepCount: 2))
         do {
             let outcome = try await scanCaches(
                 session: session,
                 request: rescan,
-                cancellation: cancellation
+                cancellation: cancellation,
+                onProgress: rescanProgress
             )
             return AppCacheCleanOutcome(
                 result: result, rescan: outcome.report)

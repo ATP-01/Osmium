@@ -700,19 +700,16 @@ public struct CleanerModuleView: View {
                     .accessibilityIdentifier("cleaner.crashLogsUnavailable")
                 }
                 if model.isScanning {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("cleaner.scanning")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button(role: .destructive) {
-                            model.cancelRunningWork()
-                        } label: {
-                            Text("cleaner.action.cancel")
-                        }
-                        .accessibilityIdentifier("cleaner.cancelScan")
+                    CacheProgressRow(
+                        progress: model.progress,
+                        isCancelling: model.isCancelling)
+                    Button(role: .destructive) {
+                        model.cancelRunningWork()
+                    } label: {
+                        Text("cleaner.action.cancel")
                     }
+                    .disabled(model.isCancelling)
+                    .accessibilityIdentifier("cleaner.cancelScan")
                 }
             }
 
@@ -737,9 +734,31 @@ public struct CleanerModuleView: View {
                             .font(.footnote)
                             .foregroundStyle(StatusTone.warning.foregroundColor)
                     } else if !report.completed {
-                        Text("cleaner.scan.incomplete")
-                            .font(.footnote)
-                            .foregroundStyle(StatusTone.warning.foregroundColor)
+                        // Ran to the end with locked limited
+                        // rows is not "scan interrupted": say
+                        // it finished and what was skipped.
+                        // Structured scope flag only — any
+                        // unscanned scope (root denied, lease
+                        // ended, crash logs/guests/identity
+                        // unchecked, invalid custom target)
+                        // must never read as finished, however
+                        // many limited rows also exist.
+                        if report.limitedContainers > 0,
+                           !report.hasUnscannedScope {
+                            Text(String(
+                                format: NSLocalizedString(
+                                    "cleaner.scan.completed_with_limited_format",
+                                    comment: ""),
+                                Int64(report.limitedContainers),
+                                Int64(report.cleanableEntryCount)))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("cleaner.scan.incomplete")
+                                .font(.footnote)
+                                .foregroundStyle(
+                                    StatusTone.warning.foregroundColor)
+                        }
                     }
                     ForEach(report.notes, id: \.self) { note in
                         Text(note).font(.caption).foregroundStyle(.secondary)
@@ -764,7 +783,11 @@ public struct CleanerModuleView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(model.entries) { entry in
+                    // Limited/unknown rows are locked and
+                    // grouped at the bottom (0.3.9): visible
+                    // and counted, but they no longer sit in
+                    // the selectable list sorted by size.
+                    ForEach(model.entries.filter { !$0.limited }) { entry in
                         CleanerEntryRow(
                             entry: entry,
                             isSelected: model.isSelected(entry)
@@ -772,6 +795,28 @@ public struct CleanerModuleView: View {
                             model.toggleSelection(entry)
                         }
                         .accessibilityIdentifier("cleaner.entry.\(entry.id)")
+                    }
+                    let limitedEntries = model.entries.filter(\.limited)
+                    if !limitedEntries.isEmpty {
+                        DisclosureGroup {
+                            ForEach(limitedEntries) { entry in
+                                CleanerEntryRow(
+                                    entry: entry,
+                                    isSelected: false
+                                ) {}
+                                .accessibilityIdentifier(
+                                    "cleaner.entry.\(entry.id)")
+                            }
+                        } label: {
+                            Text(String(
+                                format: NSLocalizedString(
+                                    "cleaner.section.limited_format",
+                                    comment: ""),
+                                Int64(limitedEntries.count)))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityIdentifier("cleaner.limitedGroup")
                     }
                 }
             }
@@ -841,13 +886,15 @@ public struct CleanerModuleView: View {
 
             if model.isApplying {
                 Section {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
+                    CacheProgressRow(
+                        progress: model.progress,
+                        isCancelling: model.isCancelling)
                     Button(role: .destructive) {
                         model.cancelRunningWork()
                     } label: {
                         Label("cleaner.action.cancel", systemImage: "stop.circle")
                     }
+                    .disabled(model.isCancelling)
                     .accessibilityIdentifier("cleaner.cancelApply")
                 }
             }
@@ -1041,5 +1088,110 @@ private extension CleanerViewModel.Outcome {
     var isFailure: Bool {
         if case .failure = self { return true }
         return false
+    }
+}
+
+
+/// Determinate bar only when the engine reported a real
+/// completed/total; indeterminate stages show a spinner and
+/// stage text, never a fabricated percentage (0.3.9).
+struct CacheProgressRow: View {
+    let progress: CacheOperationProgress?
+    let isCancelling: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                if progress?.isDeterminate != true {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(stageText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if let progress, progress.isDeterminate,
+                   let completed = progress.completed,
+                   let total = progress.total {
+                    Text("\(completed) / \(total)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let progress, progress.isDeterminate,
+               let completed = progress.completed,
+               let total = progress.total {
+                ProgressView(
+                    value: Double(completed), total: Double(total))
+                    // Stage switch resets the count; a new
+                    // identity stops the bar animating backwards.
+                    .id(progress.stage)
+            }
+            if let label = progress?.currentLabel, !label.isEmpty {
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            if let bytes = progress?.bytesSoFar, bytes > 0 {
+                Text(String(
+                    format: NSLocalizedString(
+                        progress?.stage == .cleaningEntries
+                            ? "cleaner.progress.deleted_format"
+                            : "cleaner.progress.reclaimable_format",
+                        comment: ""),
+                    AppSizeFormatter.text(bytes)))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .accessibilityIdentifier("cleaner.progress")
+    }
+
+    private var stageText: String {
+        if isCancelling {
+            if let progress, progress.isDeterminate,
+               let completed = progress.completed,
+               let total = progress.total {
+                return String(
+                    format: NSLocalizedString(
+                        "cleaner.progress.cancelling_format",
+                        comment: ""),
+                    Int64(completed), Int64(total))
+            }
+            return NSLocalizedString(
+                "cleaner.progress.cancelling", comment: "")
+        }
+        guard let progress else {
+            return NSLocalizedString("cleaner.scanning", comment: "")
+        }
+        let stageKey: String
+        switch progress.stage {
+        case .acquiringAuthorization:
+            stageKey = "cleaner.progress.acquiring"
+        case .listingContainers:
+            stageKey = "cleaner.progress.listing"
+        case .identifyingContainers:
+            stageKey = "cleaner.progress.identifying"
+        case .measuringCaches:
+            stageKey = "cleaner.progress.measuring"
+        case .scanningCustomTargets:
+            stageKey = "cleaner.progress.custom"
+        case .scanningCrashLogs:
+            stageKey = "cleaner.progress.crash_logs"
+        case .cleaningEntries:
+            stageKey = "cleaner.progress.cleaning"
+        case .verifyingRescan:
+            stageKey = "cleaner.progress.verifying"
+        }
+        let stage = NSLocalizedString(stageKey, comment: "")
+        if let step = progress.stepIndex,
+           let count = progress.stepCount {
+            return String(
+                format: NSLocalizedString(
+                    "cleaner.progress.step_format", comment: ""),
+                Int64(step), Int64(count), stage)
+        }
+        return stage
     }
 }
