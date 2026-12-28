@@ -253,8 +253,9 @@ public enum GestaltCompatibilityMatrix {
             // model. The risk is side effects, not
             // compatibility, so the note is grey and specific
             // (rendered as a caption by the module view).
-            return .compatible(
-                noteKey: "tweaks.gestalt.compat.internal_risk")
+            // Per-item subtitle in the module view instead
+            // of a repeated standalone note (0.3.10).
+            return .compatible(noteKey: nil)
         default:
             return .compatible(noteKey: nil)
         }

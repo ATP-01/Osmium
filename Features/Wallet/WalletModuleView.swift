@@ -253,7 +253,9 @@ struct WalletModuleView: View {
         switch card.replaceability {
         case .noReplaceableArtwork: return "没有可替换的卡面"
         case .realtimeMetalOnly: return "实时渲染，不支持静态卡面"
-        case .replaceableWithRealtimeWarning: return "实时渲染可能影响显示"
+        // Yuhao 0.3.10: no realtime-render line in list rows;
+        // falls through to refresh state.
+        case .replaceableWithRealtimeWarning: break
         case .replaceable: break
         }
         switch card.displayRefreshState {

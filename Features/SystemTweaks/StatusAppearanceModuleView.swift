@@ -78,7 +78,7 @@ private struct StatusPage: View {
     var body: some View {
         @Bindable var editor = editor
         TweakForm(editor: editor, read: load, commit: commit) {
-            Section(archive ? tweakString("tweaks.status_bar_archive_ios_27_or_later") : tweakString("tweaks.classic_status_bar")) {
+            Section {
                 if editor.draft.unknown {
                     Text(tweakString("tweaks.status.replace_warning"))
                         .foregroundStyle(StatusTone.warning.foregroundColor)
@@ -89,8 +89,6 @@ private struct StatusPage: View {
                     if editor.draft.remove && archive {
                         Text(tweakString("tweaks.status.removal_warning"))
                     }
-                } else {
-                    Text(tweakString("tweaks.status.absent"))
                 }
             }
             if !editor.draft.remove {
@@ -172,8 +170,6 @@ private struct StatusPage: View {
             .accessibilityIdentifier("status.export")
         } header: {
             Text(tweakString("tweaks.local_presets"))
-        } footer: {
-            Text(tweakString("tweaks.presets.instructions"))
         }
     }
 
@@ -336,13 +332,13 @@ private struct StatusFields: View {
         }
         if archive {
             Section(tweakString("tweaks.hidden_icons")) {
-                Toggle("VPN", isOn: $config.hideVPN)
-                Toggle(tweakString("tweaks.location"), isOn: $config.hideLocation)
-                Toggle(tweakString("tweaks.rotation_lock"), isOn: $config.hideRotationLock)
-                Toggle(tweakString("tweaks.alarm"), isOn: $config.hideAlarm)
-                Toggle(tweakString("tweaks.silent_mode"), isOn: $config.hideRingerSilence)
-                Toggle(tweakString("tweaks.focus"), isOn: $config.hideQuietMode)
-                Toggle(tweakString("tweaks.bluetooth"), isOn: $config.hideBluetooth)
+                Toggle(hideLabel("VPN"), isOn: $config.hideVPN)
+                Toggle(hideLabel(tweakString("tweaks.location")), isOn: $config.hideLocation)
+                Toggle(hideLabel(tweakString("tweaks.rotation_lock")), isOn: $config.hideRotationLock)
+                Toggle(hideLabel(tweakString("tweaks.alarm")), isOn: $config.hideAlarm)
+                Toggle(hideLabel(tweakString("tweaks.silent_mode")), isOn: $config.hideRingerSilence)
+                Toggle(hideLabel(tweakString("tweaks.focus")), isOn: $config.hideQuietMode)
+                Toggle(hideLabel(tweakString("tweaks.bluetooth")), isOn: $config.hideBluetooth)
             }
         }
     }
@@ -353,6 +349,10 @@ private struct StatusFields: View {
         case .satellite: tweakString("tweaks.satellite")
         default: type.label
         }
+    }
+
+    private func hideLabel(_ title: String) -> String {
+        String(format: tweakString("tweaks.hide_format"), title)
     }
 
     @ViewBuilder private func custom(_ title: String, id: String, _ enabled: Binding<Bool>, _ text: Binding<String>) -> some View {

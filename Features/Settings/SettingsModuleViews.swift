@@ -288,9 +288,7 @@ public struct ShortcutsShareModuleView: View {
                 }
             } header: {
                 Text("shortcuts.section.permissions")
-            } footer: {
-                Text("shortcuts.permissions_footer")
-            }
+        }
             .disabled(model.isApplying)
 
             Section("shortcuts.section.action_check") {
@@ -440,9 +438,7 @@ public struct ShortcutsShareModuleView: View {
                 }
             } header: {
                 Text("shortcuts.section.inbox")
-            } footer: {
-                Text("shortcuts.inbox.footer")
-            }
+        }
 
             Section("shortcuts.section.share_limits") {
                 LabeledContent("Plist", value: "≤ 16 MB")

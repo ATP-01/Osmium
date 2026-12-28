@@ -46,9 +46,6 @@ public struct FileLocationsView: View {
                     titleKey: "files.locations.section.privileged",
                     locations: model.locations.filter { $0.access.isPrivileged }
                 )
-                Text("files.locations.footer")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -172,9 +169,6 @@ public struct FileLocationsView: View {
                         Text("home.respring.title")
                             .font(.headline)
                             .foregroundStyle(.primary)
-                        Text("home.respring.subtitle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -336,8 +330,16 @@ public struct FileLocationsView: View {
 
     @ViewBuilder
     private func probeLine(for location: FileLocation) -> some View {
-        switch model.probes[location.id] ?? .notProbed {
-        case .notProbed where FileLocationsModel.onDemandProbeIDs.contains(location.id):
+        // Yuhao 0.3.10: installed-apps opens the data
+        // containers directly (LS list unavailable), so its
+        // badge mirrors that entry's real probe verdict —
+        // green 可读·可写 when proven, never faked.
+        let probe = location.id == "installed-apps"
+            ? (model.probes["app-data-containers"] ?? .notProbed)
+            : (model.probes[location.id] ?? .notProbed)
+        switch probe {
+        case .notProbed where location.id != "installed-apps"
+            && FileLocationsModel.onDemandProbeIDs.contains(location.id):
             badge("files.locations.probe.tap_to_scan", tone: .neutral)
         case .notProbed where model.isProbing:
             // Queued behind the banner round: probing, not idle.
@@ -381,7 +383,8 @@ public struct FileLocationsView: View {
             }
         case .partial(let message):
             VStack(alignment: .leading, spacing: 2) {
-                badge("files.locations.probe.partial", tone: .neutral)
+                // Yuhao 0.3.10: partial = granted, green like writable.
+                badge("files.locations.probe.partial", tone: .positive)
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -427,7 +430,18 @@ public struct FileLocationsView: View {
         case .documents:
             router.push(.fileDirectory(relativePath: ""), in: .home)
         case .installedApps:
-            router.push(.installedApps, in: .home)
+            // Yuhao 0.3.10: skip the empty LS list page;
+            // go straight to app data containers. The
+            // InstalledAppsView code stays for later.
+            router.push(
+                .privilegedDirectory(
+                    access: .privateDirectory(
+                        rootPath:
+                            "/private/var/mobile/Containers/Data/Application"),
+                    path:
+                        "/private/var/mobile/Containers/Data/Application",
+                    allowsAssumedWritable: true),
+                in: .home)
         case .privateDirectory, .passes, .appGroup, .systemGroup:
             router.push(
                 .privilegedDirectory(

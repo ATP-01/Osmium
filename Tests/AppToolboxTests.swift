@@ -1183,6 +1183,261 @@ final class CacheScannerFDTests: XCTestCase {
         await lease.close()
     }
 
+    /// Scan-side main-entry exclusion mirrors clean per
+    /// target: a protected prefix at a clean target
+    /// (`…/tmp`) or above it but below the container
+    /// (`…/Library`) excludes the entry at scan time in
+    /// both scanners — neither the container check nor
+    /// the strictly-under reverse check sees those, so
+    /// the row scanned selectable/reclaimable and only
+    /// failed at delete time. A protected path elsewhere
+    /// in the container excludes nothing.
+    @MainActor
+    func testScanMainEntryTargetPrefixExcludedPlainAndFD()
+        async throws
+    {
+        let (root, container, lease) = try makeFDfixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        await lease.scheduleExpiry()
+        try Data(repeating: 7, count: 4096).write(
+            to: container.appendingPathComponent(
+                "Library/Caches/blob.bin"))
+        try Data(repeating: 7, count: 4096).write(
+            to: container.appendingPathComponent(
+                "tmp/blob.bin"))
+        let roots = AppContainerRoots(
+            deviceID: "test", applicationDataRoot: root.path)
+        let enumeration = try await CacheScanner
+            .enumerateInstancesFD(
+                appDataLease: lease, roots: roots)
+        let instance = try XCTUnwrap(
+            enumeration.instances.first)
+
+        for suffix in ["/Library", "/tmp",
+                       "/Library/Caches/keep"] {
+            let policy = CacheExclusionPolicy(
+                protectedPathPrefixes: [container.path + suffix])
+            let fdReport = await CacheScanner().scanFD(
+                appDataLease: lease, instances: [instance],
+                exclusions: policy, minimumDisplayBytes: 0)
+            let fdEntry = try XCTUnwrap(fdReport.entries.first)
+            XCTAssertTrue(
+                fdEntry.excluded, "FD suffix \(suffix)")
+            XCTAssertFalse(fdEntry.selectedByDefault)
+            XCTAssertEqual(fdReport.excludedCount, 1)
+            XCTAssertEqual(fdReport.limitedContainers, 0)
+            XCTAssertTrue(fdReport.completed)
+            XCTAssertEqual(
+                fdReport.totalReclaimableAllocatedBytes, 0)
+
+            let plainReport = CacheScanner().scan(
+                instances: [instance], exclusions: policy)
+            let plainEntry = try XCTUnwrap(
+                plainReport.entries.first {
+                    $0.kind == .appCacheAndTemp
+                })
+            XCTAssertTrue(
+                plainEntry.excluded, "plain suffix \(suffix)")
+            XCTAssertFalse(plainEntry.selectedByDefault)
+            XCTAssertEqual(plainReport.excludedCount, 1)
+            XCTAssertEqual(plainReport.limitedContainers, 0)
+            XCTAssertTrue(plainReport.completed)
+            XCTAssertEqual(
+                plainReport.totalReclaimableAllocatedBytes, 0)
+        }
+
+        // Control: protected elsewhere in the container is
+        // not purged with Caches/tmp — no exclusion.
+        let control = CacheExclusionPolicy(
+            protectedPathPrefixes: [
+                container.path + "/Documents/keep"
+            ])
+        let fdControl = await CacheScanner().scanFD(
+            appDataLease: lease, instances: [instance],
+            exclusions: control, minimumDisplayBytes: 0)
+        let fdControlEntry = try XCTUnwrap(
+            fdControl.entries.first)
+        XCTAssertFalse(fdControlEntry.excluded)
+        XCTAssertTrue(fdControlEntry.selectedByDefault)
+        XCTAssertGreaterThan(
+            fdControl.totalReclaimableAllocatedBytes, 0)
+        let plainControl = CacheScanner().scan(
+            instances: [instance], exclusions: control)
+        let plainControlEntry = try XCTUnwrap(
+            plainControl.entries.first {
+                $0.kind == .appCacheAndTemp
+            })
+        XCTAssertFalse(plainControlEntry.excluded)
+        await lease.close()
+    }
+
+    /// FD crash scan carries the same protected check as
+    /// the plain crash scan and cleanFD: a protected
+    /// prefix at/above CrashReporter or inside it marks
+    /// the entry excluded (never selectable/reclaimable),
+    /// counts excluded, and does not poison `completed`.
+    @MainActor
+    func testScanFDCrashLogProtectedExcluded() async throws {
+        let (root, container, lease) = try makeFDfixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        await lease.scheduleExpiry()
+        try Data(repeating: 7, count: 4096).write(
+            to: container.appendingPathComponent(
+                "Library/Caches/blob.bin"))
+        let crashDir = root.appendingPathComponent(
+            "CrashReporter", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: crashDir, withIntermediateDirectories: true)
+        try Data(repeating: 3, count: 4096).write(
+            to: crashDir.appendingPathComponent("a.crash"))
+        let crashGrant = try DirectoryGrant(
+            source: .auto, url: crashDir, directory: [])
+        let crashLease = DirectoryWorkspace(
+            grant: crashGrant,
+            actions: Set(AccessAction.allCases),
+            lifetime: .seconds(600))
+        await crashLease.scheduleExpiry()
+        let roots = AppContainerRoots(
+            deviceID: "test", applicationDataRoot: root.path)
+        let enumeration = try await CacheScanner
+            .enumerateInstancesFD(
+                appDataLease: lease, roots: roots)
+
+        for prefix in [
+            AppCrashLogLocation.directoryPath,
+            AppCrashLogLocation.directoryPath + "/keep",
+            "/private/var/mobile/Library/Logs",
+        ] {
+            let policy = CacheExclusionPolicy(
+                protectedPathPrefixes: [prefix])
+            let outcome = await CacheScanner.crashLogEntryFD(
+                lease: crashLease, isLeaf: true,
+                exclusions: policy)
+            let entry = try XCTUnwrap(outcome.entry)
+            XCTAssertTrue(entry.excluded, "prefix \(prefix)")
+            XCTAssertFalse(entry.selectedByDefault)
+            XCTAssertFalse(entry.limited)
+
+            let report = await CacheScanner().scanFD(
+                appDataLease: lease,
+                crashLogLease: crashLease,
+                crashLogLeaseIsLeaf: true,
+                instances: enumeration.instances,
+                exclusions: policy, minimumDisplayBytes: 0)
+            let crash = try XCTUnwrap(
+                report.entries.first { $0.kind == .crashLogs })
+            XCTAssertTrue(crash.excluded, "prefix \(prefix)")
+            XCTAssertFalse(crash.selectedByDefault)
+            XCTAssertEqual(report.excludedCount, 1)
+            XCTAssertEqual(report.limitedContainers, 0)
+            XCTAssertTrue(report.completed)
+            // Only the app cache is reclaimable; the crash
+            // bytes stay out of the total.
+            let app = try XCTUnwrap(
+                report.entries.first {
+                    $0.kind == .appCacheAndTemp
+                })
+            XCTAssertEqual(
+                report.totalReclaimableAllocatedBytes,
+                app.totalAllocatedBytes)
+        }
+
+        // Control: no policy, crash row selectable as before.
+        let control = await CacheScanner.crashLogEntryFD(
+            lease: crashLease, isLeaf: true)
+        let controlEntry = try XCTUnwrap(control.entry)
+        XCTAssertFalse(controlEntry.excluded)
+        XCTAssertTrue(controlEntry.selectedByDefault)
+        await crashLease.close()
+        await lease.close()
+    }
+
+    /// Plain crash scan mirrors the FD scan above: a
+    /// protected prefix at/above the crash directory or
+    /// inside it lands as an excluded entry counted in
+    /// `excludedCount` — never dropped, which left no
+    /// entry and no count as if crash logs had been
+    /// checked and found empty. Excluded + limited is a
+    /// designed skip and does not poison `completed`.
+    func testScanPlainCrashLogProtectedExcluded() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "osmium-plain-crash-excluded-\(UUID().uuidString)")
+        let crashDir = root.appendingPathComponent(
+            "CrashReporter", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: crashDir, withIntermediateDirectories: true)
+        try Data(repeating: 3, count: 4096).write(
+            to: crashDir.appendingPathComponent("a.crash"))
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        for prefix in [
+            crashDir.path,
+            crashDir.path + "/keep",
+            root.path,
+        ] {
+            let policy = CacheExclusionPolicy(
+                protectedPathPrefixes: [prefix])
+            let report = CacheScanner().scan(
+                instances: [], crashLogPaths: [crashDir.path],
+                exclusions: policy)
+            let crash = try XCTUnwrap(
+                report.entries.first { $0.kind == .crashLogs },
+                "prefix \(prefix)")
+            XCTAssertTrue(crash.excluded, "prefix \(prefix)")
+            XCTAssertFalse(crash.selectedByDefault)
+            XCTAssertFalse(crash.limited)
+            XCTAssertGreaterThan(crash.totalLogicalBytes, 0)
+            XCTAssertEqual(report.excludedCount, 1)
+            XCTAssertEqual(report.limitedContainers, 0)
+            XCTAssertTrue(report.completed)
+            XCTAssertEqual(
+                report.totalReclaimableAllocatedBytes, 0)
+            XCTAssertEqual(
+                report.totalReclaimableLogicalBytes, 0)
+            // The excluded row cleans nothing, grant or not.
+            let cleaned = CacheScanner().clean(
+                entries: [crash], exclusions: policy,
+                allowedCrashLogPaths: [crashDir.path])
+            XCTAssertEqual(cleaned.skippedExcludedIDs, [crash.id])
+            XCTAssertTrue(cleaned.cleanedEntryIDs.isEmpty)
+            XCTAssertTrue(FileManager.default.fileExists(
+                atPath: crashDir.appendingPathComponent(
+                    "a.crash").path))
+        }
+
+        // Excluded + limited (dangling symlink ancestry):
+        // entry present and counted, `completed` stands.
+        let crashLink = root.appendingPathComponent("CrashLink")
+        try FileManager.default.createSymbolicLink(
+            at: crashLink,
+            withDestinationURL: root.appendingPathComponent(
+                "missing-target"))
+        let limitedReport = CacheScanner().scan(
+            instances: [], crashLogPaths: [crashLink.path],
+            exclusions: CacheExclusionPolicy(
+                protectedPathPrefixes: [crashLink.path]))
+        let limitedCrash = try XCTUnwrap(
+            limitedReport.entries.first { $0.kind == .crashLogs })
+        XCTAssertTrue(limitedCrash.excluded)
+        XCTAssertTrue(limitedCrash.limited)
+        XCTAssertFalse(limitedCrash.selectedByDefault)
+        XCTAssertEqual(limitedReport.excludedCount, 1)
+        XCTAssertEqual(limitedReport.limitedContainers, 0)
+        XCTAssertTrue(limitedReport.completed)
+
+        // Control: no policy, crash row selectable as before.
+        let control = CacheScanner().scan(
+            instances: [], crashLogPaths: [crashDir.path])
+        let controlEntry = try XCTUnwrap(
+            control.entries.first { $0.kind == .crashLogs })
+        XCTAssertFalse(controlEntry.excluded)
+        XCTAssertTrue(controlEntry.selectedByDefault)
+        XCTAssertEqual(control.excludedCount, 0)
+        XCTAssertGreaterThan(
+            control.totalReclaimableLogicalBytes, 0)
+    }
+
     /// Shared identity parser (audit G3/A7): plist blob,
     /// multiline identifier: text, plain + trailing NUL,
     /// garbage rejected.
@@ -1994,6 +2249,47 @@ final class CacheScannerFDTests: XCTestCase {
             bundleID: "com.example.other",
             instanceID: nil,
             path: "/private/var/mobile/Library/Preferences2/UUID-1"))
+        // Reverse direction: purging an ancestor of a protected
+        // prefix would delete the protected subtree with it.
+        XCTAssertTrue(policy.containsProtectedPath(
+            under: "/var/mobile/Library"))
+        XCTAssertTrue(policy.containsProtectedPath(
+            under: "/private/var/mobile/library/"))
+        XCTAssertFalse(policy.containsProtectedPath(
+            under: "/private/var/mobile/Library/Preferences"))
+        XCTAssertFalse(policy.containsProtectedPath(
+            under: "/private/var/mobile/Library/Preferences2"))
+        XCTAssertFalse(policy.containsProtectedPath(
+            under: "/private/var/mobile/Containers/Data/Application/UUID-1"))
+    }
+
+    /// Partial-clean copy counts entries, not records: one entry
+    /// with several failures that also appears in a skipped list
+    /// is one failed entry (case-folded), and a rescan-only
+    /// partial has zero failed entries.
+    @MainActor
+    func testFailedEntryCountIsUniqueUnion() {
+        let result = CacheCleanResult(
+            deletedLogicalBytes: 0, deletedAllocatedBytes: 0,
+            deletedItemCount: 0, cleanedEntryIDs: ["cleaned"],
+            skippedExcludedIDs: ["Excluded-1"],
+            skippedInvalidIDs: ["invalid-1", "EXCLUDED-1"],
+            failures: [
+                CacheCleanFailure(
+                    entryID: "invalid-1", path: "/a", reason: "x"),
+                CacheCleanFailure(
+                    entryID: "invalid-1", path: "/b", reason: "y"),
+                CacheCleanFailure(
+                    entryID: "Failed-1", path: "/c", reason: "z"),
+            ],
+            cancelled: false)
+        XCTAssertEqual(CleanerViewModel.failedEntryCount(result), 3)
+        let rescanOnly = CacheCleanResult(
+            deletedLogicalBytes: 1, deletedAllocatedBytes: 1,
+            deletedItemCount: 1, cleanedEntryIDs: ["cleaned"],
+            skippedExcludedIDs: [], skippedInvalidIDs: [],
+            failures: [], cancelled: false)
+        XCTAssertEqual(CleanerViewModel.failedEntryCount(rescanOnly), 0)
     }
 
     /// Gate stage 31: a native instance ID embeds the raw
@@ -8743,6 +9039,68 @@ final class CacheScannerFDTests: XCTestCase {
         })
     }
 
+    /// A covered row whose cover cleaned was cleaned by
+    /// that purge: it counts in cleanedEntryIDs (so the
+    /// cleaned count and selection pruning see it), down a
+    /// whole outer>mid>inner chain, and progress reaches
+    /// the selected total.
+    @MainActor
+    func testPlainCleanCoveredRowsCountCleanedWhenCoverCleans()
+        async throws
+    {
+        let harness = try AppToolboxHarness(name: "CoveredCleaned")
+        defer { harness.cleanup() }
+        let deep = harness.containerURL.appendingPathComponent(
+            "Library/Media/sub/deep", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: deep, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 64).write(
+            to: deep.appendingPathComponent("clip.bin"))
+        try Data(repeating: 2, count: 64).write(
+            to: harness.containerURL.appendingPathComponent(
+                "Library/Media/top.bin"))
+        let targets = [
+            "Library/Media", "Library/Media/sub",
+            "Library/Media/sub/deep",
+        ].map {
+            CacheCustomTarget(
+                bundleID: harness.bundleID, appName: "Fixture",
+                containerPath: harness.containerURL.path,
+                relativePath: $0, isFile: false)
+        }
+        let session = try await harness.service
+            .makeAuthorizedSession()
+        let scanned = try await harness.service.scanCaches(
+            session: session,
+            request: AppCacheScanRequest(customTargets: targets))
+        let entries = scanned.report.entries.filter {
+            $0.kind == .customDirectory
+        }
+        XCTAssertEqual(entries.count, 3)
+        final class Box: @unchecked Sendable {
+            var events: [CacheOperationProgress] = []
+        }
+        let box = Box()
+        let result = CacheScanner().clean(
+            entries: entries, activeCustomTargets: targets,
+            onProgress: { box.events.append($0) })
+        XCTAssertEqual(
+            Set(result.cleanedEntryIDs), Set(entries.map(\.id)),
+            "covered rows count cleaned when their cover cleans")
+        XCTAssertEqual(result.cleanedEntryIDs.count, entries.count)
+        XCTAssertTrue(result.failures.isEmpty)
+        XCTAssertTrue(result.skippedExcludedIDs.isEmpty)
+        XCTAssertTrue(result.skippedInvalidIDs.isEmpty)
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: deep.appendingPathComponent("clip.bin").path))
+        let cleaning = box.events.filter {
+            $0.stage == .cleaningEntries
+        }
+        XCTAssertEqual(cleaning.last?.completed, entries.count)
+        XCTAssertEqual(cleaning.last?.total, entries.count)
+    }
+
     /// Gate stage 19: a selected custom file that cannot be
     /// opened for reading (mode 000) still deletes by name,
     /// like purge's unreadable-file fallback, instead of
@@ -9679,7 +10037,11 @@ final class CacheScannerFDTests: XCTestCase {
     /// Gate stage 53: an incomplete rescan made the intent
     /// clean partial while its notes were dropped — the
     /// Shortcuts error named no cause. Rescan notes are
-    /// part of the partial verdict text.
+    /// part of the partial verdict text. Rescan-only
+    /// partial copy aligns with the cleaner UI: freed
+    /// bytes plus the rescan note, never "0 entries could
+    /// not be completed"; with no note, the missing
+    /// confirmation is named instead.
     func testIntentCleanPartialNamesRescanNotes() {
         let outcome = AppCacheCleanOutcome(
             result: CacheCleanResult(
@@ -9706,6 +10068,66 @@ final class CacheScannerFDTests: XCTestCase {
             XCTAssertTrue(
                 "\(error)".contains(
                     "identity unreadable note"),
+                "\(error)")
+            XCTAssertTrue(
+                "\(error)".contains("freed 10 bytes"),
+                "\(error)")
+            XCTAssertFalse(
+                "\(error)".contains("0 entr"),
+                "rescan-only partial must not count 0 entries: \(error)")
+        }
+
+        // Rescan failed with no note to name: the missing
+        // confirmation is the cause, still no 0 entries.
+        let rescanFailed = AppCacheCleanOutcome(
+            result: outcome.result,
+            rescan: CacheScanReport(
+                entries: [], checkedContainers: 0,
+                limitedContainers: 0, excludedCount: 0,
+                totalReclaimableLogicalBytes: 0,
+                totalReclaimableAllocatedBytes: 0,
+                completed: false, cancelled: false),
+            rescanFailed: true)
+        XCTAssertFalse(rescanFailed.isFullyCleaned)
+        XCTAssertThrowsError(
+            try AppToolboxIntentBackend
+                .requireFullyCleaned(rescanFailed)
+        ) { error in
+            XCTAssertTrue(
+                "\(error)".contains(
+                    "post-clean rescan failed"),
+                "\(error)")
+            XCTAssertFalse(
+                "\(error)".contains("0 entr"),
+                "\(error)")
+        }
+
+        // A genuinely uncompleted entry still counts, even
+        // with no failure reason to append (excluded skip).
+        let excludedOnly = AppCacheCleanOutcome(
+            result: CacheCleanResult(
+                deletedLogicalBytes: 10,
+                deletedAllocatedBytes: 10,
+                deletedItemCount: 1,
+                cleanedEntryIDs: ["app"],
+                skippedExcludedIDs: ["kept"],
+                skippedInvalidIDs: [],
+                failures: [],
+                cancelled: false),
+            rescan: CacheScanReport(
+                entries: [], checkedContainers: 1,
+                limitedContainers: 0, excludedCount: 1,
+                totalReclaimableLogicalBytes: 0,
+                totalReclaimableAllocatedBytes: 0,
+                completed: true, cancelled: false))
+        XCTAssertFalse(excludedOnly.isFullyCleaned)
+        XCTAssertThrowsError(
+            try AppToolboxIntentBackend
+                .requireFullyCleaned(excludedOnly)
+        ) { error in
+            XCTAssertTrue(
+                "\(error)".contains(
+                    "1 entry could not be completed"),
                 "\(error)")
         }
     }

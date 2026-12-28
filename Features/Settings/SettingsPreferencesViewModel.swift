@@ -4,9 +4,6 @@ import Observation
 /// Stores the app-preference keys that must stay consistent with `@AppStorage` readers.
 public enum SettingsPreferenceKeys {
     public static let appearance = "osmium.appearance"
-    public static let fileSortOption = "osmium.files.sortOption"
-    public static let foldersFirst = "osmium.files.foldersFirst"
-    public static let confirmDelete = "osmium.files.confirmDelete"
 }
 
 /// Async storage seam so tests can inject temporary real stores or controlled failures/gates.
@@ -46,27 +43,17 @@ public struct UserDefaultsSettingsPreferenceStore: SettingsPreferenceStoreProtoc
 
 /// Page-local draft state for the existing Settings app preferences.
 ///
-/// Appearance, default file sort, folders-first, and delete confirmation stay page-local until
-/// `apply()` writes them and then rereads the stored values.
+/// Appearance stays page-local until `apply()` writes it and
+/// then rereads the stored value. File defaults are hardcoded
+/// (0.3.10) and no longer stored preferences.
 @MainActor
 @Observable
 public final class SettingsPreferencesViewModel {
     public struct Stored: Sendable, Hashable {
         public var appearance: AppAppearance
-        public var fileSort: FileSortOption
-        public var foldersFirst: Bool
-        public var confirmDelete: Bool
 
-        public init(
-            appearance: AppAppearance = .system,
-            fileSort: FileSortOption = .name,
-            foldersFirst: Bool = true,
-            confirmDelete: Bool = true
-        ) {
+        public init(appearance: AppAppearance = .system) {
             self.appearance = appearance
-            self.fileSort = fileSort
-            self.foldersFirst = foldersFirst
-            self.confirmDelete = confirmDelete
         }
     }
 
@@ -128,9 +115,6 @@ public final class SettingsPreferencesViewModel {
 
         let target = draft
         await store.set(target.appearance.rawValue, forKey: SettingsPreferenceKeys.appearance)
-        await store.set(target.fileSort.rawValue, forKey: SettingsPreferenceKeys.fileSortOption)
-        await store.set(target.foldersFirst, forKey: SettingsPreferenceKeys.foldersFirst)
-        await store.set(target.confirmDelete, forKey: SettingsPreferenceKeys.confirmDelete)
 
         // Reread before reporting success.
         let reread = await Self.read(from: store)
@@ -149,12 +133,7 @@ public final class SettingsPreferencesViewModel {
         Stored(
             appearance: AppAppearance(
                 rawValue: await store.string(forKey: SettingsPreferenceKeys.appearance) ?? ""
-            ) ?? .system,
-            fileSort: FileSortOption(
-                rawValue: await store.string(forKey: SettingsPreferenceKeys.fileSortOption) ?? ""
-            ) ?? .name,
-            foldersFirst: await store.bool(forKey: SettingsPreferenceKeys.foldersFirst) ?? true,
-            confirmDelete: await store.bool(forKey: SettingsPreferenceKeys.confirmDelete) ?? true
+            ) ?? .system
         )
     }
 }

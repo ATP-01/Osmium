@@ -113,10 +113,6 @@ public struct DataBackupModuleView: View {
                 Section {
                     AppAuthorizationRequiredRow(messageKey: "backup.authorization_required", identifier: "backup.authorizationRequired")
                 }
-            } else if model.authorizationUnverified {
-                Section {
-                    AppAuthorizationRequiredRow(messageKey: "backup.authorization_unverified", identifier: "backup.authorizationUnverified")
-                }
             }
 
             if let errorMessage = model.errorMessage {
@@ -603,10 +599,6 @@ public struct CleanerModuleView: View {
     private let container: AppContainer
     @State private var model: CleanerViewModel
 
-    @State private var tempBytes: Int64 = 0
-    @State private var isCleaningLocalTemp = false
-    @State private var localTempSummary: String?
-    @State private var localTempError: String?
     @State private var showCleanConfirmation = false
     @State private var alertFailure: String?
 
@@ -623,42 +615,9 @@ public struct CleanerModuleView: View {
 
     public var body: some View {
         List {
-            Section("cleaner.section.local_temp") {
-                LabeledContent("cleaner.temp_size", value: ByteFormatter.format(tempBytes))
-
-                if let localTempSummary {
-                    Text(localTempSummary)
-                        .font(.subheadline)
-                        .foregroundStyle(StatusTone.positive.foregroundColor)
-                        .accessibilityIdentifier("cleaner.localTempResult")
-                }
-                if let localTempError {
-                    Text(localTempError)
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
-                        .accessibilityIdentifier("cleaner.localTempError")
-                }
-
-                Button(role: .destructive) {
-                    Task { await cleanLocalTemp() }
-                } label: {
-                    if isCleaningLocalTemp {
-                        ProgressView()
-                    } else {
-                        Label("cleaner.action.clean_local_temp", systemImage: "trash")
-                    }
-                }
-                .disabled(isCleaningLocalTemp)
-                .accessibilityIdentifier("cleaner.cleanLocalTempButton")
-            }
-
             if model.requiresAuthorization {
                 Section {
                     AppAuthorizationRequiredRow(messageKey: "cleaner.authorization_required", identifier: "cleaner.authorizationRequired")
-                }
-            } else if model.authorizationUnverified {
-                Section {
-                    AppAuthorizationRequiredRow(messageKey: "cleaner.authorization_unverified", identifier: "cleaner.authorizationUnverified")
                 }
             }
 
@@ -743,25 +702,19 @@ public struct CleanerModuleView: View {
                         // unchecked, invalid custom target)
                         // must never read as finished, however
                         // many limited rows also exist.
-                        if report.limitedContainers > 0,
-                           !report.hasUnscannedScope {
-                            Text(String(
-                                format: NSLocalizedString(
-                                    "cleaner.scan.completed_with_limited_format",
-                                    comment: ""),
-                                Int64(report.limitedContainers),
-                                Int64(report.cleanableEntryCount)))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } else {
+                        if !(report.limitedContainers > 0 && !report.hasUnscannedScope) {
                             Text("cleaner.scan.incomplete")
                                 .font(.footnote)
                                 .foregroundStyle(
                                     StatusTone.warning.foregroundColor)
                         }
                     }
+                    // Scan notes carry failure detail (lease
+                    // ended, invalid/unmatched custom targets):
+                    // honest state, not descriptive copy.
                     ForEach(report.notes, id: \.self) { note in
-                        Text(note).font(.caption).foregroundStyle(.secondary)
+                        Text(note).font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -915,8 +868,7 @@ public struct CleanerModuleView: View {
                     )) {
                         showCleanConfirmation = true
                     }
-                    .disabled(!model.canApply || isCleaningLocalTemp
-                        || model.isScanning || model.isApplying
+                    .disabled(!model.canApply || model.isScanning || model.isApplying
                         || alertFailure != nil)
                     .accessibilityIdentifier("cleaner.apply")
                 }
@@ -928,7 +880,7 @@ public struct CleanerModuleView: View {
                     if model.isScanning {
                         ProgressView()
                     } else {
-                        Text("cleaner.action.scan")
+                        Text(model.report == nil ? "cleaner.action.scan" : "cleaner.action.rescan")
                     }
                 }
                 .disabled(model.isScanning || model.isApplying || model.requiresAuthorization)
@@ -953,9 +905,6 @@ public struct CleanerModuleView: View {
                 )
             )
         }
-        .task {
-            await refreshTempSize()
-        }
         .onChange(of: model.errorMessage) { _, failure in
             if let failure { alertFailure = failure }
         }
@@ -969,36 +918,9 @@ public struct CleanerModuleView: View {
                 break
             }
         }
-        .onChange(of: localTempError) { _, failure in
-            if let failure { alertFailure = failure }
-        }
         .failureAlert(message: $alertFailure)
     }
 
-    private func refreshTempSize() async {
-        if let breakdown = try? await container.documentFileService.workspaceBreakdown() {
-            tempBytes = breakdown.temporaryBytes
-        }
-    }
-
-    private func cleanLocalTemp() async {
-        isCleaningLocalTemp = true
-        localTempError = nil
-        defer { isCleaningLocalTemp = false }
-
-        do {
-            let result = try await container.documentFileService.clearTemporaryDirectory()
-            localTempSummary = String(
-                format: NSLocalizedString("cleaner.result_format", comment: ""),
-                result.removedCount,
-                ByteFormatter.format(result.freedBytes)
-            )
-            await refreshTempSize()
-            await container.refreshStorageUsage()
-        } catch {
-            localTempError = error.localizedDescription
-        }
-    }
 }
 
 private struct CleanerEntryRow: View {

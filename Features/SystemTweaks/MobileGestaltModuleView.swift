@@ -5,7 +5,6 @@ private struct GestaltDraft: Equatable {
     var snapshot: GestaltDocumentSnapshot?
     var backups: [GestaltBackupRecord] = []
     var patch = CapabilityPatch()
-    var manualBackup = false
     var restoreID: UUID?
     var keys: Set<String> = []
 
@@ -24,6 +23,7 @@ enum GestaltActivation {
         var requirements: Set<ActivationRequirement> = []
         var uncatalogued = restoring || cacheChanged || patch.region != nil ||
             patch.cacheOptionChoice != .keep || patch.wapiChoice != .keep ||
+            !patch.restoreOriginalKeys.isEmpty ||
             patch.modelName != nil || (patch.modelNumberPresetID.map { $0 != "keep" } ?? false) ||
             !patch.rawFieldOperations.isEmpty
         var remaining = changedKeys ?? []
@@ -82,21 +82,19 @@ struct MobileGestaltModuleView: View {
         TweakForm(editor: editor, formIdentifier: "module.detail.mobileGestalt", read: load, commit: commit,
                   onFailureAlertPendingChange: { failureAlertPending = $0 }) {
             if let snapshot = editor.draft.snapshot, let doc = try? GestaltDocument(data: snapshot.data) {
+                if editor.draft.restoreID == nil && editor.draft.keys.isEmpty {
+                    options(doc)
+                    capabilities(doc)
+                }
+                history(snapshot, doc)
+                if editor.dirty {
+                    Section(tweakString("tweaks.required_to_apply_changes")) { Text(editor.draft.activation.pendingText) }
+                }
                 Section(tweakString("tweaks.device_configuration")) {
                     NavigationLink(tweakString("tweaks.inspect_device_plist")) {
                         InspectionPage(info: PlistInspection(name: snapshot.name, document: doc))
                     }
                     .accessibilityIdentifier("gestalt.device")
-                    LabeledContent(tweakString("tweaks.sales_region"), value: field(GestaltKeys.regionInfo, doc))
-                    LabeledContent(tweakString("tweaks.region_code"), value: field(GestaltKeys.regionCode, doc))
-                }
-                history(snapshot, doc)
-                if !editor.draft.manualBackup && editor.draft.restoreID == nil && editor.draft.keys.isEmpty {
-                    options(doc)
-                    capabilities(doc)
-                }
-                if editor.dirty && !editor.draft.manualBackup {
-                    Section(tweakString("tweaks.required_to_apply_changes")) { Text(editor.draft.activation.pendingText) }
                 }
             }
         }
@@ -148,15 +146,14 @@ struct MobileGestaltModuleView: View {
         }
     }
 
+    @ViewBuilder
     private func history(_ snapshot: GestaltDocumentSnapshot, _ doc: GestaltDocument) -> some View {
         @Bindable var editor = editor
         let keys = snapshot.originals.keys.sorted().filter {
             !GestaltKeys.hardwareIdentity.contains($0) && !GestaltKeys.deviceIdentityKeys.contains($0)
         }
-        return Section(tweakString("tweaks.backup_and_restore")) {
-            Toggle(tweakString("tweaks.create_a_manual_backup"), isOn: $editor.draft.manualBackup)
-                .disabled(editor.draft.restoreID != nil || !editor.draft.keys.isEmpty)
-                .accessibilityIdentifier("gestalt.backup")
+        if !editor.draft.backups.isEmpty || !keys.isEmpty {
+        Section(tweakString("tweaks.backup_and_restore")) {
             if !editor.draft.backups.isEmpty {
                 Picker(tweakString("tweaks.restore_device_backup"), selection: $editor.draft.restoreID) {
                     Text(tweakString("tweaks.do_not_restore")).tag(nil as UUID?)
@@ -165,7 +162,7 @@ struct MobileGestaltModuleView: View {
                             .tag(Optional(record.id))
                     }
                 }
-                .disabled(editor.draft.manualBackup || !editor.draft.keys.isEmpty)
+                .disabled(!editor.draft.keys.isEmpty)
                 .accessibilityIdentifier("gestalt.restore")
             }
             if !keys.isEmpty {
@@ -182,51 +179,148 @@ struct MobileGestaltModuleView: View {
                         .accessibilityIdentifier("gestalt.original.\(key)")
                     }
                 }
-                .disabled(editor.draft.manualBackup || editor.draft.restoreID != nil)
+                .disabled(editor.draft.restoreID != nil)
             }
         }
         .disabled(!editor.draft.patch.isEmpty)
+        }
+    }
+
+    /// A 恢复原值 option is only offered when every key it would
+    /// restore has a recorded baseline in the snapshot — or is
+    /// currently absent, the migration case the engine restores
+    /// to absent. Without a baseline the engine throws rather
+    /// than treating the current (possibly edited) value as the
+    /// original, so offering the option would promise a restore
+    /// that cannot happen.
+    private func hasBaseline(for keys: [String], in doc: GestaltDocument) -> Bool {
+        let originals = editor.draft.snapshot?.originals ?? [:]
+        return keys.allSatisfy { originals[$0] != nil || doc.extra[$0] == nil }
     }
 
     @ViewBuilder private func options(_ doc: GestaltDocument) -> some View {
         @Bindable var editor = editor
         Section(tweakString("tweaks.region_and_display")) {
-            Picker(tweakString("tweaks.sales_region"), selection: Binding<RegionPreset>(
-                get: { editor.draft.patch.region?.salesRegion ?? .keep },
-                set: { editor.draft.patch.region = $0 == .keep ? nil : .preset($0) }
+            editRow {
+            Picker(selection: Binding<RegionPreset>(
+                get: {
+                    editor.draft.patch.restoreOriginalKeys
+                        .contains(GestaltKeys.regionInfo)
+                        ? .restoreOriginal
+                        : (editor.draft.patch.region?.salesRegion ?? .keep)
+                },
+                set: { preset in
+                    if preset == .restoreOriginal {
+                        editor.draft.patch.region = nil
+                        editor.draft.patch.restoreOriginalKeys
+                            .formUnion([GestaltKeys.regionInfo, GestaltKeys.legacyRegionInfo,
+                                GestaltKeys.regionCode])
+                    } else {
+                        editor.draft.patch.restoreOriginalKeys
+                            .subtract([GestaltKeys.regionInfo, GestaltKeys.legacyRegionInfo,
+                               GestaltKeys.regionCode])
+                        editor.draft.patch.region =
+                            preset == .keep ? nil : .preset(preset)
+                    }
+                }
             )) {
+                if hasBaseline(
+                    for: [GestaltKeys.regionInfo, GestaltKeys.legacyRegionInfo,
+                          GestaltKeys.regionCode],
+                    in: doc) {
+                    Text(tweakString("tweaks.restore_original")).tag(RegionPreset.restoreOriginal)
+                }
                 Text(tweakString("tweaks.keep_current")).tag(RegionPreset.keep)
                 regions("GestaltX", RegionPreset.gestaltXPresets)
                 regions("Regitela", RegionPreset.regitelaPresets)
+            } label: {
+                VStack(alignment: .leading) {
+                    Text(tweakString("tweaks.sales_region"))
+                    Text(tweakString(
+                        "tweaks.current_value",
+                        field(GestaltKeys.regionInfo, doc)))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             .accessibilityIdentifier("gestalt.region")
+            }
             if doc.canEditArtwork {
-                Picker(tweakString("tweaks.dynamic_island_layout"), selection: $editor.draft.patch.dynamicIslandSubtype) {
+                Picker(tweakString("tweaks.dynamic_island_layout"), selection: Binding<Int>(
+                    get: {
+                        editor.draft.patch.restoreOriginalKeys
+                            .contains(GestaltKeys.artwork)
+                            ? -1 : editor.draft.patch.dynamicIslandSubtype.rawValue
+                    },
+                    set: { raw in
+                        // Layout and capability pickers both drive
+                        // DI keys; last explicit choice wins.
+                        editor.draft.patch.capabilityChoices["dynamicIsland"] = nil
+                        if raw == -1 {
+                            editor.draft.patch.dynamicIslandSubtype = .keep
+                            editor.draft.patch.restoreOriginalKeys
+                                .formUnion([GestaltKeys.artwork,
+                                            GestaltKeys.dynamicIslandCapability])
+                        } else {
+                            editor.draft.patch.restoreOriginalKeys
+                                .subtract([GestaltKeys.artwork,
+                                           GestaltKeys.dynamicIslandCapability])
+                            editor.draft.patch.dynamicIslandSubtype =
+                                DynamicIslandSubtype(rawValue: raw) ?? .keep
+                        }
+                    })) {
+                    if hasBaseline(
+                        for: [GestaltKeys.artwork,
+                              GestaltKeys.dynamicIslandCapability],
+                        in: doc) {
+                        Text(tweakString("tweaks.restore_original")).tag(-1)
+                    }
                     ForEach(DynamicIslandSubtype.allCases) { item in
-                        Text(item == .keep ? tweakString("tweaks.keep_current") : item.title).tag(item)
+                        Text(item == .keep ? tweakString("tweaks.keep_current") : item.title).tag(item.rawValue)
                     }
                 }
             }
         }
+    }
+
+    private var editMark: some View {
+        Image(systemName: "pencil")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+    }
+
+    private func editRow<Content: View>(
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(spacing: 8) {
+            content()
+            editMark
+        }
+    }
+
+    @ViewBuilder private func cacheOptions(_ doc: GestaltDocument) -> some View {
+        @Bindable var editor = editor
         Section(tweakString("tweaks.cache_options")) {
-            if let flags = try? DeviceCacheOptions.flags(in: doc) {
+            if (try? DeviceCacheOptions.flags(in: doc)) != nil {
                 Picker(tweakString("tweaks.facetime_audio"), selection: $editor.draft.patch.cacheOptionChoice) {
+                    if editor.draft.snapshot?.cachedOptionsOriginal != nil {
+                        Text(tweakString("tweaks.restore_original")).tag(CacheOptionChoice.restoreOriginal)
+                    }
                     Text(tweakString("tweaks.keep_current")).tag(CacheOptionChoice.keep)
                     Text(tweakString("tweaks.enable")).tag(CacheOptionChoice.enable)
-                    Text(tweakString("tweaks.restore_original")).tag(CacheOptionChoice.restoreOriginal)
                     Text(tweakString("tweaks.china_mainland_defaults")).tag(CacheOptionChoice.chinaDefault)
                 }
                 .accessibilityIdentifier("gestalt.audio")
-                Text(tweakString("tweaks.current_flags_greentea_notgreentea", String(flags.greenTea ? 1 : 0), String(flags.notGreenTea ? 1 : 0)))
-                    .font(.caption)
             } else {
                 Text(tweakString("tweaks.unrecognized_audio_cache_layout"))
             }
             if let wapi = try? DeviceCacheOptions.wapi(in: doc) {
                 Picker(wapi ? tweakString("tweaks.wapi_currently_on") : tweakString("tweaks.wapi_currently_off"), selection: $editor.draft.patch.wapiChoice) {
+                    if editor.draft.snapshot?.wapiOriginal != nil {
+                        Text(tweakString("tweaks.restore_original")).tag(WAPIChoice.restoreOriginal)
+                    }
                     Text(tweakString("tweaks.keep_current")).tag(WAPIChoice.keep)
                     Text(tweakString("tweaks.disable")).tag(WAPIChoice.disable)
-                    Text(tweakString("tweaks.restore_original")).tag(WAPIChoice.restoreOriginal)
                     Text(tweakString("tweaks.china_mainland_defaults")).tag(WAPIChoice.chinaDefault)
                 }
                 .accessibilityIdentifier("gestalt.wapi")
@@ -255,6 +349,13 @@ struct MobileGestaltModuleView: View {
             return query.isEmpty || ([name, item.title] + item.keys).joined(separator: " ").localizedCaseInsensitiveContains(query)
         }
         return ForEach(CapabilityCategory.allCases) { category in
+            if category == .advanced, query.isEmpty ||
+                ["facetime", "wapi", tweakString("tweaks.cache_options"),
+                 tweakString("tweaks.facetime_audio")]
+                    .joined(separator: " ")
+                    .localizedCaseInsensitiveContains(query) {
+                cacheOptions(doc)
+            }
             let group = matches.filter { $0.category == category }
             if !group.isEmpty {
                 Section(titles[category] ?? category.rawValue) {
@@ -272,6 +373,11 @@ struct MobileGestaltModuleView: View {
             get: { editor.draft.patch.capabilityChoices[item.id] ?? .keep },
             set: { value in
                 editor.draft.patch.capabilityChoices[item.id] = value == .keep ? nil : value
+                if item.id == "dynamicIsland", value != .keep {
+                    editor.draft.patch.dynamicIslandSubtype = .keep
+                    editor.draft.patch.restoreOriginalKeys.subtract(
+                        [GestaltKeys.artwork, GestaltKeys.dynamicIslandCapability])
+                }
                 if item.requiresEnableConfirmation { editor.draft.patch.confirmedInternalBuildEnable = false }
             }
         )
@@ -285,19 +391,38 @@ struct MobileGestaltModuleView: View {
         HStack(spacing: 8) {
             Picker(selection: choice) {
                 ForEach(item.availableChoices) { value in
-                    if value != .removeAdded || item.keys.allSatisfy({ editor.draft.snapshot?.originals[$0] == .absent }) {
+                    // Disable is 恢复原值 for a capability: only
+                    // with a baseline for every key (plus the
+                    // artwork the Dynamic Island disable also
+                    // restores). Remove-added keeps its absent-
+                    // baseline rule and the same artwork gate.
+                    let restoreKeys = item.keys
+                        + (item.id == "dynamicIsland" ? [GestaltKeys.artwork] : [])
+                    if value == .disable
+                        ? hasBaseline(for: restoreKeys, in: doc)
+                        : value != .removeAdded
+                            || (item.keys.allSatisfy({
+                                editor.draft.snapshot?.originals[$0] == .absent
+                            }) && hasBaseline(for: restoreKeys, in: doc)) {
                         Text(choiceTitle(value)).tag(value)
                     }
                 }
             } label: {
                 VStack(alignment: .leading) {
                     Text(tweakTitles[item.id] ?? item.title)
+                    if ["internal", "storage", "srd", "internalSettings"]
+                        .contains(item.id) {
+                        Text(tweakString(
+                            "tweaks.catalog.\(item.id).subtitle"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Text(tweakString(
                         "tweaks.current_value", currentValues))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             .accessibilityIdentifier("gestalt.\(item.id)")
+            editMark
             // Small red exclamation only (Yuhao 0.3.9):
             // unsupported and genuinely unknown options stay
             // operable; tapping the mark explains why.
@@ -328,7 +453,9 @@ struct MobileGestaltModuleView: View {
         // Compatible-with-note (internal flags): grey caption,
         // no red mark — the note must actually be visible,
         // not a dead localization key.
-        if case .compatible(let noteKey?) = verdict {
+        if case .compatible(let noteKey?) = verdict,
+           !["internal", "storage", "srd", "internalSettings"]
+               .contains(item.id) {
             Text(tweakString(noteKey))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -413,13 +540,6 @@ struct MobileGestaltModuleView: View {
         }
         let current = try await repository.loadDevice()
         guard current.data == snapshot.data else { throw TweakFailure.stale }
-        if next.manualBackup {
-            let record = try await services.gestalt.saveManualBackup(from: current)
-            let live = try await load()
-            guard try await services.gestalt.backupData(for: record) == current.data,
-                  live.backups.contains(where: { $0.id == record.id }) else { throw TweakFailure.mismatch }
-            return (live, tweakString("tweaks.gestalt.backup_verified"))
-        }
         let result: GestaltDocumentSnapshot
         if let id = next.restoreID {
             guard let record = base.backups.first(where: { $0.id == id }) else { throw TweakFailure.stale }
@@ -433,9 +553,56 @@ struct MobileGestaltModuleView: View {
             result = try await repository.applyPatch(next.patch, expected: current)
         }
         guard let receipt = result.commitReceipt else { throw TweakFailure.noChange }
-        let live = try await load()
-        guard let data = live.snapshot?.data, data == result.data,
-              TextDiffEngine.sha256Hex(data) == receipt.verifiedHash else { throw TweakFailure.mismatch }
+        // The receipt already hash-verifies the committed output
+        // (executor reread + semantic validator). A post-commit
+        // reload that fails or disagrees — lease dropped, an
+        // external writer racing — must not fake-fail that
+        // committed state; only a receipt that does not verify
+        // the result is a mismatch.
+        let receiptVerifiesResult = receipt.verifiedExisted
+            && receipt.verifiedHash
+                == TextDiffEngine.sha256Hex(result.data)
+        let live: GestaltDraft
+        var reloadDiverged = false
+        do {
+            live = try await load()
+        } catch {
+            guard receiptVerifiesResult else { throw error }
+            reloadDiverged = true
+            live = GestaltDraft(snapshot: result, backups: base.backups)
+        }
+        // Live bytes that match the result semantically are
+        // the committed state even when an external writer
+        // re-serialized them to different bytes: demanding
+        // byte equality with the receipt hash fake-failed
+        // (or fake-warned over) that state. A semantic live
+        // match accepts on its own, receipt or not — the
+        // repository's semantic-reread fallback can return
+        // reread bytes the receipt hash does not verify,
+        // and a further re-serialization of those same
+        // values is still the committed state.
+        let liveData = live.snapshot?.data
+        let liveMatchesResult: Bool = {
+            guard let liveData else { return false }
+            if liveData == result.data { return true }
+            guard let liveDoc = try? GestaltDocument(data: liveData),
+                  let resultDoc = try? GestaltDocument(
+                    data: result.data)
+            else { return false }
+            return liveDoc.matches(resultDoc)
+        }()
+        let data: Data
+        if liveMatchesResult {
+            data = result.data
+        } else if receiptVerifiesResult {
+            // Committed and receipt-verified, but the live
+            // reload does not show it: say so instead of a
+            // plain verified message over diverged state.
+            reloadDiverged = true
+            data = result.data
+        } else {
+            throw TweakFailure.mismatch
+        }
         let before = try GestaltDocument(data: current.data)
         let after = try GestaltDocument(data: data)
         let changed = try before.diffExtra(to: after)
@@ -443,7 +610,11 @@ struct MobileGestaltModuleView: View {
             for: next.patch, restoring: next.restoreID != nil || !next.keys.isEmpty,
             changedKeys: Set(changed.map(\.key)), cacheChanged: before.cacheData != after.cacheData
         )
-        return (live, verifiedMessage([pending]))
+        var message = verifiedMessage([pending])
+        if reloadDiverged {
+            message += "\n" + tweakString("tweaks.error.readback")
+        }
+        return (live, message)
     }
 }
 

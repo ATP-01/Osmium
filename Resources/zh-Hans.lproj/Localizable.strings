@@ -29,7 +29,6 @@
 "wallet.error.no_replaceable_face" = "此卡没有可替换的卡面。";
 "wallet.error.original_face_oversize" = "原始卡面过大，无法恢复。";
 "wallet.face.before" = "操作前";
-"wallet.face.main_format" = "主图 %lld \u00d7 %lld \u00b7 共 %lld 个卡面文件";
 "wallet.error.photo_read_failed" = "读取照片失败";
 "wallet.error.photo_too_large" = "图片超过 32 MB，请换一张。";
 "wallet.notice.no_readable_cards" = "没有可读取的卡片。";
@@ -124,7 +123,6 @@
 
 "files.locations.section.sandbox" = "应用沙盒";
 "files.locations.section.privileged" = "特权目录";
-"files.locations.footer" = "特权访问取决于签名证书。若所有特权目录都不可用，请用与证书 application-identifier 一致的 Bundle ID 重新安装 Osmium。";
 "files.locations.documents" = "Osmium 文档";
 "files.locations.mobile_library" = "Mobile Library";
 "files.locations.springboard" = "SpringBoard";
@@ -316,24 +314,18 @@
 "module.c3.cleaner" = "缓存清理";
 "module.c3.cleaner.subtitle" = "扫描并清理其他应用的缓存";
 "module.d1.wallet" = "Wallet 卡面";
-"module.d1.wallet.subtitle" = "预览、批量更换卡面与恢复原图";
 "module.d2.mobilegestalt" = "MobileGestalt";
 "module.d2.mobilegestalt.subtitle" = "设备能力、销售地区与配置备份";
 "module.d3.system_tweaks" = "系统调整";
 "module.d3.system_tweaks.subtitle" = "显示、主屏幕、通知与辅助功能";
 "module.d4.status_appearance" = "状态栏与外观";
-"module.d4.status_appearance.subtitle" = "运营商、信号、液态玻璃与应用角标";
 "module.d5.home_icons" = "桌面与图标";
-"module.d5.home_icons.subtitle" = "主屏排序、图标替换与整理服务草稿";
 "module.d6.wallpapers_carplay" = "壁纸与车载";
-"module.d6.wallpapers_carplay.subtitle" = "动态壁纸参数与 CarPlay 槽位设置";
 "module.d7.audio_capture" = "音频与捕获";
-"module.d7.audio_capture.subtitle" = "应用音效、通话录音提示音与捕获选项";
 "module.d8.launch_keypads" = "启动图与按键";
-"module.d8.launch_keypads.subtitle" = "启动图、拨号盘与锁屏键盘主题草稿";
 "module.d9.camera" = "相机";
 "module.d9.camera.subtitle" = "取景指示器、拍摄与录制设置";
-"module.e2.system_access" = "系统访问";
+"module.e2.system_access" = "系统访问策略";
 "module.e2.system_access.subtitle" = "签名身份、能力状态与后端选路";
 "module.e3.pairing_diagnostics" = "配对与诊断";
 "module.e3.pairing_diagnostics.subtitle" = "本地环境自检与设备配对状态";
@@ -630,8 +622,8 @@
 "cleaner.action.scan" = "扫描";
 "cleaner.action.rescan" = "重新扫描";
 "cleaner.action.cancel" = "取消";
-"cleaner.action.select_all" = "全选可选项";
-"cleaner.action.clear_selection" = "清空选择";
+"cleaner.action.select_all" = "全选";
+"cleaner.action.clear_selection" = "全不选";
 "cleaner.action.apply" = "清理";
 "cleaner.confirm.message_format" = "将永久删除所选 %lld 个缓存条目的内容（约 %@）。扫描后修改的项目会被保留。";
 "cleaner.confirm.delete" = "删除";
@@ -805,7 +797,6 @@
 "diagnostics.console.busy" = "已有另一个控制台会话正在运行。";
 "diagnostics.console.pairing_missing" = "没有可读取的配对文件。请先配对或导入传统配对记录。";
 "diagnostics.console.connect_timeout" = "%ld 秒内未收到控制台数据。";
-"diagnostics.console.footer" = "启动需要原生传输和可读取的配对文件。停止会使当前代次失效并冲刷已解析记录。";
 "diagnostics.console.state.idle" = "空闲";
 "diagnostics.console.state.connecting" = "正在连接";
 "diagnostics.console.state.streaming" = "正在传输";
@@ -815,7 +806,6 @@
 "diagnostics.check.section" = "连接快速检查";
 "diagnostics.check.run_all" = "执行全部快速检查";
 "diagnostics.check.retry" = "执行此项检查";
-"diagnostics.check.footer" = "每一行都显示本次实际结果，重试只影响选中的检查项。";
 "diagnostics.check.signature" = "代码签名";
 "diagnostics.check.xpc" = "XPC 桥接";
 "diagnostics.check.targetAccess" = "System Group 目标访问";
@@ -853,7 +843,6 @@
 "diagnostics.probe.section" = "高级探测矩阵";
 "diagnostics.probe.run_all" = "执行完整矩阵";
 "diagnostics.probe.run" = "执行";
-"diagnostics.probe.footer" = "不可用项目无法尝试，并已从完整矩阵中排除。不可用不代表成功。";
 "diagnostics.probe.category.control" = "控制组";
 "diagnostics.probe.category.tcp" = "TCP / UDP";
 "diagnostics.probe.category.unix" = "Unix 域套接字";
@@ -885,7 +874,6 @@
 "diagnostics.card_probe.section" = "卡面存储探针";
 "diagnostics.card_probe.state" = "结果";
 "diagnostics.card_probe.run" = "执行隔离卡面探针";
-"diagnostics.card_probe.footer" = "只在 Osmium 自有暂存目录写入并重读测试键，随后恢复原状，绝不触碰真实 Wallet 卡面。";
 "diagnostics.state.pending" = "待执行";
 "diagnostics.state.running" = "执行中";
 "diagnostics.state.passed" = "通过";
@@ -928,7 +916,6 @@
 "shortcuts.request_timeout" = "请求超时";
 "shortcuts.error.policy_mismatch" = "存储的权限与已应用草稿不一致。请核对当前值后重试。";
 "shortcuts.policy_verified" = "权限已应用并重读核对。";
-"shortcuts.permissions_footer" = "修改仅保留在草稿中，点击应用后生效。设备端调度器会对每个请求执行已存储的权限。";
 "shortcuts.section.action_check" = "调度器检查";
 "shortcuts.action.read_documents" = "通过调度器读取文档目录";
 "shortcuts.action.read_verified" = "调度器已读取并返回 %ld 个文档目录条目。";
@@ -939,7 +926,6 @@
 "shortcuts.inbox.verified" = "%@ 已通过收件箱完整性与格式校验。";
 "shortcuts.inbox.removed" = "已从收件箱移除 %@。";
 "shortcuts.inbox.confirm_remove" = "移除此密封附件？";
-"shortcuts.inbox.footer" = "仅限应用内：Osmium 没有分享扩展，附件只能在此添加，不能从其他应用分享。校验会检查字节数、SHA-256 和载荷格式。条目仍保留在暂存区，直到已授权模块执行导入。";
 "shortcuts.section.share_limits" = "分享导入限额";
 "shortcuts.limit.wallpaper_pack" = "壁纸包";
 "shortcuts.limit.inspector_pack" = "检查器归档";
@@ -1006,12 +992,10 @@
 "module.e6.config_transfer.subtitle" = "导出 Osmium 配置";
 
 "settings.section.transfer" = "主题与配置迁移";
-"settings.footer.preferences" = "修改在点击“应用”前只保留在本页。应用会写入并重读后再反馈成功。";
 "settings.preferences.verified" = "已写入并校验";
 
 /* Local Themes */
 "themes.section.library" = "已安装主题";
-"themes.footer.library" = "选择主题只修改本页草稿。点击“应用”后设为当前主题，其强调色会应用于整个应用。";
 "themes.loading" = "正在读取主题…";
 "themes.empty.title" = "尚未安装主题";
 "themes.empty.message" = "导入 .wqtheme 文件即可安装主题。当前构建不内置任何主题。";
@@ -1019,7 +1003,6 @@
 "themes.badge.active" = "当前";
 "themes.built_in" = "内置";
 "themes.section.import" = "导入主题";
-"themes.footer.import" = "选择文件只会解析并准备预览，点击“应用”前不会安装。";
 "themes.action.import" = "选择 .wqtheme 文件";
 "themes.reading" = "正在读取主题文件…";
 "themes.import.file" = "文件";
@@ -1064,12 +1047,10 @@
 "themes.action.restore_previous" = "恢复上一次安装";
 "themes.action.restore_default" = "恢复默认主题";
 "themes.section.outcome" = "最近结果";
-"themes.footer.outcome" = "只有重读存储状态后才显示结果。";
 "themes.message.applied" = "已应用并校验";
 
 /* Configuration Transfer */
 "config.section.store" = "配置存储";
-"config.footer.store" = "只读查看当前存储、摘要与已应用的迁移。";
 "config.loading" = "正在查看存储…";
 "config.store.schema" = "结构版本";
 "config.store.digest" = "存储 SHA-256";
@@ -1142,7 +1123,6 @@
 "config.journal.state.failed" = "失败";
 "config.action.resume" = "恢复被中断的迁移";
 "config.section.export" = "导出与分享";
-"config.footer.export" = "导出会把已校验的文件写入临时目录用于分享。";
 "config.exporting" = "正在导出…";
 "config.action.export_osmium" = "导出 Osmium 配置包";
 "config.action.export_facet" = "导出 Facet 便携设置";
@@ -1171,7 +1151,6 @@
 
 /* Settings Transfer Drafts */
 "themes.section.draft" = "待应用的更改";
-"themes.footer.draft" = "点击“应用”前不会写入任何内容。应用会按顺序执行这些更改，并在反馈成功前重读存储。";
 "themes.draft.empty" = "没有待应用的更改。可选择主题、导入文件或暂存恢复操作。";
 "themes.intent.install" = "安装导入的主题";
 "themes.intent.set_active" = "设为当前主题";
@@ -1215,7 +1194,7 @@
 "tweaks.backup_date" = "备份时间";
 "tweaks.apps" = "应用";
 "tweaks.leave_blank_or_enter_0_to_clear" = "留空或输入 0 清除";
-"tweaks.app_badges" = "应用角标";
+"tweaks.app_badges" = "应用角标数量修改";
 "tweaks.app_name_or_identifier" = "应用名称或标识符";
 "tweaks.device_configuration" = "设备配置";
 "tweaks.inspect_device_plist" = "查看设备 plist";
@@ -1290,19 +1269,15 @@
 "tweaks.carrier_signal_and_icons" = "运营商、信号与图标";
 "tweaks.appearance" = "界面外观";
 "tweaks.status_bar_and_appearance" = "状态栏与外观";
-"tweaks.status_bar_archive_ios_27_or_later" = "状态栏设置 · iOS 27 及以上";
-"tweaks.classic_status_bar" = "经典状态栏";
 "tweaks.status.replace_warning" = "这里只显示可识别的字段。应用新配置会整体替换当前状态栏设置。";
 "tweaks.remove_current_override_file" = "恢复系统默认状态栏";
 "tweaks.status.removal_warning" = "恢复默认后请重启设备，切勿单独重新加载主屏幕。";
-"tweaks.status.absent" = "当前全是系统默认。";
 "tweaks.delete" = "删除";
 "tweaks.preset_name" = "预设名称";
 "tweaks.add_current_settings_as_a_preset" = "将当前设置加入预设";
 "tweaks.import_json_presets" = "导入 JSON 预设";
 "tweaks.export_all_presets" = "导出全部预设";
 "tweaks.local_presets" = "本地预设";
-"tweaks.presets.instructions" = "轻点预设载入设置。应用时保存列表和已修改的状态栏。导入后需手动开启返回提示。";
 "tweaks.presets.verified" = "已重读核对本地预设，设备配置未变。";
 "tweaks.fill_in_all_enabled_custom_text_fields" = "请填写已开启的自定义文字。";
 "tweaks.status.text_limits" = "经典状态栏时间最多 63 字节，运营商及标签 99 字节，返回提示 255 字节。";
@@ -2061,14 +2036,12 @@
 /* 0.3.5 */
 "cleaner.scanning" = "正在扫描应用缓存…";
 "home.respring.title" = "重启 SpringBoard";
-"home.respring.subtitle" = "主屏幕短暂黑屏后重新加载，不会注销或重启手机";
 "home.respring.confirm.title" = "重启 SpringBoard？";
 "home.respring.confirm.message" = "主屏幕会短暂黑屏并重新加载，未保存的内容可能丢失。";
 "home.respring.running.title" = "正在重启 SpringBoard…";
 "home.respring.running.message" = "设备可能会短暂回到锁屏。";
 "home.respring.timeout.title" = "重启未完成。";
 "home.respring.timeout.message" = "当前系统版本可能不支持此方法。可以关闭此页面，稍后手动重启设备。";
-"home.access.wallet.write_unverified" = "Wallet Passes：可读已验证 · 写入未验证";
 "files.locations.probe.readable_write_unverified" = "可读 · 写入未验证";
 
 /* Gemini R1 residuals: appearance/wallet errors + cleaner notes/failures */
@@ -2196,5 +2169,12 @@
 "tweaks.gestalt.compat.needs_ios27" = "此能力需要 iOS 27 或更高版本。";
 "tweaks.gestalt.compat.siri_on_device" = "未知：本机型上更改 Siri 本地能力类型未经验证，可能影响 Siri 界面。";
 "tweaks.gestalt.compat.always_listening_siri" = "未知：本机型具备常开 Hey Siri 硬件，但此标记的具体作用未经验证。";
-"tweaks.gestalt.compat.internal_risk" = "软件标记，本机型可生效；开启期间部分服务行为可能不同。";
 "tweaks.gestalt.compat.unknown_device" = "未知：本机型的兼容性未经验证。";
+"wallet.crop.title" = "裁剪";
+"wallet.crop.reset" = "重置";
+"wallet.crop.done" = "完成";
+"tweaks.hide_format" = "隐藏%@";
+"tweaks.catalog.internal.subtitle" = "显示 Apple 内部功能菜单";
+"tweaks.catalog.storage.subtitle" = "将系统标记为内部构建";
+"tweaks.catalog.srd.subtitle" = "将设备标记为安全研究设备";
+"tweaks.catalog.internalSettings.subtitle" = "显示内部设置包";

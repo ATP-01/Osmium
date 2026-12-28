@@ -181,13 +181,6 @@ final class OsmiumUITests: XCTestCase {
             list: toolboxList
         )
         verifyModuleDetail(
-            rowID: "module.row.dataBackup",
-            detailID: "module.detail.dataBackup",
-            screenshotName: nil,
-            in: app,
-            list: toolboxList
-        )
-        verifyModuleDetail(
             rowID: "module.row.mobileGestalt",
             detailID: "module.detail.mobileGestalt",
             screenshotName: "10-Toolbox-MobileGestalt",
@@ -222,20 +215,6 @@ final class OsmiumUITests: XCTestCase {
             in: app,
             list: settingsList
         )
-        verifyModuleDetail(
-            rowID: "module.row.pairingDiagnostics",
-            detailID: "module.detail.pairingDiagnostics",
-            screenshotName: nil,
-            in: app,
-            list: settingsList
-        )
-        verifyModuleDetail(
-            rowID: "module.row.shortcutsShare",
-            detailID: "module.detail.shortcutsShare",
-            screenshotName: nil,
-            in: app,
-            list: settingsList
-        )
 
         // 0.3.5: internal ledger pages are gone; the log stays.
         let logRow = scrollToElement(identifier: "settings.row.systemLog", in: app, list: settingsList)
@@ -261,11 +240,30 @@ final class OsmiumUITests: XCTestCase {
             "Apply must only appear once a draft is modified"
         )
 
-        let foldersFirst = app.switches["settings.files.foldersFirst"].firstMatch
-        XCTAssertTrue(foldersFirst.waitForExistence(timeout: 5))
-        let originalValue = try XCTUnwrap(foldersFirst.value as? String)
-        tapSwitch(foldersFirst)
-        waitForSwitchValue(foldersFirst, toDifferFrom: originalValue)
+        // Appearance picker is the remaining draft preference
+        // (file sort/folders/confirm rows removed in 0.3.10).
+        let appearance = app.descendants(matching: .any)["settings.appearance"].firstMatch
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+        let optionLabels: Set<String> = [
+            "System", "Light", "Dark", "Sistema", "Claro", "Oscuro",
+            "システム", "ライト", "ダーク", "시스템", "라이트", "다크",
+            "跟随系统", "浅色", "深色", "跟隨系統", "淺色",
+        ]
+        func chooseDifferentAppearance() throws {
+            let current = appearance.label + " " + ((appearance.value as? String) ?? "")
+            appearance.tap()
+            let otherLabels = optionLabels.filter { !current.contains($0) }
+            let menuButton = app.buttons.matching(
+                NSPredicate(format: "label IN %@", Array(otherLabels))
+            ).firstMatch
+            XCTAssertTrue(menuButton.waitForExistence(timeout: 5),
+                          "Appearance menu must present")
+            let options = app.buttons.allElementsBoundByIndex.filter {
+                optionLabels.contains($0.label)
+            }
+            try XCTUnwrap(options.first { !current.contains($0.label) }).tap()
+        }
+        try chooseDifferentAppearance()
 
         let apply = app.buttons["settings.preferences.apply"].firstMatch
         XCTAssertTrue(apply.waitForExistence(timeout: 5), "Modifying a preference must reveal Apply")
@@ -277,12 +275,10 @@ final class OsmiumUITests: XCTestCase {
             app.buttons["settings.preferences.apply"].waitForExistence(timeout: 2),
             "Discarding the draft must remove Apply"
         )
-        XCTAssertEqual(foldersFirst.value as? String, originalValue)
 
-        tapSwitch(foldersFirst)
+        try chooseDifferentAppearance()
         let applyAgain = app.buttons["settings.preferences.apply"].firstMatch
         XCTAssertTrue(applyAgain.waitForExistence(timeout: 5))
-        waitForSwitchValue(foldersFirst, toDifferFrom: originalValue)
         applyAgain.tap()
 
         let verified = app.descendants(matching: .any)["settings.preferences.verified"].firstMatch
@@ -338,36 +334,6 @@ final class OsmiumUITests: XCTestCase {
         let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
         XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
 
-        // Data & Backups
-        let backupRow = scrollToElement(identifier: "module.row.dataBackup", in: app, list: toolboxList)
-        XCTAssertTrue(backupRow.exists)
-        backupRow.tap()
-
-        let backupDetail = app.descendants(matching: .any)["module.detail.dataBackup"].firstMatch
-        XCTAssertTrue(backupDetail.waitForExistence(timeout: 5))
-        // Source selection lives in Restore mode; the page opens
-        // in Create mode, where chooseSource is intentionally hidden.
-        switchBackupToRestore(in: app)
-        XCTAssertTrue(
-            app.buttons["backup.chooseSource"].firstMatch.waitForExistence(timeout: 5),
-            "Data & Backups must open a real document importer"
-        )
-        // Provider presence is not authorization: before any successful
-        // authorized operation the page must say access is required (no
-        // provider) or not yet verified (per-root grants pending a scan).
-        XCTAssertTrue(
-            app.descendants(matching: .any)["backup.authorizationRequired"].firstMatch.exists
-                || app.descendants(matching: .any)["backup.authorizationUnverified"].firstMatch.exists,
-            "Data & Backups must honestly report required or unverified container authorization"
-        )
-        XCTAssertFalse(
-            app.buttons["backup.apply"].firstMatch.exists,
-            "Apply must not be offered before a real write configuration exists"
-        )
-        attachScreenshot(named: "14-Toolbox-DataBackup")
-        navigateBack(in: app)
-        XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
-
         // Cleaner
         let cleanerRow = scrollToElement(identifier: "module.row.cleaner", in: app, list: toolboxList)
         XCTAssertTrue(cleanerRow.exists)
@@ -375,17 +341,13 @@ final class OsmiumUITests: XCTestCase {
 
         let cleanerDetail = app.descendants(matching: .any)["module.detail.cleaner"].firstMatch
         XCTAssertTrue(cleanerDetail.waitForExistence(timeout: 5))
-        XCTAssertTrue(
-            app.buttons["cleaner.cleanLocalTempButton"].firstMatch.exists,
-            "Cleaner must keep the real local temporary cleanup"
-        )
         // Provider presence is not authorization: before any successful
         // authorized operation the page must say access is required (no
         // provider) or not yet verified (per-root grants pending a scan).
         XCTAssertTrue(
             app.descendants(matching: .any)["cleaner.authorizationRequired"].firstMatch.exists
-                || app.descendants(matching: .any)["cleaner.authorizationUnverified"].firstMatch.exists,
-            "Cleaner must honestly report required or unverified container authorization"
+                || app.buttons["cleaner.scan"].firstMatch.exists,
+            "Cleaner must offer scan or report required authorization"
         )
         XCTAssertFalse(
             app.buttons["cleaner.apply"].firstMatch.exists,
@@ -395,84 +357,7 @@ final class OsmiumUITests: XCTestCase {
         navigateBack(in: app)
     }
 
-    /// The real local Documents temporary cleanup runs on the simulator and must report a real result.
-    @MainActor
-    func testCleanerLocalTemporaryCleanupRunsForReal() {
-        let app = XCUIApplication()
-        app.launch()
-
-        let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
-        tabBar.buttons.element(boundBy: 2).tap()
-
-        let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
-        XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
-
-        let cleanerRow = scrollToElement(identifier: "module.row.cleaner", in: app, list: toolboxList)
-        XCTAssertTrue(cleanerRow.exists)
-        cleanerRow.tap()
-
-        let cleanerDetail = app.descendants(matching: .any)["module.detail.cleaner"].firstMatch
-        XCTAssertTrue(cleanerDetail.waitForExistence(timeout: 5))
-
-        let cleanButton = app.buttons["cleaner.cleanLocalTempButton"].firstMatch
-        XCTAssertTrue(cleanButton.waitForExistence(timeout: 5))
-        cleanButton.tap()
-
-        let result = app.descendants(matching: .any)["cleaner.localTempResult"].firstMatch
-        XCTAssertTrue(
-            result.waitForExistence(timeout: 15),
-            "Local temporary cleanup must report a real engine result"
-        )
-        attachScreenshot(named: "16-Cleaner-LocalTempResult")
-    }
-
-    /// Backup source selection must open a real document importer.
-    @MainActor
-    func testBackupSourceOpensRealDocumentImporter() {
-        let app = XCUIApplication()
-        app.launch()
-
-        let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
-        tabBar.buttons.element(boundBy: 2).tap()
-
-        let toolboxList = app.descendants(matching: .any)["toolbox.list"].firstMatch
-        XCTAssertTrue(toolboxList.waitForExistence(timeout: 5))
-
-        let backupRow = scrollToElement(identifier: "module.row.dataBackup", in: app, list: toolboxList)
-        XCTAssertTrue(backupRow.exists)
-        backupRow.tap()
-
-        switchBackupToRestore(in: app)
-        let chooseSource = app.buttons["backup.chooseSource"].firstMatch
-        XCTAssertTrue(chooseSource.waitForExistence(timeout: 5))
-        chooseSource.tap()
-
-        // The system document picker must appear; no fake in-app placeholder is acceptable.
-        let picker = app.descendants(matching: .any)["com.apple.DocumentsApp"].firstMatch
-        let anyPickerElement = app.otherElements.firstMatch
-        XCTAssertTrue(
-            picker.waitForExistence(timeout: 8) || anyPickerElement.waitForExistence(timeout: 8),
-            "Choosing a backup source must present the system document importer"
-        )
-        attachScreenshot(named: "17-Backup-DocumentImporter")
-    }
-
     // MARK: - Helpers
-
-    @MainActor
-    private func switchBackupToRestore(in app: XCUIApplication) {
-        let restore = app.buttons.matching(
-            NSPredicate(
-                format: "label IN %@",
-                ["Restore From Backup", "从备份恢复"])
-        ).firstMatch
-        XCTAssertTrue(
-            restore.waitForExistence(timeout: 5),
-            "Backup operation picker should offer Restore")
-        restore.tap()
-    }
 
     @MainActor
     private func verifyModuleDetail(
@@ -493,7 +378,7 @@ final class OsmiumUITests: XCTestCase {
             let destinations = [
                 ("status.config", "Status Bar", "状态栏"),
                 ("status.glass", "Liquid Glass", "液态玻璃"),
-                ("status.badges", "App Badges", "应用角标")
+                ("status.badges", "App Badge Counts", "应用角标数量修改")
             ]
             for (identifier, english, chinese) in destinations {
                 let link = app.buttons[identifier].firstMatch
@@ -560,11 +445,6 @@ final class OsmiumUITests: XCTestCase {
                 XCTAssertTrue(
                     unavailable.waitForExistence(timeout: 5),
                     "Wallpapers must report unavailable without privileged access"
-                )
-                let summary = app.descendants(matching: .any)["wallpapers.summary"].firstMatch
-                XCTAssertTrue(
-                    summary.waitForExistence(timeout: 5),
-                    "Wallpapers summary must remain visible without privileged access"
                 )
                 XCTAssertFalse(app.buttons["appearance.apply"].exists)
             }

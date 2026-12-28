@@ -1083,6 +1083,19 @@ public final class CleanerViewModel {
         })
     }
 
+    /// Entries that did not complete, as a unique-ID union:
+    /// one entry can carry several failures and also appear in
+    /// a skipped list (invalid entries record both), so summing
+    /// the three counts double-counted it in the partial copy.
+    /// IDs fold case-insensitively, like every other entry-ID
+    /// comparison in the cleaner.
+    static func failedEntryCount(_ result: CacheCleanResult) -> Int {
+        Set(result.failures.map { $0.entryID.lowercased() })
+            .union(result.skippedInvalidIDs.map { $0.lowercased() })
+            .union(result.skippedExcludedIDs.map { $0.lowercased() })
+            .count
+    }
+
     public var selectedEntries: [CacheScanEntry] {
         // Selectable only (stage 19): a rescan can turn a
         // selected row limited/excluded, and leaving it in the
@@ -1595,16 +1608,25 @@ public final class CleanerViewModel {
             let cleanedFolded = Set(
                 cleanOutcome.result.cleanedEntryIDs
                     .map { $0.lowercased() })
+            // Fold only among selectable rows, like scan/cache
+            // replay: a rescan row that came back limited,
+            // excluded, or identity-unverified must drop out of
+            // the selection instead of staying selected (and
+            // keeping Apply armed) for an entry clean can only
+            // skip.
+            let selectableMerged = merged.entries.filter {
+                !$0.excluded && !$0.limited && $0.identityVerified
+            }
             draft.selectedEntryIDs = Self.foldedSelection(
                 draft.selectedEntryIDs.filter {
                     !cleanedFolded.contains($0.lowercased())
                 },
-                among: merged.entries)
+                among: selectableMerged)
             appliedDraft.selectedEntryIDs = Self.foldedSelection(
                 appliedDraft.selectedEntryIDs.filter {
                     !cleanedFolded.contains($0.lowercased())
                 },
-                among: merged.entries)
+                among: selectableMerged)
 
             if cleanOutcome.result.cancelled || rescanCancelled
                 || !merged.completed {
@@ -1640,19 +1662,36 @@ public final class CleanerViewModel {
                 )
             } else {
                 // Partial: keep the surviving selection so the user can retry or discard.
-                let failedCount = cleanOutcome.result.failures.count
-                    + cleanOutcome.result.skippedInvalidIDs.count
-                    + cleanOutcome.result.skippedExcludedIDs.count
-                outcome = .partial(
-                    String(
-                        format: NSLocalizedString("cleaner.result.partial_format", comment: ""),
-                        cleanOutcome.result.cleanedEntryIDs.count,
-                        failedCount,
-                        cleanOutcome.result.failures.first?.reason
-                            ?? cleanOutcome.rescan.notes.first
-                            ?? NSLocalizedString("cleaner.result.no_detail", comment: "")
+                let failedCount = Self.failedEntryCount(
+                    cleanOutcome.result)
+                if failedCount == 0 {
+                    // Rescan-only partial: every entry cleaned,
+                    // but the rescan failed or did not complete,
+                    // so nothing confirmed the result. Report
+                    // what was deleted plus the rescan note —
+                    // never "0 could not be completed".
+                    outcome = .partial(
+                        String(
+                            format: NSLocalizedString("cleaner.result_format", comment: ""),
+                            cleanOutcome.result.deletedItemCount,
+                            AppSizeFormatter.text(
+                                cleanOutcome.result.deletedAllocatedBytes)
+                        ) + " " + (cleanOutcome.rescan.notes.first
+                            ?? NSLocalizedString("cleaner.scan.incomplete", comment: ""))
                     )
-                )
+                } else {
+                    outcome = .partial(
+                        String(
+                            format: NSLocalizedString("cleaner.result.partial_format", comment: ""),
+                            Set(cleanOutcome.result.cleanedEntryIDs
+                                .map { $0.lowercased() }).count,
+                            failedCount,
+                            cleanOutcome.result.failures.first?.reason
+                                ?? cleanOutcome.rescan.notes.first
+                                ?? NSLocalizedString("cleaner.result.no_detail", comment: "")
+                        )
+                    )
+                }
             }
         } catch {
             // Clean failed (possibly mid-delete): pre-clean sizes

@@ -40,14 +40,19 @@ struct GlassPage: View {
     private func switches(_ title: String, _ items: [GlassSwitchDescriptor]) -> some View {
         Section(title) {
             ForEach(items) { item in
-                Toggle(tweakTitles[item.key] ?? item.title, isOn: Binding(
-                    get: { editor.draft.toggles[item.key] ?? false },
-                    set: { editor.draft.toggles[item.key] = $0 }
-                ))
-                    .accessibilityIdentifier("glass.\(item.key)")
-                if item.warning != nil {
-                    Text(tweakString("tweaks.glass.layout_warning"))
-                        .font(.caption).foregroundStyle(StatusTone.warning.foregroundColor)
+                // Warning belongs to this toggle's row, not a
+                // parallel section row (Yuhao 0.3.10).
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(tweakTitles[item.key] ?? item.title, isOn: Binding(
+                        get: { editor.draft.toggles[item.key] ?? false },
+                        set: { editor.draft.toggles[item.key] = $0 }
+                    ))
+                        .accessibilityIdentifier("glass.\(item.key)")
+                    if item.warning != nil {
+                        Text(tweakString("tweaks.glass.layout_warning"))
+                            .font(.caption)
+                            .foregroundStyle(StatusTone.warning.foregroundColor)
+                    }
                 }
             }
         }

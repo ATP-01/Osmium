@@ -417,11 +417,22 @@ extension CacheScanner {
             checked += 1
             let containerName = (instance.dataContainerPath as NSString)
                 .lastPathComponent
+            // Scan-side marking mirrors clean per target,
+            // as in the plain scanner (see
+            // mainTargetsExcluded): a protected prefix at,
+            // above, or under either clean target excludes
+            // the entry here (target-level, not
+            // container-level), not only at delete time.
             let isExcluded = Self.isOwnBundle(instance.bundleID)
                 || exclusions.isExcluded(
                     bundleID: instance.bundleID,
                     instanceID: instance.id,
                     path: instance.dataContainerPath)
+                || Self.mainTargetsExcluded(
+                    bundleID: instance.bundleID,
+                    instanceID: instance.id,
+                    containerPath: instance.dataContainerPath,
+                    exclusions: exclusions)
             if isExcluded { excludedCount += 1 }
 
             var cacheMeasure = TreeMeasurement.empty
@@ -475,7 +486,16 @@ extension CacheScanner {
                                                 bundleID: $0.bundleID,
                                                 instanceID: $0.id,
                                                 path: $0
-                                                    .dataContainerPath)))
+                                                    .dataContainerPath)
+                                            && !Self
+                                                .mainTargetsExcluded(
+                                                    bundleID: $0
+                                                        .bundleID,
+                                                    instanceID: $0.id,
+                                                    containerPath: $0
+                                                        .dataContainerPath,
+                                                    exclusions:
+                                                        exclusions)))
                             }.count
                         checked -= 1
                         break
@@ -683,11 +703,19 @@ extension CacheScanner {
                 stage: .scanningCrashLogs))
             let outcome = await Self.crashLogEntryFD(
                 lease: crashLogLease, isLeaf: crashLogLeaseIsLeaf,
+                exclusions: exclusions,
                 cancellation: cancellation)
             if outcome.cancelled { cancelled = true }
             if let crash = outcome.entry {
                 entries.append(crash)
-                if crash.limited { limitedCount += 1 }
+                // An excluded crash row is a designed skip:
+                // its limitedness must not poison
+                // `completed`, exactly like an excluded
+                // main row.
+                if crash.limited && !crash.excluded {
+                    limitedCount += 1
+                }
+                if crash.excluded { excludedCount += 1 }
             }
         }
         entries.sort {
@@ -755,7 +783,28 @@ extension CacheScanner {
         return (child, true)
     }
 
-    private static func limitedCrashLogEntry() -> CacheScanEntry {
+    /// Scan-side mirror of clean's crash-target exclusion,
+    /// as in the plain crash scan: a protected prefix at
+    /// or above the CrashReporter directory
+    /// (`isExcluded(path:)`) or inside it
+    /// (`containsProtectedPath`, purging would delete the
+    /// protected subtree) excludes the entry here, not
+    /// only when cleanFD re-checks it — otherwise the row
+    /// scans as selectable/reclaimable and only fails at
+    /// delete time.
+    private static func crashLogExcluded(
+        exclusions: CacheExclusionPolicy
+    ) -> Bool {
+        exclusions.isExcluded(
+            bundleID: nil, instanceID: nil,
+            path: AppCrashLogLocation.directoryPath)
+            || exclusions.containsProtectedPath(
+                under: AppCrashLogLocation.directoryPath)
+    }
+
+    private static func limitedCrashLogEntry(
+        excluded: Bool
+    ) -> CacheScanEntry {
         CacheScanEntry(
             id: "crash-logs",
             kind: .crashLogs,
@@ -777,7 +826,7 @@ extension CacheScanner {
             cacheKnown: false,
             tempKnown: true,
             limited: true,
-            excluded: false,
+            excluded: excluded,
             selectedByDefault: false,
             hardLinkDuplicatesSkipped: 0)
     }
@@ -786,11 +835,15 @@ extension CacheScanner {
     /// ancestor). Identity snapshot lets clean re-verify by fstat.
     /// A lease that cannot be walked yields a limited entry, not
     /// silence; cancellation is reported, not swallowed.
+    /// `exclusions` defaults empty only for callers with no
+    /// policy in hand; production scan routes pass theirs.
     static func crashLogEntryFD(
         lease: any AccessLease,
         isLeaf: Bool = false,
+        exclusions: CacheExclusionPolicy = CacheExclusionPolicy(),
         cancellation: AppCancellationToken? = nil
     ) async -> CrashLogFDOutcome {
+        let excluded = crashLogExcluded(exclusions: exclusions)
         if cancellation?.isCancelled == true {
             return CrashLogFDOutcome(entry: nil, cancelled: true)
         }
@@ -803,21 +856,25 @@ extension CacheScanner {
             return CrashLogFDOutcome(entry: nil, cancelled: true)
         } catch {
             return CrashLogFDOutcome(
-                entry: limitedCrashLogEntry(), cancelled: false)
+                entry: limitedCrashLogEntry(excluded: excluded),
+                cancelled: false)
         }
         let outcome = await crashLogEntryFD(
-            resolvedLease: dirLease, cancellation: cancellation)
+            resolvedLease: dirLease, excluded: excluded,
+            cancellation: cancellation)
         if owns { await dirLease.close() }
         return outcome
     }
 
     private static func crashLogEntryFD(
         resolvedLease dirLease: any AccessLease,
+        excluded: Bool,
         cancellation: AppCancellationToken?
     ) async -> CrashLogFDOutcome {
         guard let workspace = dirLease as? DirectoryWorkspace else {
             return CrashLogFDOutcome(
-                entry: limitedCrashLogEntry(), cancelled: false)
+                entry: limitedCrashLogEntry(excluded: excluded),
+                cancelled: false)
         }
         let identity: PosixStat?
         do {
@@ -828,7 +885,8 @@ extension CacheScanner {
         } catch { identity = nil }
         guard let identity else {
             return CrashLogFDOutcome(
-                entry: limitedCrashLogEntry(), cancelled: false)
+                entry: limitedCrashLogEntry(excluded: excluded),
+                cancelled: false)
         }
         let measure: TreeMeasurement
         do {
@@ -849,7 +907,8 @@ extension CacheScanner {
             return CrashLogFDOutcome(entry: nil, cancelled: true)
         } catch {
             return CrashLogFDOutcome(
-                entry: limitedCrashLogEntry(), cancelled: false)
+                entry: limitedCrashLogEntry(excluded: excluded),
+                cancelled: false)
         }
         if measure.cancelled || cancellation?.isCancelled == true {
             return CrashLogFDOutcome(entry: nil, cancelled: true)
@@ -885,8 +944,8 @@ extension CacheScanner {
                 cacheKnown: !limited,
                 tempKnown: true,
                 limited: limited,
-                excluded: false,
-                selectedByDefault: !limited,
+                excluded: excluded,
+                selectedByDefault: !limited && !excluded,
                 hardLinkDuplicatesSkipped:
                     measure.hardLinkDuplicatesSkipped),
             cancelled: false)
@@ -1200,7 +1259,13 @@ extension CacheScanner {
                                     path: remaining
                                         .dataContainerPath
                                         + "/"
-                                        + target.relativePath) {
+                                        + target.relativePath)
+                                && !exclusions
+                                    .containsProtectedPath(
+                                        under: remaining
+                                            .dataContainerPath
+                                            + "/"
+                                            + target.relativePath) {
                                 limitedCount += 1
                             }
                         }
@@ -1268,6 +1333,9 @@ extension CacheScanner {
                         bundleID: instance.bundleID,
                         instanceID: instance.id,
                         path: instance.dataContainerPath + "/"
+                            + custom.relativePath)
+                    || exclusions.containsProtectedPath(
+                        under: instance.dataContainerPath + "/"
                             + custom.relativePath)
                 var result: MeasureTargetResult?
                 if let child,
@@ -1444,11 +1512,19 @@ extension CacheScanner {
                     bundleID: entry.bundleID,
                     instanceID: entry.instanceID,
                     path: $0.path)
+                    // Reverse direction, same as plain clean: a
+                    // protected prefix under the snapshot would
+                    // be purged with its contents.
+                    || exclusions.containsProtectedPath(under: $0.path)
             } || entry.customRelativePath.map { rel in
-                exclusions.isExcluded(
+                let customPath = entry.containerPath.map { $0 + "/" + rel }
+                return exclusions.isExcluded(
                     bundleID: entry.bundleID,
                     instanceID: entry.instanceID,
-                    path: entry.containerPath.map { $0 + "/" + rel })
+                    path: customPath)
+                    || (customPath.map {
+                        exclusions.containsProtectedPath(under: $0)
+                    } ?? false)
             } ?? false
             if entry.excluded
                 || Self.isOwnBundle(entry.bundleID)

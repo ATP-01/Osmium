@@ -79,8 +79,6 @@ public struct ConfigTransferView: View {
             .accessibilityIdentifier("config.refresh")
         } header: {
             Text("config.section.store")
-        } footer: {
-            Text("config.footer.store")
         }
     }
 
@@ -105,8 +103,6 @@ public struct ConfigTransferView: View {
             .accessibilityIdentifier("config.exportOsmium")
         } header: {
             Text("config.section.export")
-        } footer: {
-            Text("config.footer.export")
         }
     }
 

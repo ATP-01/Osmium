@@ -243,11 +243,53 @@ public struct GestaltDocument: @unchecked Sendable {
     }
 
     public mutating func restoreDynamicIslandLayout(from originalArtworkEntry: OriginalPlistEntry) throws {
-        guard var currentArtwork = extra[GestaltKeys.artwork] as? [String: Any] else { return }
-        let originalArtwork = try originalArtworkEntry.decodeRaw() as? [String: Any]
+        let originalRaw = try originalArtworkEntry.decodeRaw()
+        if originalArtworkEntry.existed, !(originalRaw is [String: Any]) {
+            throw SystemTweaksError.missingOriginalBaseline(
+                "Recorded original artwork is not a dictionary; Dynamic Island layout cannot be restored.")
+        }
+        let originalArtwork = originalRaw as? [String: Any]
+        guard let currentRaw = extra[GestaltKeys.artwork] else {
+            // Artwork is missing now but a baseline exists: rebuild
+            // it instead of silently reporting a restore that did
+            // nothing. No current artwork means no unrelated artwork
+            // edits to preserve, so the whole recorded dict returns.
+            // A baseline with no artwork at all already matches the
+            // current absence.
+            if let originalArtwork {
+                set(originalArtwork, for: GestaltKeys.artwork)
+            }
+            return
+        }
+        guard var currentArtwork = currentRaw as? [String: Any] else {
+            throw SystemTweaksError.invalidPlist(
+                "Artwork dictionary is malformed and cannot be edited.")
+        }
         currentArtwork[GestaltKeys.artworkDeviceSubType] = originalArtwork?[GestaltKeys.artworkDeviceSubType]
         let shouldRemoveArtwork = currentArtwork.isEmpty && !originalArtworkEntry.existed
         set(shouldRemoveArtwork ? nil : currentArtwork, for: GestaltKeys.artwork)
+    }
+
+    /// The recorded original for `key`, or a throw. A missing
+    /// baseline must never fall back to the current value: that
+    /// would report a "restore" that restores the edited state
+    /// onto itself. Migration allowance for ledgers written
+    /// before full-group pinning: a key with no baseline that is
+    /// also currently absent restores to absent, which is the
+    /// only value it can honestly claim; missing baseline plus a
+    /// present value throws.
+    private func originalBaseline(
+        for key: String,
+        in snapshot: GestaltDocumentSnapshot
+    ) throws -> OriginalPlistEntry {
+        if let recorded = snapshot.originals[key] {
+            return recorded
+        }
+        if extra[key] == nil {
+            return .absent
+        }
+        throw SystemTweaksError.missingOriginalBaseline(
+            "No recorded original value for '\(key)'; refusing to treat the current value as the original.")
     }
 
     public func applying(
@@ -273,15 +315,26 @@ public struct GestaltDocument: @unchecked Sendable {
                 case .enable:
                     try edited.setTyped(capability.enabledValue(for: key), for: key)
                 case .disable:
-                    let original = try snapshot.originals[key] ?? originalEntry(for: key)
+                    let original = try originalBaseline(for: key, in: snapshot)
                     try edited.setTyped(original.typedValue, for: key)
                 case .removeAdded:
                     edited.set(nil, for: key)
                 }
             }
             if capability.id == "dynamicIsland", choice == .disable || choice == .removeAdded {
-                let originalArtwork = try snapshot.originals[GestaltKeys.artwork] ?? originalEntry(for: GestaltKeys.artwork)
+                let originalArtwork = try originalBaseline(for: GestaltKeys.artwork, in: snapshot)
                 try edited.restoreDynamicIslandLayout(from: originalArtwork)
+            }
+        }
+
+        for key in patch.restoreOriginalKeys {
+            let original = try originalBaseline(for: key, in: snapshot)
+            if key == GestaltKeys.artwork {
+                // Restore only the DI subtype field; a whole-dict
+                // restore would clobber unrelated artwork edits.
+                try edited.restoreDynamicIslandLayout(from: original)
+            } else {
+                try edited.setTyped(original.typedValue, for: key)
             }
         }
 
@@ -310,11 +363,11 @@ public struct GestaltDocument: @unchecked Sendable {
             case .enable:
                 flags = .enabled
             case .restoreOriginal:
-                if let saved = snapshot.cachedOptionsOriginal {
-                    flags = try DeviceCacheOptions.resolveOriginalFlags(saved, in: self, using: resolved)
-                } else {
-                    flags = try DeviceCacheOptions.flags(in: self, using: resolved)
+                guard let saved = snapshot.cachedOptionsOriginal else {
+                    throw SystemTweaksError.missingOriginalBaseline(
+                        "No recorded original FaceTime audio cache options; refusing to treat the current flags as the original.")
                 }
+                flags = try DeviceCacheOptions.resolveOriginalFlags(saved, in: self, using: resolved)
             case .chinaDefault:
                 flags = .restricted
             }
@@ -330,11 +383,11 @@ public struct GestaltDocument: @unchecked Sendable {
             case .disable:
                 enabled = false
             case .restoreOriginal:
-                if let saved = snapshot.wapiOriginal {
-                    enabled = try DeviceCacheOptions.resolveOriginalWAPI(saved, in: self, using: resolved)
-                } else {
-                    enabled = try DeviceCacheOptions.wapi(in: self, using: resolved)
+                guard let saved = snapshot.wapiOriginal else {
+                    throw SystemTweaksError.missingOriginalBaseline(
+                        "No recorded original WAPI cache option; refusing to treat the current value as the original.")
                 }
+                enabled = try DeviceCacheOptions.resolveOriginalWAPI(saved, in: self, using: resolved)
             case .chinaDefault:
                 enabled = true
             }

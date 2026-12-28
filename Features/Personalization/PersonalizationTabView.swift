@@ -13,7 +13,6 @@ public struct PersonalizationTabView: View {
                 NavigationLink(value: AppRoute.module(.wallet)) {
                     ModuleRow(
                         "module.d1.wallet",
-                        subtitle: "module.d1.wallet.subtitle",
                         systemImage: "creditcard.fill",
                         tint: .purple
                     )
@@ -25,7 +24,6 @@ public struct PersonalizationTabView: View {
                 NavigationLink(value: AppRoute.module(.statusAppearance)) {
                     ModuleRow(
                         "module.d4.status_appearance",
-                        subtitle: "module.d4.status_appearance.subtitle",
                         systemImage: "paintpalette.fill",
                         tint: .blue
                     )
@@ -35,7 +33,6 @@ public struct PersonalizationTabView: View {
                 NavigationLink(value: AppRoute.module(.homeIcons)) {
                     ModuleRow(
                         "module.d5.home_icons",
-                        subtitle: "module.d5.home_icons.subtitle",
                         systemImage: "square.grid.2x2.fill",
                         tint: .indigo
                     )
@@ -45,7 +42,6 @@ public struct PersonalizationTabView: View {
                 NavigationLink(value: AppRoute.module(.wallpapersCarPlay)) {
                     ModuleRow(
                         "module.d6.wallpapers_carplay",
-                        subtitle: "module.d6.wallpapers_carplay.subtitle",
                         systemImage: "photo.on.rectangle.angled",
                         tint: .orange
                     )
@@ -55,7 +51,6 @@ public struct PersonalizationTabView: View {
                 NavigationLink(value: AppRoute.module(.audioCapture)) {
                     ModuleRow(
                         "module.d7.audio_capture",
-                        subtitle: "module.d7.audio_capture.subtitle",
                         systemImage: "speaker.wave.2.fill",
                         tint: .green
                     )
@@ -65,7 +60,6 @@ public struct PersonalizationTabView: View {
                 NavigationLink(value: AppRoute.module(.launchKeypads)) {
                     ModuleRow(
                         "module.d8.launch_keypads",
-                        subtitle: "module.d8.launch_keypads.subtitle",
                         systemImage: "circle.grid.3x3.fill",
                         tint: .teal
                     )

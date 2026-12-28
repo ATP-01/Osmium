@@ -15,29 +15,18 @@ public struct ToolboxTabView: View {
                 NavigationLink(value: AppRoute.module(.cleaner)) {
                     ModuleRow(
                         "module.c3.cleaner",
-                        subtitle: "module.c3.cleaner.subtitle",
                         systemImage: "trash.fill",
                         tint: .orange
                     )
                 }
                 .accessibilityIdentifier("module.row.cleaner")
 
-                NavigationLink(value: AppRoute.module(.dataBackup)) {
-                    ModuleRow(
-                        "module.c2.data_backup",
-                        subtitle: "module.c2.data_backup.subtitle",
-                        systemImage: "externaldrive.badge.timemachine",
-                        tint: .green
-                    )
-                }
-                .accessibilityIdentifier("module.row.dataBackup")
             }
 
             Section("toolbox.section.system") {
                 NavigationLink(value: AppRoute.module(.mobileGestalt)) {
                     ModuleRow(
                         "module.d2.mobilegestalt",
-                        subtitle: "module.d2.mobilegestalt.subtitle",
                         systemImage: "cpu.fill",
                         tint: .purple
                     )
@@ -47,7 +36,6 @@ public struct ToolboxTabView: View {
                 NavigationLink(value: AppRoute.module(.systemTweaks)) {
                     ModuleRow(
                         "module.d3.system_tweaks",
-                        subtitle: "module.d3.system_tweaks.subtitle",
                         systemImage: "slider.horizontal.3",
                         tint: .orange
                     )
@@ -57,7 +45,6 @@ public struct ToolboxTabView: View {
                 NavigationLink(value: AppRoute.module(.camera)) {
                     ModuleRow(
                         "module.d9.camera",
-                        subtitle: "module.d9.camera.subtitle",
                         systemImage: "camera.fill",
                         tint: .teal
                     )
