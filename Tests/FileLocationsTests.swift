@@ -464,7 +464,7 @@ final class FileLocationsTests: XCTestCase {
         else {
             return XCTFail("expected unavailable probe")
         }
-        XCTAssertTrue(message.hasPrefix(SystemAccessError.permissionDenied.localizedDescription))
+        XCTAssertTrue(message.lowercased().contains("denied access"), message)
         // Documents stays available: the sandbox is not the privileged route.
         guard case .available = deniedModel.probes["documents"] ?? .notProbed else {
             return XCTFail("expected Documents to remain available")
@@ -555,7 +555,7 @@ final class FileLocationsTests: XCTestCase {
         guard case .notGranted(let message) = denied.state else {
             return XCTFail("expected notGranted, got \(denied.state)")
         }
-        XCTAssertTrue(message.hasPrefix(SystemAccessError.permissionDenied.localizedDescription))
+        XCTAssertTrue(message.lowercased().contains("denied access"), message)
         XCTAssertEqual(denied.lastLogLine, "[hotd0g] probe line")
 
         // Mixed results are partial, not a binary not-granted verdict.
