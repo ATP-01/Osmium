@@ -29,7 +29,6 @@
 "wallet.error.no_replaceable_face" = "Esta tarjeta no tiene una cara reemplazable.";
 "wallet.error.original_face_oversize" = "La cara original de la tarjeta es demasiado grande para restaurarla.";
 "wallet.face.before" = "Antes";
-"wallet.face.main_format" = "Principal %lld \u00d7 %lld \u00b7 %lld archivos de ilustración";
 "wallet.error.photo_read_failed" = "No se pudo leer la foto.";
 "wallet.error.photo_too_large" = "La foto supera los 32 MB. Elige otra.";
 "wallet.notice.no_readable_cards" = "No hay tarjetas legibles.";
@@ -123,7 +122,6 @@
 "files.kind.file" = "Archivo";
 "files.locations.section.sandbox" = "Sandbox de la app";
 "files.locations.section.privileged" = "Directorios privilegiados";
-"files.locations.footer" = "El acceso privilegiado depende del certificado de firma. Si todas las ubicaciones privilegiadas no están disponibles, reinstala Osmium con un Bundle ID que coincida con el application-identifier del certificado.";
 "files.locations.documents" = "Documentos de Osmium";
 "files.locations.mobile_library" = "Mobile Library";
 "files.locations.springboard" = "SpringBoard";
@@ -316,24 +314,18 @@
 "module.c3.cleaner" = "Limpiador";
 "module.c3.cleaner.subtitle" = "Escanea y limpia las cachés de otras apps";
 "module.d1.wallet" = "Tarjetas de Wallet";
-"module.d1.wallet.subtitle" = "Previsualiza, reemplaza y restaura el diseño de las tarjetas";
 "module.d2.mobilegestalt" = "MobileGestalt";
 "module.d2.mobilegestalt.subtitle" = "Capacidades del dispositivo, región de venta y copias de seguridad";
 "module.d3.system_tweaks" = "Ajustes del sistema";
 "module.d3.system_tweaks.subtitle" = "Pantalla, pantalla de inicio, notificaciones y accesibilidad";
 "module.d4.status_appearance" = "Barra de estado y apariencia";
-"module.d4.status_appearance.subtitle" = "Reemplazos de la barra de estado, ocultación de iconos y efectos visuales";
 "module.d5.home_icons" = "Pantalla de inicio e iconos";
-"module.d5.home_icons.subtitle" = "Ordenación del diseño, reemplazos de iconos y configuración del asistente";
 "module.d6.wallpapers_carplay" = "Fondos de pantalla y CarPlay";
-"module.d6.wallpapers_carplay.subtitle" = "Valores predeterminados de fondos de vídeo y espacios de CarPlay";
 "module.d7.audio_capture" = "Audio y captura";
-"module.d7.audio_capture.subtitle" = "Sonidos de apps, tono de grabación de llamadas y límites de captura";
 "module.d8.launch_keypads" = "Inicio y teclados";
-"module.d8.launch_keypads.subtitle" = "Imágenes de inicio, tema del marcador y teclado del código";
 "module.d9.camera" = "Cámara";
 "module.d9.camera.subtitle" = "Indicadores del visor, captura y ajustes de grabación";
-"module.e2.system_access" = "Acceso al sistema";
+"module.e2.system_access" = "Política de acceso al sistema";
 "module.e2.system_access.subtitle" = "Identidad de la app, capacidades y enrutamiento del backend";
 "module.e3.pairing_diagnostics" = "Emparejamiento y diagnósticos";
 "module.e3.pairing_diagnostics.subtitle" = "Autocomprobaciones locales y estado de emparejamiento del dispositivo";
@@ -630,8 +622,8 @@
 "cleaner.action.scan" = "Escanear";
 "cleaner.action.rescan" = "Volver a escanear";
 "cleaner.action.cancel" = "Cancelar";
-"cleaner.action.select_all" = "Seleccionar todo lo seleccionable";
-"cleaner.action.clear_selection" = "Borrar selección";
+"cleaner.action.select_all" = "Seleccionar todo";
+"cleaner.action.clear_selection" = "Ninguno";
 "cleaner.action.apply" = "Limpiar";
 "cleaner.confirm.message_format" = "Esto elimina permanentemente el contenido de %lld entradas de caché seleccionadas (aprox. %@). Los elementos modificados después del escaneo se conservan.";
 "cleaner.confirm.delete" = "Eliminar";
@@ -805,7 +797,6 @@
 "diagnostics.console.busy" = "Otra sesión de consola ya está activa.";
 "diagnostics.console.pairing_missing" = "No hay ningún archivo de emparejamiento legible disponible. Empareja primero o importa un registro de emparejamiento clásico.";
 "diagnostics.console.connect_timeout" = "No llegaron datos de consola en %ld segundos.";
-"diagnostics.console.footer" = "Iniciar requiere el transporte nativo y un archivo de emparejamiento legible. Detener invalida la generación actual y vacía los registros analizados.";
 "diagnostics.console.state.idle" = "Inactivo";
 "diagnostics.console.state.connecting" = "Conectando";
 "diagnostics.console.state.streaming" = "Transmitiendo";
@@ -815,7 +806,6 @@
 "diagnostics.check.section" = "Comprobaciones rápidas de conectividad";
 "diagnostics.check.run_all" = "Ejecutar todas las comprobaciones rápidas";
 "diagnostics.check.retry" = "Ejecutar esta comprobación";
-"diagnostics.check.footer" = "Cada fila informa un resultado nuevo. Reintentar afecta solo a la comprobación seleccionada.";
 "diagnostics.check.signature" = "Firma de código";
 "diagnostics.check.xpc" = "Puente XPC";
 "diagnostics.check.targetAccess" = "Acceso a destino de System Group";
@@ -853,7 +843,6 @@
 "diagnostics.probe.section" = "Matriz avanzada de sondas";
 "diagnostics.probe.run_all" = "Ejecutar matriz completa";
 "diagnostics.probe.run" = "Ejecutar";
-"diagnostics.probe.footer" = "Las filas no disponibles no se pueden intentar y se excluyen de Ejecutar matriz completa. No disponible no es un éxito.";
 "diagnostics.probe.category.control" = "Grupo de control";
 "diagnostics.probe.category.tcp" = "TCP / UDP";
 "diagnostics.probe.category.unix" = "Sockets de dominio Unix";
@@ -885,7 +874,6 @@
 "diagnostics.card_probe.section" = "Sonda de almacenamiento de tarjetas";
 "diagnostics.card_probe.state" = "Resultado";
 "diagnostics.card_probe.run" = "Ejecutar sonda aislada de tarjeta";
-"diagnostics.card_probe.footer" = "Escribe y relee una clave de prueba solo en el almacenamiento temporal de Osmium y luego restaura el estado original. Nunca toca una tarjeta real de Wallet.";
 "diagnostics.state.pending" = "Pendiente";
 "diagnostics.state.running" = "En ejecución";
 "diagnostics.state.passed" = "Superado";
@@ -928,7 +916,6 @@
 "shortcuts.request_timeout" = "Tiempo límite de solicitud";
 "shortcuts.error.policy_mismatch" = "Los permisos almacenados no coinciden con el borrador aplicado. Revisa los valores actuales e inténtalo de nuevo.";
 "shortcuts.policy_verified" = "Permisos aplicados y releídos.";
-"shortcuts.permissions_footer" = "Las ediciones permanecen en este borrador hasta Aplicar. El despachador en el dispositivo aplica los permisos almacenados para cada solicitud.";
 "shortcuts.section.action_check" = "Comprobación del despachador";
 "shortcuts.action.read_documents" = "Leer Documentos mediante el despachador";
 "shortcuts.action.read_verified" = "El despachador leyó Documentos y devolvió %ld entradas.";
@@ -939,7 +926,6 @@
 "shortcuts.inbox.verified" = "%@ superó las comprobaciones de integridad y formato de la bandeja.";
 "shortcuts.inbox.removed" = "Eliminado %@ de la bandeja.";
 "shortcuts.inbox.confirm_remove" = "¿Eliminar este adjunto sellado?";
-"shortcuts.inbox.footer" = "Solo dentro de la app: Osmium no tiene extensión para compartir, así que los adjuntos se añaden aquí, no desde otras apps. La verificación comprueba el recuento de bytes, SHA-256 y el formato de la carga. Las entradas permanecen preparadas hasta que un módulo autorizado las importa.";
 "shortcuts.section.share_limits" = "Límites de importación al compartir";
 "shortcuts.limit.wallpaper_pack" = "Paquete de fondos";
 "shortcuts.limit.inspector_pack" = "Archivo de Inspector";
@@ -1006,12 +992,10 @@
 "module.e6.config_transfer.subtitle" = "Exporta tu configuración de Osmium";
 
 "settings.section.transfer" = "Transferencia de temas y configuración";
-"settings.footer.preferences" = "Los cambios permanecen en esta página hasta que toques Aplicar. Aplicar escribe los valores y los relee antes de informar éxito.";
 "settings.preferences.verified" = "Almacenado y verificado";
 
 /* Local Themes */
 "themes.section.library" = "Temas instalados";
-"themes.footer.library" = "Seleccionar un tema solo cambia esta página. Toca Aplicar para activarlo: su color de acento tiñe toda la app.";
 "themes.loading" = "Leyendo temas…";
 "themes.empty.title" = "Sin temas instalados";
 "themes.empty.message" = "Importa un archivo .wqtheme para instalar un tema. No hay temas incluidos en esta compilación.";
@@ -1019,7 +1003,6 @@
 "themes.badge.active" = "Activo";
 "themes.built_in" = "Integrado";
 "themes.section.import" = "Importar tema";
-"themes.footer.import" = "Elegir un archivo solo lo analiza y prepara una vista previa. No se instala nada hasta que toques Aplicar.";
 "themes.action.import" = "Elegir archivo .wqtheme";
 "themes.reading" = "Leyendo archivo de tema…";
 "themes.import.file" = "Archivo";
@@ -1064,12 +1047,10 @@
 "themes.action.restore_previous" = "Restaurar instalación anterior";
 "themes.action.restore_default" = "Restaurar tema predeterminado";
 "themes.section.outcome" = "Último resultado";
-"themes.footer.outcome" = "Los resultados se muestran solo después de releer el estado almacenado.";
 "themes.message.applied" = "Aplicado y verificado";
 
 /* Configuration Transfer */
 "config.section.store" = "Almacén de configuración";
-"config.footer.store" = "Inspección de solo lectura del almacén actual, su resumen y las migraciones aplicadas.";
 "config.loading" = "Inspeccionando almacén…";
 "config.store.schema" = "Versión de esquema";
 "config.store.digest" = "SHA-256 del almacén";
@@ -1142,7 +1123,6 @@
 "config.journal.state.failed" = "Falló";
 "config.action.resume" = "Reanudar migración interrumpida";
 "config.section.export" = "Exportar y compartir";
-"config.footer.export" = "Exportar escribe un archivo verificado en una ubicación temporal para compartir.";
 "config.exporting" = "Exportando…";
 "config.action.export_osmium" = "Exportar paquete de Osmium";
 "config.action.export_facet" = "Exportar ajustes portables de Facet";
@@ -1171,7 +1151,6 @@
 
 /* Settings Transfer Drafts */
 "themes.section.draft" = "Cambios pendientes";
-"themes.footer.draft" = "Nada aquí se escribe hasta que toques Aplicar. Aplicar ejecuta estos cambios en orden y relee el almacenamiento antes de informar éxito.";
 "themes.draft.empty" = "Sin cambios pendientes. Selecciona un tema, importa un archivo o prepara una restauración.";
 "themes.intent.install" = "Instalar tema importado";
 "themes.intent.set_active" = "Establecer tema activo";
@@ -1215,7 +1194,7 @@
 "tweaks.backup_date" = "Fecha de copia";
 "tweaks.apps" = "Apps";
 "tweaks.leave_blank_or_enter_0_to_clear" = "Deja en blanco o introduce 0 para borrar";
-"tweaks.app_badges" = "Insignias de apps";
+"tweaks.app_badges" = "Cantidad de insignias";
 "tweaks.app_name_or_identifier" = "Nombre o identificador de app";
 "tweaks.device_configuration" = "Configuración del dispositivo";
 "tweaks.inspect_device_plist" = "Inspeccionar plist del dispositivo";
@@ -1290,19 +1269,15 @@
 "tweaks.carrier_signal_and_icons" = "Operador, señal e iconos";
 "tweaks.appearance" = "Apariencia";
 "tweaks.status_bar_and_appearance" = "Barra de estado y apariencia";
-"tweaks.status_bar_archive_ios_27_or_later" = "Ajustes de barra de estado · iOS 27 o posterior";
-"tweaks.classic_status_bar" = "Barra de estado clásica";
 "tweaks.status.replace_warning" = "Solo se muestran campos reconocidos. Aplicar cambios reemplaza toda la configuración de la barra de estado.";
 "tweaks.remove_current_override_file" = "Restaurar barra de estado predeterminada del sistema";
 "tweaks.status.removal_warning" = "Reinicia el dispositivo tras restaurar los valores predeterminados. No recargues la pantalla de inicio por separado.";
-"tweaks.status.absent" = "Todo está en los valores predeterminados del sistema.";
 "tweaks.delete" = "Eliminar";
 "tweaks.preset_name" = "Nombre del preajuste";
 "tweaks.add_current_settings_as_a_preset" = "Añadir ajustes actuales como preajuste";
 "tweaks.import_json_presets" = "Importar preajustes JSON";
 "tweaks.export_all_presets" = "Exportar todos los preajustes";
 "tweaks.local_presets" = "Preajustes locales";
-"tweaks.presets.instructions" = "Toca un preajuste para cargarlo. Aplicar guarda la lista y cualquier cambio de barra de estado. Activa el enlace de retorno manualmente tras importar.";
 "tweaks.presets.verified" = "Preajustes locales verificados. Los ajustes del dispositivo no cambiaron.";
 "tweaks.fill_in_all_enabled_custom_text_fields" = "Completa todos los campos de texto personalizado activados.";
 "tweaks.status.text_limits" = "Los límites clásicos de la barra de estado son 63 bytes para la hora, 99 bytes por operador o etiqueta, y 255 bytes para el enlace de retorno.";
@@ -2061,14 +2036,12 @@
 /* 0.3.5 */
 "cleaner.scanning" = "Escaneando cachés de apps…";
 "home.respring.title" = "Reiniciar SpringBoard";
-"home.respring.subtitle" = "Recargar la pantalla de inicio (respring)";
 "home.respring.confirm.title" = "¿Reiniciar SpringBoard?";
 "home.respring.confirm.message" = "La pantalla de inicio se pondrá negra brevemente y se recargará; el trabajo sin guardar puede perderse.";
 "home.respring.running.title" = "Reiniciando SpringBoard…";
 "home.respring.running.message" = "El dispositivo puede volver brevemente a la pantalla de bloqueo.";
 "home.respring.timeout.title" = "El reinicio no se completó.";
 "home.respring.timeout.message" = "Esta versión del sistema puede no admitir la técnica. Puedes cerrar esta pantalla e intentar un reinicio manual más tarde.";
-"home.access.wallet.write_unverified" = "Wallet Passes: lectura verificada · escritura sin verificar";
 "files.locations.probe.readable_write_unverified" = "Legible · escritura sin verificar";
 
 /* Gemini R1 residuals: appearance/wallet errors + cleaner notes/failures */
@@ -2196,5 +2169,12 @@
 "tweaks.gestalt.compat.needs_ios27" = "Esta capacidad requiere iOS 27 o posterior.";
 "tweaks.gestalt.compat.siri_on_device" = "Desconocido: cambiar el tipo de capacidad de Siri en el dispositivo en este modelo no está verificado.";
 "tweaks.gestalt.compat.always_listening_siri" = "Desconocido: este modelo tiene hardware de escucha permanente de Siri, pero el efecto de esta marca no está verificado.";
-"tweaks.gestalt.compat.internal_risk" = "Marca de software que surte efecto en este modelo; algunos servicios pueden comportarse distinto.";
 "tweaks.gestalt.compat.unknown_device" = "Desconocido: la compatibilidad de este modelo no está verificada.";
+"wallet.crop.title" = "Recortar";
+"wallet.crop.reset" = "Restablecer";
+"wallet.crop.done" = "Listo";
+"tweaks.hide_format" = "Ocultar %@";
+"tweaks.catalog.internal.subtitle" = "Muestra menús internos de Apple";
+"tweaks.catalog.storage.subtitle" = "Marca el sistema como compilación interna";
+"tweaks.catalog.srd.subtitle" = "Marca el dispositivo como Security Research Device";
+"tweaks.catalog.internalSettings.subtitle" = "Muestra paquetes de ajustes internos";

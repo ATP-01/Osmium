@@ -137,7 +137,28 @@ public actor GestaltRepository: GestaltRepositoryProtocol {
     ) async throws -> GestaltDocumentSnapshot {
         let baseDoc = try GestaltDocument(data: expected.data)
         let layout = try? MobileGestaltLayoutResolver.resolve(in: baseDoc, additionalProfiles: additionalLayouts)
-        let edited = try baseDoc.applying(patch: patch, snapshot: expected, layout: layout)
+        // Restore-original choices resolve against the ledger, not
+        // only the snapshot the caller loaded: a baseline recorded
+        // after that snapshot must not read as missing (and a
+        // genuinely missing one must throw in the engine, never
+        // fall back to the current value).
+        var effective = expected
+        if expected.source == .device {
+            let saved = try loadOriginals(for: baseDoc)
+            var merged = expected.originals
+            merged.merge(saved.fields) { _, persisted in persisted }
+            effective = GestaltDocumentSnapshot(
+                data: expected.data,
+                source: expected.source,
+                name: expected.name,
+                generation: expected.generation,
+                originals: merged,
+                cachedOptionsOriginal: saved.cachedOptions ?? expected.cachedOptionsOriginal,
+                wapiOriginal: saved.wapi ?? expected.wapiOriginal,
+                ownershipVerified: expected.ownershipVerified
+            )
+        }
+        let edited = try baseDoc.applying(patch: patch, snapshot: effective, layout: layout)
         return try await commit(
             edited,
             expected: expected,
@@ -181,9 +202,28 @@ public actor GestaltRepository: GestaltRepositoryProtocol {
         }
 
         for key in keys {
-            if let recorded = saved.fields[key] ?? expected.originals[key] {
-                try edited.setTyped(recorded.typedValue, for: key)
+            guard let recorded = saved.fields[key] ?? expected.originals[key] else {
+                // Migration allowance, same as the engine: no
+                // baseline plus currently absent restores to
+                // absent; no baseline plus a present value is
+                // not a restore at all and must not skip silently
+                // while the other keys report success.
+                if baseDoc.extra[key] == nil { continue }
+                throw SystemTweaksError.missingOriginalBaseline(
+                    "No recorded original value for '\(key)'; refusing to treat the current value as the original.")
             }
+            // Explicit by-key restore (the history toggles,
+            // which show the recorded value for the key
+            // itself) restores the whole recorded value —
+            // artwork included: toggling the artwork row
+            // promises the recorded dict (or its absence),
+            // not just the Dynamic Island subtype inside
+            // it. Subtype-only is the patch path's rule,
+            // where artwork rides along with a Dynamic
+            // Island layout/capability choice the user made
+            // about the subtype, and unrelated artwork
+            // edits (the model name) must survive it.
+            try edited.setTyped(recorded.typedValue, for: key)
         }
 
         if edited.matches(baseDoc) {
@@ -387,8 +427,18 @@ public actor GestaltRepository: GestaltRepositoryProtocol {
             nextOriginals.fields[key] = .absent
         }
 
-        // Persist OriginalValues ledger before touching the system plist.
-        try saveOriginals(nextOriginals, for: expectedDoc)
+        // Persist OriginalValues ledger before touching the system
+        // plist, but keep the previous ledger bytes: if the commit
+        // then fails, the new ledger (group pins for an edit that
+        // never landed, forced absent entries, restored-hardware
+        // baselines) must not survive as if the edit had happened.
+        let previousLedger = try ledgerBytes()
+        do {
+            try saveOriginals(nextOriginals, for: expectedDoc)
+        } catch {
+            rollbackLedger(to: previousLedger)
+            throw error
+        }
 
         let expectedBase = FileSnapshot(
             existed: true,
@@ -414,21 +464,49 @@ public actor GestaltRepository: GestaltRepositoryProtocol {
         )
 
         let receipt: WriteReceipt
-        let rereadState: (snapshot: FileSnapshot, data: Data?, permissions: Int?)
         do {
             receipt = try await executor.commit(writeRequest)
-            rereadState = try executor.readSnapshot(at: deviceURL)
         } catch {
             heldLease.invalidateIfAccessDenied(error, handle: handle)
+            // A verified-rollback failure leaves the device state
+            // unknown — it may hold the edited plist, whose
+            // baselines are exactly what the new ledger pins.
+            // Rolling the ledger back there would strand that
+            // state with no recorded originals. Every other
+            // failure means the executor restored (or never
+            // touched) the baseline, so the ledger rolls back too.
+            if !Self.isRollbackFailure(error) {
+                rollbackLedger(to: previousLedger)
+            }
             throw error
         }
-        guard let finalData = rereadState.data else {
-            throw SystemTweaksError.writeVerificationFailed("MobileGestalt file disappeared after write.")
-        }
-        let finalDoc = try GestaltDocument(data: finalData)
-        guard edited.matches(finalDoc) else {
+        // The executor already reread, hash-verified, and ran the
+        // semantic validator before issuing the receipt. A reread
+        // failure after that point (lease dropped, file briefly
+        // unreadable, external writer racing) must not fake-fail
+        // a committed state. Return the receipt-verified output
+        // itself, never the reread bytes: an external writer can
+        // re-serialize the same values to different bytes between
+        // the executor's verification and this reread, and a
+        // snapshot carrying those divergent bytes fails the
+        // caller's receipt-hash check over a state that
+        // semantically matches — a fake failure. The reread is
+        // only the fallback for a receipt that does not verify
+        // the output, and then only when it semantically
+        // matches the edit.
+        let rereadData = (try? executor.readSnapshot(at: deviceURL))?
+            .data
+        guard let finalData = Self.committedData(
+            output: output, receipt: receipt,
+            rereadData: rereadData, edited: edited)
+        else {
+            // Keep the new ledger, exactly as for a rollback
+            // failure above: the commit landed, so the device
+            // may hold the edited plist, and rolling the ledger
+            // back would strand that state with no recorded
+            // originals for the edit that did happen.
             throw SystemTweaksError.writeVerificationFailed(
-                "MobileGestalt committed but final readback did not match edited values.")
+                "MobileGestalt committed but final readback did not match edited values and the receipt does not verify the output.")
         }
 
         return GestaltDocumentSnapshot(
@@ -443,7 +521,45 @@ public actor GestaltRepository: GestaltRepositoryProtocol {
         )
     }
 
+    /// The bytes a committed snapshot carries: the output the
+    /// receipt hash-verifies, so a semantically matching but
+    /// byte-divergent reread (an external re-serialization)
+    /// cannot fake-fail the caller's receipt check. A receipt
+    /// that does not verify the output falls back to a
+    /// semantically matching reread; anything else is nil and
+    /// the caller throws. Internal and pure so the divergence
+    /// case is unit-testable — no seam can inject a rewrite
+    /// between the executor's verification and the final reread.
+    static func committedData(
+        output: Data,
+        receipt: WriteReceipt,
+        rereadData: Data?,
+        edited: GestaltDocument
+    ) -> Data? {
+        if receipt.verifiedExisted,
+           receipt.verifiedHash == TextDiffEngine.sha256Hex(output) {
+            return output
+        }
+        if let rereadData,
+           let rereadDoc = try? GestaltDocument(data: rereadData),
+           edited.matches(rereadDoc) {
+            return rereadData
+        }
+        return nil
+    }
+
     // MARK: - OriginalValues Ledger & Cross-Generation Migration
+
+    /// Key groups whose baselines pin together on first edit:
+    /// region (sales + legacy sales + code), Dynamic Island
+    /// (artwork + capability), and every capability's full key
+    /// set. Cache flags + WAPI pin together in `recordOriginals`.
+    private static var baselineGroups: [[String]] {
+        [
+            [GestaltKeys.regionInfo, GestaltKeys.legacyRegionInfo, GestaltKeys.regionCode],
+            [GestaltKeys.artwork, GestaltKeys.dynamicIslandCapability],
+        ] + CapabilityDescriptor.all.map(\.keys)
+    }
 
     private func recordOriginals(
         from baseline: GestaltDocumentSnapshot,
@@ -454,32 +570,90 @@ public actor GestaltRepository: GestaltRepositoryProtocol {
         let beforeExtra = baseDoc.extra
         let afterExtra = edited.extra
 
-        for key in Set(beforeExtra.keys).union(afterExtra.keys) where recorded[key] == nil {
+        let changedKeys = Set(beforeExtra.keys).union(afterExtra.keys).filter { key in
             switch (beforeExtra[key], afterExtra[key]) {
             case (nil, nil):
-                continue
+                return false
             case (let a?, let b?) where PlistValueKind.valuesEqual(a, b):
-                continue
+                return false
             default:
-                recorded[key] = try OriginalPlistEntry(rawValue: beforeExtra[key])
+                return true
             }
         }
 
-        let layout = try? MobileGestaltLayoutResolver.resolve(in: baseDoc, additionalProfiles: additionalLayouts)
-        var audio = baseline.cachedOptionsOriginal
-        if audio == nil,
-           let before = try? DeviceCacheOptions.makeCachedOptionsOriginal(from: baseDoc, using: layout),
-           let after = try? DeviceCacheOptions.flags(in: edited, using: layout),
-           before.flags != after {
-            audio = before
+        // Pin full group baselines on the first edit of a group,
+        // not only the keys that happened to change: a code-only
+        // region edit leaves the sales keys untouched, and pinning
+        // only the code made a later region restore guess (or
+        // silently keep) the sales values. A group with a partial
+        // baseline (legacy ledger) is the opposite case: its
+        // unpinned members may already hold edited values, so
+        // pinning their current state would fabricate an
+        // "original" — they stay unpinned and restore throws
+        // (or, when currently absent, restores to absent).
+        let groups = Self.baselineGroups
+        // Directional taint for the Dynamic Island pair: an
+        // artwork-only baseline does not taint the capability.
+        // Artwork pins on its own for a model-name edit, which
+        // never touches the capability, and a subtype edit that
+        // flipped the capability would have pinned it too — so
+        // an unpinned capability still holds its pre-edit value
+        // and pinning it now fabricates nothing. The reverse
+        // stays tainted: a capability-only baseline may come
+        // from a subtype edit whose artwork half is unrecorded.
+        var taintedKeys = Set<String>()
+        for group in groups
+        where group.contains(where: { baseline.originals[$0] != nil }) {
+            if group == [GestaltKeys.artwork,
+                         GestaltKeys.dynamicIslandCapability],
+               baseline.originals[GestaltKeys.dynamicIslandCapability] == nil {
+                taintedKeys.insert(GestaltKeys.artwork)
+            } else {
+                taintedKeys.formUnion(group)
+            }
+        }
+        for group in groups
+        where group.contains(where: changedKeys.contains) {
+            // Pin every unpinned, untainted member, not only
+            // when the whole group is fresh: the artwork-only
+            // legacy case above completes its pair here, even
+            // when the capability value itself did not change.
+            for key in group
+            where recorded[key] == nil && !taintedKeys.contains(key) {
+                recorded[key] = try OriginalPlistEntry(rawValue: beforeExtra[key])
+            }
+        }
+        for key in changedKeys where recorded[key] == nil && !taintedKeys.contains(key) {
+            recorded[key] = try OriginalPlistEntry(rawValue: beforeExtra[key])
         }
 
+        // Cache flags and WAPI are one baseline group: the first
+        // edit of either pins both. They are independent bytes —
+        // a FaceTime edit never touches the WAPI slot — so pinning
+        // a missing sibling on a later edit still records a
+        // pre-edit value, unlike the field groups above.
+        let layout = try? MobileGestaltLayoutResolver.resolve(in: baseDoc, additionalProfiles: additionalLayouts)
+        let cacheBefore = try? DeviceCacheOptions.makeCachedOptionsOriginal(from: baseDoc, using: layout)
+        let cacheAfter = try? DeviceCacheOptions.flags(in: edited, using: layout)
+        let wapiBefore = try? DeviceCacheOptions.makeWAPIOriginal(from: baseDoc, using: layout)
+        let wapiAfter = try? DeviceCacheOptions.wapi(in: edited, using: layout)
+        let cacheChanged: Bool
+        if let cacheBefore, let cacheAfter {
+            cacheChanged = cacheBefore.flags != cacheAfter
+        } else {
+            cacheChanged = false
+        }
+        let wapiChanged: Bool
+        if let wapiBefore, let wapiAfter {
+            wapiChanged = wapiBefore.enabled != wapiAfter
+        } else {
+            wapiChanged = false
+        }
+        var audio = baseline.cachedOptionsOriginal
         var wapi = baseline.wapiOriginal
-        if wapi == nil,
-           let before = try? DeviceCacheOptions.makeWAPIOriginal(from: baseDoc, using: layout),
-           let after = try? DeviceCacheOptions.wapi(in: edited, using: layout),
-           before.enabled != after {
-            wapi = before
+        if cacheChanged || wapiChanged {
+            if audio == nil { audio = cacheBefore }
+            if wapi == nil { wapi = wapiBefore }
         }
 
         return GestaltOriginalValues(fields: recorded, cachedOptions: audio, wapi: wapi)
@@ -679,6 +853,34 @@ public actor GestaltRepository: GestaltRepositoryProtocol {
         guard (try? Data(contentsOf: url)) == data else {
             throw SystemTweaksError.backupVerificationFailed("Archived OriginalValues could not be verified.")
         }
+    }
+
+    /// Current ledger bytes, nil when no ledger exists yet. A
+    /// ledger that exists but cannot be read throws here, before
+    /// anything overwrites it.
+    private func ledgerBytes() throws -> Data? {
+        guard FileManager().fileExists(atPath: originalsURL.path) else {
+            return nil
+        }
+        return try Data(contentsOf: originalsURL)
+    }
+
+    /// Restore the ledger to `previous` bytes, or to absent when
+    /// there was no ledger. Best effort: the caller is already
+    /// throwing the commit failure, and a rollback failure must
+    /// not mask it.
+    private func rollbackLedger(to previous: Data?) {
+        if let previous {
+            try? AtomicFileIO.writeAtomically(previous, to: originalsURL)
+        } else {
+            try? FileManager().removeItem(at: originalsURL)
+        }
+    }
+
+    private static func isRollbackFailure(_ error: Error) -> Bool {
+        if case OsmiumError.rollbackFailed = error { return true }
+        if case SystemTweaksError.rollbackFailed = error { return true }
+        return false
     }
 
     private func saveOriginals(_ originals: GestaltOriginalValues, for document: GestaltDocument) throws {

@@ -76,11 +76,7 @@ private struct PreferencePage: View {
                             get: { editor.draft.states[item.key] ?? false },
                             set: { editor.draft.states[item.key] = $0 }
                         )) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(tweakTitles[item.key] ?? item.title)
-                                Text(currentLabel(item))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
+                            Text(tweakTitles[item.key] ?? item.title)
                         }
                         .disabled(editor.draft.restore)
                         .accessibilityIdentifier("tweak.\(item.key)")
@@ -91,10 +87,6 @@ private struct PreferencePage: View {
         .searchable(text: $search, prompt: Text(tweakString("tweaks.search_settings_keys_or_domains")))
     }
 
-    private func currentLabel(_ item: PreferenceTweakDescriptor) -> String {
-        let state = editor.baseline.states[item.key] == true ? tweakString("tweaks.currently_on") : tweakString("tweaks.currently_off")
-        return state + (item.internalOnly ? tweakString("tweaks.internal_option") : "") + " · " + item.domain.rawValue
-    }
 
 }
 

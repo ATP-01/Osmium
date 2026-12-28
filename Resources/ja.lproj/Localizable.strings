@@ -29,7 +29,6 @@
 "wallet.error.no_replaceable_face" = "このカードには置き換え可能なカード面がありません。";
 "wallet.error.original_face_oversize" = "元のカード面が大きすぎるため復元できません。";
 "wallet.face.before" = "変更前";
-"wallet.face.main_format" = "メイン %lld \u00d7 %lld \u00b7 アートワークファイル %lld 件";
 "wallet.error.photo_read_failed" = "写真を読み込めませんでした。";
 "wallet.error.photo_too_large" = "写真が 32 MB を超えています。別の写真を選択してください。";
 "wallet.notice.no_readable_cards" = "読み取り可能なカードがありません。";
@@ -123,7 +122,6 @@
 "files.kind.file" = "ファイル";
 "files.locations.section.sandbox" = "アプリのサンドボックス";
 "files.locations.section.privileged" = "特権ディレクトリ";
-"files.locations.footer" = "特権アクセスは署名証明書に依存します。すべての特権場所が利用できない場合は、証明書の application-identifier と一致する Bundle ID で Osmium を再インストールしてください。";
 "files.locations.documents" = "Osmium ドキュメント";
 "files.locations.mobile_library" = "Mobile Library";
 "files.locations.springboard" = "SpringBoard";
@@ -316,24 +314,18 @@
 "module.c3.cleaner" = "クリーナー";
 "module.c3.cleaner.subtitle" = "他のアプリのキャッシュをスキャンして削除";
 "module.d1.wallet" = "Wallet カード";
-"module.d1.wallet.subtitle" = "カードアートワークのプレビュー、置き換え、復元";
 "module.d2.mobilegestalt" = "MobileGestalt";
 "module.d2.mobilegestalt.subtitle" = "デバイス機能、販売地域、バックアップ";
 "module.d3.system_tweaks" = "システム調整";
 "module.d3.system_tweaks.subtitle" = "ディスプレイ、ホーム画面、通知、アクセシビリティ";
 "module.d4.status_appearance" = "ステータスバーと外観";
-"module.d4.status_appearance.subtitle" = "ステータスバーの上書き、アイコンの非表示、視覚効果";
 "module.d5.home_icons" = "ホーム画面とアイコン";
-"module.d5.home_icons.subtitle" = "レイアウトの並べ替え、アイコンの上書き、アシスタント設定";
 "module.d6.wallpapers_carplay" = "壁紙と CarPlay";
-"module.d6.wallpapers_carplay.subtitle" = "動画壁紙のデフォルトと CarPlay スロット";
 "module.d7.audio_capture" = "オーディオとキャプチャ";
-"module.d7.audio_capture.subtitle" = "アプリサウンド、通話録音トーン、キャプチャ上限";
 "module.d8.launch_keypads" = "起動とキーパッド";
-"module.d8.launch_keypads.subtitle" = "起動画像、ダイヤラテーマ、パスコードキーパッド";
 "module.d9.camera" = "カメラ";
 "module.d9.camera.subtitle" = "ビューファインダーの表示、撮影、録画設定";
-"module.e2.system_access" = "システムアクセス";
+"module.e2.system_access" = "システムアクセスポリシー";
 "module.e2.system_access.subtitle" = "アプリの識別情報、機能、バックエンドのルーティング";
 "module.e3.pairing_diagnostics" = "ペアリングと診断";
 "module.e3.pairing_diagnostics.subtitle" = "ローカル自己チェックとデバイスのペアリング状態";
@@ -630,8 +622,8 @@
 "cleaner.action.scan" = "スキャン";
 "cleaner.action.rescan" = "再スキャン";
 "cleaner.action.cancel" = "キャンセル";
-"cleaner.action.select_all" = "選択可能なものをすべて選択";
-"cleaner.action.clear_selection" = "選択を解除";
+"cleaner.action.select_all" = "すべて選択";
+"cleaner.action.clear_selection" = "選択解除";
 "cleaner.action.apply" = "クリーンアップ";
 "cleaner.confirm.message_format" = "選択した %lld 件のキャッシュエントリの内容（約 %@）を完全に削除します。スキャン後に変更された項目は保持されます。";
 "cleaner.confirm.delete" = "削除";
@@ -805,7 +797,6 @@
 "diagnostics.console.busy" = "別のコンソールセッションがすでにアクティブです。";
 "diagnostics.console.pairing_missing" = "読み取り可能なペアリングファイルがありません。まずペアリングするか、クラシックペアリングレコードをインポートしてください。";
 "diagnostics.console.connect_timeout" = "%ld 秒以内にコンソールデータが届きませんでした。";
-"diagnostics.console.footer" = "開始するにはネイティブトランスポートと読み取り可能なペアリングファイルが必要です。停止すると現在の世代が無効になり、解析済みレコードがフラッシュされます。";
 "diagnostics.console.state.idle" = "アイドル";
 "diagnostics.console.state.connecting" = "接続中";
 "diagnostics.console.state.streaming" = "ストリーミング中";
@@ -815,7 +806,6 @@
 "diagnostics.check.section" = "接続クイックチェック";
 "diagnostics.check.run_all" = "すべてのクイックチェックを実行";
 "diagnostics.check.retry" = "このチェックを実行";
-"diagnostics.check.footer" = "各行は最新の結果を表示します。再試行は選択したチェックにのみ影響します。";
 "diagnostics.check.signature" = "コード署名";
 "diagnostics.check.xpc" = "XPC ブリッジ";
 "diagnostics.check.targetAccess" = "System Group 対象へのアクセス";
@@ -853,7 +843,6 @@
 "diagnostics.probe.section" = "高度なプローブマトリクス";
 "diagnostics.probe.run_all" = "全マトリクスを実行";
 "diagnostics.probe.run" = "実行";
-"diagnostics.probe.footer" = "利用不可の行は試行できず、「全マトリクスを実行」から除外されます。利用不可は成功ではありません。";
 "diagnostics.probe.category.control" = "コントロールグループ";
 "diagnostics.probe.category.tcp" = "TCP / UDP";
 "diagnostics.probe.category.unix" = "Unix ドメインソケット";
@@ -885,7 +874,6 @@
 "diagnostics.card_probe.section" = "カードストレージのプローブ";
 "diagnostics.card_probe.state" = "結果";
 "diagnostics.card_probe.run" = "分離したカードプローブを実行";
-"diagnostics.card_probe.footer" = "Osmium 所有のスクラッチストレージでのみテストキーを書き込んで再読み込みし、元の状態に戻します。実際の Wallet カードには触れません。";
 "diagnostics.state.pending" = "保留中";
 "diagnostics.state.running" = "実行中";
 "diagnostics.state.passed" = "合格";
@@ -928,7 +916,6 @@
 "shortcuts.request_timeout" = "リクエストのタイムアウト";
 "shortcuts.error.policy_mismatch" = "保存された権限が適用した下書きと一致しません。現在の値を確認して、もう一度お試しください。";
 "shortcuts.policy_verified" = "権限を適用して再読み込みしました。";
-"shortcuts.permissions_footer" = "編集は「適用」までこの下書きに留まります。デバイス上のディスパッチャは、すべてのリクエストに保存された権限を適用します。";
 "shortcuts.section.action_check" = "ディスパッチャチェック";
 "shortcuts.action.read_documents" = "ディスパッチャ経由でドキュメントを読み取る";
 "shortcuts.action.read_verified" = "ディスパッチャがドキュメントを読み取り、%ld エントリを返しました。";
@@ -939,7 +926,6 @@
 "shortcuts.inbox.verified" = "%@ はインボックスの整合性と形式のチェックに合格しました。";
 "shortcuts.inbox.removed" = "インボックスから %@ を削除しました。";
 "shortcuts.inbox.confirm_remove" = "この封印された添付ファイルを削除しますか？";
-"shortcuts.inbox.footer" = "アプリ内のみ：Osmium には共有拡張機能がないため、添付ファイルは他のアプリからではなくここで追加されます。検証ではバイト数、SHA-256、ペイロード形式を確認します。エントリは、許可されたモジュールがインポートするまでステージされたままです。";
 "shortcuts.section.share_limits" = "共有インポートの上限";
 "shortcuts.limit.wallpaper_pack" = "壁紙パック";
 "shortcuts.limit.inspector_pack" = "インスペクタアーカイブ";
@@ -1006,12 +992,10 @@
 "module.e6.config_transfer.subtitle" = "Osmium 設定を書き出す";
 
 "settings.section.transfer" = "テーマと設定の転送";
-"settings.footer.preferences" = "変更は「適用」をタップするまでこのページに留まります。「適用」は値を書き込み、成功を報告する前に再読み込みします。";
 "settings.preferences.verified" = "保存済み・検証済み";
 
 /* Local Themes */
 "themes.section.library" = "インストール済みテーマ";
-"themes.footer.library" = "テーマを選択してもこのページが変わるだけです。有効にするには「適用」をタップしてください。そのアクセントカラーがアプリ全体に反映されます。";
 "themes.loading" = "テーマを読み込み中…";
 "themes.empty.title" = "インストール済みテーマがありません";
 "themes.empty.message" = ".wqtheme ファイルをインポートしてテーマをインストールしてください。このビルドにはテーマが同梱されていません。";
@@ -1019,7 +1003,6 @@
 "themes.badge.active" = "アクティブ";
 "themes.built_in" = "内蔵";
 "themes.section.import" = "テーマをインポート";
-"themes.footer.import" = "ファイルを選択しても、解析してプレビューを準備するだけです。「適用」をタップするまで何もインストールされません。";
 "themes.action.import" = ".wqtheme ファイルを選択";
 "themes.reading" = "テーマファイルを読み込み中…";
 "themes.import.file" = "ファイル";
@@ -1064,12 +1047,10 @@
 "themes.action.restore_previous" = "以前のインストールを復元";
 "themes.action.restore_default" = "デフォルトテーマに戻す";
 "themes.section.outcome" = "前回の結果";
-"themes.footer.outcome" = "結果は、保存された状態を再読み込みした後にのみ表示されます。";
 "themes.message.applied" = "適用済み・検証済み";
 
 /* Configuration Transfer */
 "config.section.store" = "設定ストア";
-"config.footer.store" = "現在のストア、そのダイジェスト、適用済みマイグレーションの読み取り専用検査。";
 "config.loading" = "ストアを検査中…";
 "config.store.schema" = "スキーマバージョン";
 "config.store.digest" = "ストア SHA-256";
@@ -1142,7 +1123,6 @@
 "config.journal.state.failed" = "失敗";
 "config.action.resume" = "中断されたマイグレーションを再開";
 "config.section.export" = "書き出しと共有";
-"config.footer.export" = "書き出しでは、検証済みファイルを共有用の一時場所に書き込みます。";
 "config.exporting" = "書き出し中…";
 "config.action.export_osmium" = "Osmium バンドルを書き出す";
 "config.action.export_facet" = "Facet ポータブル設定を書き出す";
@@ -1171,7 +1151,6 @@
 
 /* Settings Transfer Drafts */
 "themes.section.draft" = "保留中の変更";
-"themes.footer.draft" = "ここにあるものは「適用」をタップするまで書き込まれません。「適用」はこれらの変更を順に実行し、成功を報告する前にストレージを再読み込みします。";
 "themes.draft.empty" = "保留中の変更はありません。テーマを選択するか、ファイルをインポートするか、復元をステージしてください。";
 "themes.intent.install" = "インポートしたテーマをインストール";
 "themes.intent.set_active" = "アクティブなテーマを設定";
@@ -1215,7 +1194,7 @@
 "tweaks.backup_date" = "バックアップ日";
 "tweaks.apps" = "アプリ";
 "tweaks.leave_blank_or_enter_0_to_clear" = "消去するには空欄のままにするか 0 を入力";
-"tweaks.app_badges" = "アプリバッジ";
+"tweaks.app_badges" = "アプリアイコンバッジ数";
 "tweaks.app_name_or_identifier" = "アプリ名または識別子";
 "tweaks.device_configuration" = "デバイス設定";
 "tweaks.inspect_device_plist" = "デバイスの plist を検査";
@@ -1290,19 +1269,15 @@
 "tweaks.carrier_signal_and_icons" = "キャリア、信号、アイコン";
 "tweaks.appearance" = "外観";
 "tweaks.status_bar_and_appearance" = "ステータスバーと外観";
-"tweaks.status_bar_archive_ios_27_or_later" = "ステータスバー設定 · iOS 27 以降";
-"tweaks.classic_status_bar" = "クラシックステータスバー";
 "tweaks.status.replace_warning" = "認識されたフィールドのみ表示されます。変更を適用すると、ステータスバー設定全体が置き換えられます。";
 "tweaks.remove_current_override_file" = "システムデフォルトのステータスバーに戻す";
 "tweaks.status.removal_warning" = "デフォルトに戻した後はデバイスを再起動してください。ホーム画面を別途再読み込みしないでください。";
-"tweaks.status.absent" = "すべてシステムデフォルトです。";
 "tweaks.delete" = "削除";
 "tweaks.preset_name" = "プリセット名";
 "tweaks.add_current_settings_as_a_preset" = "現在の設定をプリセットとして追加";
 "tweaks.import_json_presets" = "JSON プリセットをインポート";
 "tweaks.export_all_presets" = "すべてのプリセットを書き出す";
 "tweaks.local_presets" = "ローカルプリセット";
-"tweaks.presets.instructions" = "プリセットをタップして読み込みます。「適用」で一覧とステータスバーの変更を保存します。インポート後はバックリンクを手動で有効にしてください。";
 "tweaks.presets.verified" = "ローカルプリセットを検証しました。デバイス設定は変更されていません。";
 "tweaks.fill_in_all_enabled_custom_text_fields" = "有効なカスタムテキストフィールドをすべて入力してください。";
 "tweaks.status.text_limits" = "クラシックステータスバーの上限は、時刻 63 バイト、キャリアまたはラベルごとに 99 バイト、バックリンク 255 バイトです。";
@@ -2061,14 +2036,12 @@
 /* 0.3.5 */
 "cleaner.scanning" = "アプリキャッシュをスキャン中…";
 "home.respring.title" = "SpringBoard を再起動";
-"home.respring.subtitle" = "ホーム画面が一時的に黒くなって再読み込みされます。ログアウトも再起動もありません";
 "home.respring.confirm.title" = "SpringBoard を再起動しますか？";
 "home.respring.confirm.message" = "ホーム画面が一時的に黒くなって再読み込みされます。未保存の作業が失われる場合があります。";
 "home.respring.running.title" = "SpringBoardを再起動中…";
 "home.respring.running.message" = "デバイスが一時的にロック画面に戻る場合があります。";
 "home.respring.timeout.title" = "再起動が完了しませんでした。";
 "home.respring.timeout.message" = "このOSビルドではこの方法が使えない可能性があります。この画面を閉じて、後で手動で再起動してください。";
-"home.access.wallet.write_unverified" = "Wallet Passes：読み取り確認済み・書き込み未確認";
 "files.locations.probe.readable_write_unverified" = "読み取り可・書き込み未確認";
 
 /* Gemini R1 residuals: appearance/wallet errors + cleaner notes/failures */
@@ -2196,5 +2169,12 @@
 "tweaks.gestalt.compat.needs_ios27" = "この機能には iOS 27 以降が必要です。";
 "tweaks.gestalt.compat.siri_on_device" = "不明：このモデルで Siri のオンデバイス能力タイプを変更することは未検証です。";
 "tweaks.gestalt.compat.always_listening_siri" = "不明：この機種には常時待受 Hey Siri のハードウェアがありますが、このフラグの効果は未検証です。";
-"tweaks.gestalt.compat.internal_risk" = "このモデルで有効になるソフトウェアフラグです。一部のサービスの動作が変わる場合があります。";
 "tweaks.gestalt.compat.unknown_device" = "不明：このデバイスモデルの互換性は未検証です。";
+"wallet.crop.title" = "切り抜き";
+"wallet.crop.reset" = "リセット";
+"wallet.crop.done" = "完了";
+"tweaks.hide_format" = "%@を隠す";
+"tweaks.catalog.internal.subtitle" = "Apple Internal 機能メニューを表示";
+"tweaks.catalog.storage.subtitle" = "システムを内部ビルドとしてマーク";
+"tweaks.catalog.srd.subtitle" = "Security Research Device としてマーク";
+"tweaks.catalog.internalSettings.subtitle" = "内部設定バンドルを表示";

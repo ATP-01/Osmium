@@ -314,10 +314,6 @@ public struct WallpapersCarPlayModuleView: View {
 
     private var summarySection: some View {
         Section("module.d6.wallpapers_carplay") {
-            Text("module.d6.wallpapers_carplay.subtitle")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("wallpapers.summary")
             LabeledContent("wallpapers.section.packs", value: "\(packageModel.packs.count)")
             LabeledContent("wallpapers.section.video", value: "\(videoModel.draft.clips.count)")
             LabeledContent("wallpapers.carplay.slots", value: "\(carPlayModel.slots.count)")

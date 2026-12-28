@@ -953,12 +953,56 @@ public struct AppToolboxIntentBackend: IntentAppMaintenanceBackend {
             where !reasons.contains(note) {
                 reasons.append(note)
             }
-            throw IntentDispatchError.executionFailed(
-                "Cache clean was partial: freed \(outcome.result.deletedAllocatedBytes) bytes, "
-                    + "\(outcome.result.failures.count) failure(s), "
-                    + "\(outcome.result.skippedInvalidIDs.count) skipped. "
-                    + reasons.joined(separator: "; ")
-            )
+            // One entry can carry several failures and also sit
+            // in a skipped list (invalid entries record both),
+            // and excluded skips are not completed either: count
+            // the unique-ID union, as the cleaner UI does,
+            // instead of summing records and dropping excluded.
+            let failedCount = Set(
+                outcome.result.failures.map {
+                    $0.entryID.lowercased()
+                })
+                .union(outcome.result.skippedInvalidIDs.map {
+                    $0.lowercased()
+                })
+                .union(outcome.result.skippedExcludedIDs.map {
+                    $0.lowercased()
+                })
+                .count
+            // Rescan-only partial (failedCount == 0): every
+            // entry cleaned, but the rescan failed, was
+            // cancelled, or did not complete, so nothing
+            // confirmed the result. Align with the cleaner
+            // UI: freed bytes plus the rescan note — never
+            // "0 entries could not be completed". With no
+            // note to name, say which confirmation is
+            // missing instead of trailing off.
+            if failedCount == 0, reasons.isEmpty {
+                if outcome.result.cancelled {
+                    reasons.append(
+                        "the clean was cancelled before it completed")
+                } else if outcome.rescanFailed {
+                    reasons.append(
+                        "the post-clean rescan failed, so the result was not confirmed")
+                } else if outcome.rescan.cancelled {
+                    reasons.append(
+                        "the post-clean rescan was cancelled, so the result was not confirmed")
+                } else {
+                    reasons.append(
+                        "the post-clean rescan did not complete, so the result was not confirmed")
+                }
+            }
+            var message =
+                "Cache clean was partial: freed \(outcome.result.deletedAllocatedBytes) bytes"
+            if failedCount > 0 {
+                message +=
+                    ", \(failedCount) entr\(failedCount == 1 ? "y" : "ies") could not be completed"
+            }
+            message += "."
+            if !reasons.isEmpty {
+                message += " " + reasons.joined(separator: "; ")
+            }
+            throw IntentDispatchError.executionFailed(message)
         }
     }
 

@@ -65,8 +65,6 @@ struct ConnectivityConsoleSection: View {
             }
         } header: {
             Text("diagnostics.console.section")
-        } footer: {
-            Text("diagnostics.console.footer")
         }
     }
 }
@@ -143,8 +141,6 @@ struct ConnectivityQuickChecksSection: View {
             }
         } header: {
             Text("diagnostics.check.section")
-        } footer: {
-            Text("diagnostics.check.footer")
         }
     }
 }
@@ -248,8 +244,6 @@ struct AdvancedConnectivityDiagnosticsView: View {
             }
         } header: {
             Text("diagnostics.probe.section")
-        } footer: {
-            Text("diagnostics.probe.footer")
         }
         ForEach(ConnectivityProbeCategory.allCases) { category in
             Section(NSLocalizedString(category.titleKey, comment: "")) {
@@ -330,8 +324,6 @@ struct AdvancedConnectivityDiagnosticsView: View {
             .disabled(model.cardProbe?.state == .running)
         } header: {
             Text("diagnostics.card_probe.section")
-        } footer: {
-            Text("diagnostics.card_probe.footer")
         }
     }
 

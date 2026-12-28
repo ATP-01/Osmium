@@ -1382,16 +1382,22 @@ public final class AppToolboxService: Sendable {
                 "cleaner.note.livecontainer_guests_unchecked",
                 comment: ""))
         }
+        var crashExcludedCount = 0
         if let crashLogLease, !cancelled {
             onProgress?(CacheOperationProgress(
                 stage: .scanningCrashLogs))
             let outcome = await CacheScanner.crashLogEntryFD(
                 lease: crashLogLease, isLeaf: crashLogIsLeaf,
+                exclusions: exclusions,
                 cancellation: cancellation)
             if outcome.cancelled { cancelled = true }
             if let crash = outcome.entry {
                 entries = Self.sortedEntries(entries + [crash])
-                if crash.limited {
+                // Excluded crash row = designed skip, as in
+                // scanFD: counted excluded, and its
+                // limitedness does not poison `completed`.
+                if crash.excluded { crashExcludedCount += 1 }
+                if crash.limited && !crash.excluded {
                     limitedContainers += 1
                     completed = false
                 }
@@ -1407,7 +1413,8 @@ public final class AppToolboxService: Sendable {
             entries: entries,
             checkedContainers: scanned.checkedContainers,
             limitedContainers: limitedContainers,
-            excludedCount: scanned.excludedCount,
+            excludedCount: scanned.excludedCount
+                + crashExcludedCount,
             totalReclaimableLogicalBytes: totals.logical,
             totalReclaimableAllocatedBytes: totals.allocated,
             totalHardLinkDuplicatesSkipped:

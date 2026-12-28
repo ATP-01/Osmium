@@ -14,16 +14,8 @@ private actor TestPreferenceStore: SettingsPreferenceStoreProtocol {
     private var releaseContinuation: CheckedContinuation<Void, Never>?
     private var releasedEarly = false
 
-    init(
-        appearance: String? = nil,
-        sort: String? = nil,
-        foldersFirst: Bool? = nil,
-        confirmDelete: Bool? = nil
-    ) {
+    init(appearance: String? = nil) {
         if let appearance { values[SettingsPreferenceKeys.appearance] = appearance }
-        if let sort { values[SettingsPreferenceKeys.fileSortOption] = sort }
-        if let foldersFirst { values[SettingsPreferenceKeys.foldersFirst] = foldersFirst }
-        if let confirmDelete { values[SettingsPreferenceKeys.confirmDelete] = confirmDelete }
     }
 
     func dropNextWrite() { ignoreNextWrite = true }
@@ -99,12 +91,7 @@ private actor TestPreferenceStore: SettingsPreferenceStoreProtocol {
 @MainActor
 final class SettingsPreferencesViewModelTests: XCTestCase {
     private func makeStore() -> TestPreferenceStore {
-        TestPreferenceStore(
-            appearance: AppAppearance.system.rawValue,
-            sort: FileSortOption.name.rawValue,
-            foldersFirst: true,
-            confirmDelete: true
-        )
+        TestPreferenceStore(appearance: AppAppearance.system.rawValue)
     }
 
     func testEditsStayDraftOnlyUntilApply() async {
@@ -115,12 +102,8 @@ final class SettingsPreferencesViewModelTests: XCTestCase {
         XCTAssertFalse(model.hasModifiedDraft)
         XCTAssertFalse(model.canApply)
         XCTAssertEqual(model.stored.appearance, .system)
-        XCTAssertEqual(model.stored.foldersFirst, true)
 
         model.draft.appearance = .dark
-        model.draft.fileSort = .size
-        model.draft.foldersFirst = false
-        model.draft.confirmDelete = false
 
         // Nothing is written while editing.
         XCTAssertTrue(model.hasModifiedDraft)
@@ -129,8 +112,6 @@ final class SettingsPreferencesViewModelTests: XCTestCase {
         XCTAssertEqual(writesBeforeApply, 0)
         let appearanceBeforeApply = await store.string(forKey: SettingsPreferenceKeys.appearance)
         XCTAssertEqual(appearanceBeforeApply, AppAppearance.system.rawValue)
-        let foldersBeforeApply = await store.bool(forKey: SettingsPreferenceKeys.foldersFirst)
-        XCTAssertEqual(foldersBeforeApply, true)
 
         await model.apply()
 
@@ -139,12 +120,6 @@ final class SettingsPreferencesViewModelTests: XCTestCase {
         XCTAssertFalse(model.hasModifiedDraft)
         let appearance = await store.string(forKey: SettingsPreferenceKeys.appearance)
         XCTAssertEqual(appearance, AppAppearance.dark.rawValue)
-        let sort = await store.string(forKey: SettingsPreferenceKeys.fileSortOption)
-        XCTAssertEqual(sort, FileSortOption.size.rawValue)
-        let foldersFirst = await store.bool(forKey: SettingsPreferenceKeys.foldersFirst)
-        XCTAssertEqual(foldersFirst, false)
-        let confirmDelete = await store.bool(forKey: SettingsPreferenceKeys.confirmDelete)
-        XCTAssertEqual(confirmDelete, false)
     }
 
     func testDiscardRevertsDraftWithoutWriting() async {
@@ -189,7 +164,7 @@ final class SettingsPreferencesViewModelTests: XCTestCase {
 
         XCTAssertTrue(model.didVerifyLastApply)
         let writes = await store.writes()
-        XCTAssertEqual(writes, 4, "Exactly one Apply may write the four preference values")
+        XCTAssertEqual(writes, 1, "Exactly one Apply may write the preference value")
         let appearance = await store.string(forKey: SettingsPreferenceKeys.appearance)
         XCTAssertEqual(appearance, AppAppearance.dark.rawValue)
     }
@@ -238,12 +213,10 @@ final class SettingsPreferencesViewModelTests: XCTestCase {
 
         // Values changed outside this page must be picked up by an explicit reread.
         await store.set(AppAppearance.light.rawValue, forKey: SettingsPreferenceKeys.appearance)
-        await store.set(false, forKey: SettingsPreferenceKeys.confirmDelete)
         await model.reload()
 
         XCTAssertEqual(model.stored.appearance, .light)
         XCTAssertEqual(model.draft.appearance, .light)
-        XCTAssertEqual(model.draft.confirmDelete, false)
         XCTAssertFalse(model.hasModifiedDraft)
     }
 

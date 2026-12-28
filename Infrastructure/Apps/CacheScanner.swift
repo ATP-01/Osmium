@@ -179,6 +179,36 @@ public final class CacheScanner: Sendable {
         return (kept, coveredRows)
     }
 
+    /// Scan-side mirror of clean's per-target exclusion for
+    /// the built-in entry (`isEntryExcluded` / cleanFD's
+    /// target check): either clean target
+    /// (`Library/Caches`, `tmp`) excluded in either
+    /// direction excludes the whole entry, because clean
+    /// skips the entry when any one snapshot is excluded.
+    /// `isExcluded(path: target)` catches a protected
+    /// prefix at the target or above it but below the
+    /// container (e.g. `…/Library`, `…/tmp` itself), which
+    /// neither the container check nor
+    /// `containsProtectedPath` (strictly under the target)
+    /// sees; the reverse check catches a protected prefix
+    /// inside the target, which purging would delete.
+    /// Shared by the plain and FD scans (and the FD
+    /// dead-lease remainder count) so the marking cannot
+    /// drift between routes or from clean.
+    static func mainTargetsExcluded(
+        bundleID: String?, instanceID: String?,
+        containerPath: String,
+        exclusions: CacheExclusionPolicy
+    ) -> Bool {
+        ["Library/Caches", "tmp"].contains { relative in
+            let target = containerPath + "/" + relative
+            return exclusions.isExcluded(
+                bundleID: bundleID, instanceID: instanceID,
+                path: target)
+                || exclusions.containsProtectedPath(under: target)
+        }
+    }
+
     // MARK: - Scan
 
     public func scan(
@@ -234,11 +264,27 @@ public final class CacheScanner: Sendable {
             // Osmium's own container is never a clean target: deleting
             // its Caches/tmp by default would eat the running app's state.
             let isOwnContainer = Self.isOwnBundle(instance.bundleID)
-            let isExcluded = isOwnContainer || effectiveExclusions.isExcluded(
+            let containerExcluded = isOwnContainer || effectiveExclusions.isExcluded(
                 bundleID: instance.bundleID,
                 instanceID: instance.id,
                 path: containerPath
             )
+            // Scan-side marking mirrors clean per target
+            // (see mainTargetsExcluded): a protected prefix
+            // at, above, or under either clean target
+            // excludes the entry here, not only when clean
+            // re-checks it — otherwise the row scans as
+            // selectable/reclaimable and only fails at
+            // delete time. Target-level, not
+            // container-level: a protected path elsewhere
+            // in the container is not purged with
+            // Caches/tmp.
+            let isExcluded = containerExcluded
+                || Self.mainTargetsExcluded(
+                    bundleID: instance.bundleID,
+                    instanceID: instance.id,
+                    containerPath: containerPath,
+                    exclusions: effectiveExclusions)
             if isExcluded {
                 excludedCount += 1
             }
@@ -414,11 +460,12 @@ public final class CacheScanner: Sendable {
                     continue
                 }
                 let fullPath = (containerPath as NSString).appendingPathComponent(custom.relativePath)
-                let customExcluded = isExcluded || effectiveExclusions.isExcluded(
+                let customExcluded = containerExcluded || effectiveExclusions.isExcluded(
                     bundleID: instance.bundleID,
                     instanceID: instance.id,
                     path: fullPath
-                )
+                ) || effectiveExclusions.containsProtectedPath(
+                    under: fullPath)
                 let safeTarget = safeContainer && !identityMismatch && AppPathSafety.targetMatchesContainer(
                     target: fullPath,
                     container: containerPath,
@@ -528,6 +575,7 @@ public final class CacheScanner: Sendable {
             var crashAllocated: UInt64 = 0
             var crashDups = 0
             var crashLimited = false
+            var crashExcluded = false
             var crashSnapshots: [CacheTargetSnapshot] = []
             var seenCrashInodes = Set<FileIdentityKey>()
             var seenCrashPaths = Set<String>()
@@ -543,8 +591,18 @@ public final class CacheScanner: Sendable {
                 guard seenCrashPaths.insert(
                     canonical.lowercased()).inserted
                 else { continue }
-                if effectiveExclusions.isExcluded(bundleID: nil, instanceID: nil, path: canonical) {
-                    continue
+                // Mirror the FD crash scan: an excluded crash
+                // path still measures and lands as an excluded
+                // entry (counted below), never dropped — dropping
+                // it left no entry and no excluded count, as if
+                // crash logs had been checked and found empty.
+                // Any one excluded path excludes the aggregate
+                // entry, exactly as clean skips the entry when
+                // any one snapshot is excluded.
+                if effectiveExclusions.isExcluded(bundleID: nil, instanceID: nil, path: canonical)
+                    || effectiveExclusions.containsProtectedPath(
+                        under: canonical) {
+                    crashExcluded = true
                 }
                 guard AppPathSafety.hasNoSymlinkAncestry(canonical, allowMissingFinal: true) else {
                     // Record the snapshot too (stage 20): dropping
@@ -576,13 +634,17 @@ public final class CacheScanner: Sendable {
                 crashSnapshots.append(makeTargetSnapshot(path: canonical, relativePath: nil))
             }
 
-            if !cancelled && crashLimited {
+            if !cancelled && crashLimited && !crashExcluded {
                 // Crash limitedness counts toward `completed`
                 // exactly like the FD path; plain scan used to
                 // report completed (cacheable) over it (stage 20).
+                // An excluded crash row is a designed skip: its
+                // limitedness must not poison `completed`, as in
+                // the FD scan.
                 limitedContainers += 1
             }
             if !cancelled && !crashSnapshots.isEmpty && (crashAllocated > 0 || crashLogical > 0 || crashLimited) {
+                if crashExcluded { excludedCount += 1 }
                 entries.append(CacheScanEntry(
                     id: "crash-logs",
                     kind: .crashLogs,
@@ -600,8 +662,8 @@ public final class CacheScanner: Sendable {
                     cacheKnown: !crashLimited,
                     tempKnown: true,
                     limited: crashLimited,
-                    excluded: false,
-                    selectedByDefault: !crashLimited,
+                    excluded: crashExcluded,
+                    selectedByDefault: !crashLimited && !crashExcluded,
                     hardLinkDuplicatesSkipped: crashDups
                 ))
             }
@@ -757,11 +819,31 @@ public final class CacheScanner: Sendable {
         let partition = Self.partitionCovered(
             entries, activeCustomTargets: activeCustomTargets,
             eligibleCoverIndices: eligibleCoverIndices)
-        var coveredCounts: [String: Int] = [:]
+        // Transitive covered counts: a chain outer>mid>inner
+        // partitions inner under mid, which is not a kept row,
+        // so counting only direct covers left the progress bar
+        // short of the total when the outer row cleaned the
+        // whole chain. Each kept row counts every row under
+        // it, however deep.
+        var directCoveredIDs: [String: [String]] = [:]
         for covered in partition.covered {
-            coveredCounts[covered.coverID, default: 0] += 1
+            directCoveredIDs[covered.coverID, default: []]
+                .append(covered.entry.id)
         }
-        let first = cleanDeduplicated(
+        var coveredCounts: [String: Int] = [:]
+        for entry in partition.kept {
+            var seen = Set<String>()
+            var stack = directCoveredIDs[entry.id] ?? []
+            while let id = stack.popLast() {
+                if seen.insert(id).inserted {
+                    stack += directCoveredIDs[id] ?? []
+                }
+            }
+            if !seen.isEmpty {
+                coveredCounts[entry.id] = seen.count
+            }
+        }
+        let rawFirst = cleanDeduplicated(
             entries: partition.kept,
             effectiveExclusions: effectiveExclusions,
             activeCustomTargets: activeCustomTargets,
@@ -770,6 +852,40 @@ public final class CacheScanner: Sendable {
             onProgress: onProgress,
             progressTotal: entries.count,
             coveredCounts: coveredCounts)
+        // A covered row whose cover cleaned was cleaned by
+        // that purge — count it cleaned, transitively down a
+        // chain, instead of leaving it with no record while
+        // the cleaned count and selection pruning treat it
+        // as untouched. Covers that failed or were skipped
+        // earn their covered rows nothing here; those rows
+        // retry below for their own record. Applied before
+        // the cancelled return too: rows a cleaned cover
+        // already purged stay cleaned whatever cancelled
+        // afterwards.
+        var cleanedEntryIDs = rawFirst.cleanedEntryIDs
+        var cleanedIDSet = Set(cleanedEntryIDs)
+        var progressed = true
+        while progressed {
+            progressed = false
+            for covered in partition.covered
+            where cleanedIDSet.contains(covered.coverID)
+                && !cleanedIDSet.contains(covered.entry.id) {
+                cleanedIDSet.insert(covered.entry.id)
+                cleanedEntryIDs.append(covered.entry.id)
+                progressed = true
+            }
+        }
+        let first = CacheCleanResult(
+            deletedLogicalBytes: rawFirst.deletedLogicalBytes,
+            deletedAllocatedBytes: rawFirst.deletedAllocatedBytes,
+            deletedItemCount: rawFirst.deletedItemCount,
+            cleanedEntryIDs: cleanedEntryIDs,
+            skippedExcludedIDs: rawFirst.skippedExcludedIDs,
+            skippedInvalidIDs: rawFirst.skippedInvalidIDs,
+            failures: rawFirst.failures,
+            remainingAllocatedBytesByEntry:
+                rawFirst.remainingAllocatedBytesByEntry,
+            cancelled: rawFirst.cancelled)
         // Stage 19: eligibility was proven before the round, not
         // at the cover's turn. A cover that then failed or was
         // skipped never cleaned the row it covered, so that row
@@ -1131,6 +1247,11 @@ public final class CacheScanner: Sendable {
         }
         for snap in entry.targetSnapshots {
             if policy.isExcluded(bundleID: entry.bundleID, instanceID: entry.instanceID, path: snap.path) {
+                return true
+            }
+            // Reverse direction: a protected prefix under the
+            // snapshot would be purged with its contents.
+            if policy.containsProtectedPath(under: snap.path) {
                 return true
             }
         }

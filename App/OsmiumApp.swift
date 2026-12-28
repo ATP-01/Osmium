@@ -7,6 +7,16 @@ public struct OsmiumApp: App {
     @AppStorage("osmium.appearance") private var appearanceRaw: String = AppAppearance.system.rawValue
 
     public init() {
+        // Orphaned file-browser preferences (dropped in 0.3.10):
+        // remove the stored values instead of leaving dead keys
+        // in defaults forever. Idempotent; absent keys no-op.
+        for key in [
+            "osmium.files.sortOption",
+            "osmium.files.foldersFirst",
+            "osmium.files.confirmDelete",
+        ] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
         // Segment the cumulative bridge log by session before any
         // probe writes into it.
         SystemLogFile.appendSessionHeaderOnce()

@@ -7,6 +7,13 @@ struct WalletEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model: WalletEditorModel
     @State private var photo: PhotosPickerItem?
+    @State private var cropSource: CropSource?
+    @State private var importingPhoto = false
+
+    private struct CropSource: Identifiable {
+        let id = UUID()
+        let data: Data
+    }
     @State private var confirmDiscard = false
     @State private var showOutcome = false
     @State private var alertFailure: String?
@@ -31,7 +38,7 @@ struct WalletEditorView: View {
     var body: some View {
         NavigationStack {
             List {
-                if model.busy {
+                if model.busy || importingPhoto {
                     ProgressView(model.draft == nil ? "正在准备卡面…" : "正在处理，请稍候…")
                 }
                 if let error = model.errorMessage {
@@ -66,21 +73,13 @@ struct WalletEditorView: View {
                         if let preview = model.previews[item.id] {
                             artwork(preview, title: proposalTitle, id: "proposed.\(item.id)")
                         }
-                        if let resource = item.resource {
-                            let size = resource.targetRenderSize
-                            Text(String(format: NSLocalizedString("wallet.face.main_format", comment: ""), size.width, size.height, item.card.artworkResources.count))
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        if case .replaceableWithRealtimeWarning = item.card.replaceability {
-                            Text("此卡使用实时渲染，Wallet 显示可能与静态预览不同。").font(.footnote)
-                        }
                     } header: {
                         Text("\(item.card.displayName) · \(String(item.id.suffix(6)))")
                     }
                 }
                 if model.items.count == 1 && model.results.isEmpty { history }
             }
-            .disabled(model.busy)
+            .disabled(model.busy || importingPhoto)
             .navigationTitle(model.items.count > 1 ? "批量更换卡面" : "卡面与备份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -88,19 +87,19 @@ struct WalletEditorView: View {
                     Button(hasFailedDraft ? "放弃" : (model.draft == nil ? "关闭" : "取消")) {
                         if model.draft == nil { dismiss() } else { confirmDiscard = true }
                     }
-                    .disabled(model.busy || alertFailure != nil)
+                    .disabled(model.busy || importingPhoto || alertFailure != nil)
                     .accessibilityIdentifier(hasFailedDraft ? "wallet.discard" : "wallet.close")
                 }
                 if model.draft != nil {
                     ToolbarItem(placement: .confirmationAction) {
                         Button(hasFailedDraft ? "重试应用" : "应用") {
                             Task {
-                                guard model.canApply else { return }
+                                guard model.canApply, !importingPhoto else { return }
                                 await model.apply()
                                 showOutcome = true
                             }
                         }
-                            .disabled(!model.canApply || alertFailure != nil)
+                            .disabled(!model.canApply || importingPhoto || alertFailure != nil)
                             .accessibilityIdentifier("wallet.apply")
                     }
                 }
@@ -118,7 +117,12 @@ struct WalletEditorView: View {
                 Button("继续编辑", role: .cancel) {}
             }
         }
-        .interactiveDismissDisabled(model.busy || model.draft != nil || alertFailure != nil)
+        .sheet(item: $cropSource) { source in
+            WalletCropView(sourceData: source.data) { cropped in
+                Task { await model.prepareImage { cropped } }
+            }
+        }
+        .interactiveDismissDisabled(model.busy || importingPhoto || model.draft != nil || alertFailure != nil)
         .task { await model.load() }
         .onChange(of: model.failureToken) { _, _ in
             if let failure = model.errorMessage ?? model.historyError {
@@ -127,9 +131,13 @@ struct WalletEditorView: View {
         }
         .failureAlert(message: $alertFailure, token: alertToken)
         .onChange(of: photo) { _, item in
-            guard let item else { return }
+            guard let item, model.canEdit, !model.busy,
+                  !importingPhoto else { photo = nil; return }
+            importingPhoto = true
             Task {
-                await model.prepareImage {
+                defer { importingPhoto = false }
+                let picked: Data? = await { () async -> Data? in
+                    do {
                     // File transfer with on-disk size check, like
                     // the icon path: a huge photo must hit the
                     // size popup, not jetsam as unbounded Data.
@@ -151,6 +159,13 @@ struct WalletEditorView: View {
                         throw WalletError.imageDecodeFailed(NSLocalizedString("wallet.error.photo_too_large", comment: ""))
                     }
                     return data
+                    } catch {
+                        mirrorFailure(walletMessage(error))
+                        return nil
+                    }
+                }()
+                if let picked, model.canEdit, !model.busy {
+                    cropSource = CropSource(data: picked)
                 }
                 photo = nil
             }
@@ -200,12 +215,6 @@ struct WalletEditorView: View {
             if model.draft != nil {
                 Button("撤销更改", role: .destructive) { model.discard() }
                     .accessibilityIdentifier("wallet.discard")
-            }
-        } footer: {
-            if case .restore = model.draft {
-                Text("应用后，仅此卡将恢复到首次备份时的状态。")
-            } else {
-                Text("图片将居中裁剪，适配所选卡片的各个卡面文件。应用时逐卡备份并写入。")
             }
         }
     }

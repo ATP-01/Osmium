@@ -112,8 +112,6 @@ public struct ThemeLibraryView: View {
             }
         } header: {
             Text("themes.section.library")
-        } footer: {
-            Text("themes.footer.library")
         }
     }
 
@@ -229,8 +227,6 @@ public struct ThemeLibraryView: View {
             .accessibilityIdentifier("themes.refresh")
         } header: {
             Text("themes.section.import")
-        } footer: {
-            Text("themes.footer.import")
         }
     }
 
@@ -278,8 +274,6 @@ public struct ThemeLibraryView: View {
             }
         } header: {
             Text("themes.section.draft")
-        } footer: {
-            Text("themes.footer.draft")
         }
     }
 
@@ -516,8 +510,6 @@ public struct ThemeLibraryView: View {
             }
         } header: {
             Text("themes.section.outcome")
-        } footer: {
-            Text("themes.footer.outcome")
         }
     }
 }

@@ -4,10 +4,8 @@ public struct FileBrowserView: View {
     private let container: AppContainer
     private let router: AppRouter
 
-    @AppStorage("osmium.files.sortOption") private var storedSortRaw: String = FileSortOption.name.rawValue
-    @AppStorage("osmium.files.sortAscending") private var storedSortAscending: Bool = true
-    @AppStorage("osmium.files.foldersFirst") private var storedFoldersFirst: Bool = true
-    @AppStorage("osmium.files.confirmDelete") private var confirmDeleteEnabled: Bool = true
+        // Yuhao 0.3.10: hardcoded defaults, no settings rows.
+    private let confirmDeleteEnabled = true
 
     @State private var viewModel: FileBrowserViewModel
 
@@ -54,9 +52,9 @@ public struct FileBrowserView: View {
     public init(directoryRelativePath: String, container: AppContainer, router: AppRouter) {
         self.container = container
         self.router = router
-        let savedSort = FileSortOption(rawValue: UserDefaults.standard.string(forKey: "osmium.files.sortOption") ?? "") ?? .name
-        let savedAsc = UserDefaults.standard.object(forKey: "osmium.files.sortAscending") as? Bool ?? true
-        let savedFolders = UserDefaults.standard.object(forKey: "osmium.files.foldersFirst") as? Bool ?? true
+        let savedSort = FileSortOption.name // hardcoded default (0.3.10)
+        let savedAsc = true // hardcoded default (0.3.10)
+        let savedFolders = true
         self._viewModel = State(
             initialValue: FileBrowserViewModel(
                 directoryRelativePath: directoryRelativePath,
@@ -220,28 +218,12 @@ public struct FileBrowserView: View {
             }
         }
         .task(id: viewModel.directoryRelativePath) {
-            syncSortFromDefaults()
             await viewModel.reload()
         }
         .onChange(of: viewModel.searchText) { _, _ in
             Task { await viewModel.reload(fromSearch: true) }
         }
         .onChange(of: viewModel.searchScope) { _, _ in
-            Task { await viewModel.reload() }
-        }
-        .onChange(of: storedSortRaw) { _, _ in
-            syncSortFromDefaults()
-            Task { await viewModel.reload() }
-        }
-        .onChange(of: storedSortAscending) { _, newValue in
-            // The sort menu already applied + reloaded its own toggle; only
-            // an external defaults change needs syncing here.
-            guard viewModel.sortAscending != newValue else { return }
-            syncSortFromDefaults()
-            Task { await viewModel.reload() }
-        }
-        .onChange(of: storedFoldersFirst) { _, _ in
-            syncSortFromDefaults()
             Task { await viewModel.reload() }
         }
         .sheet(isPresented: $showNewTextFileSheet) {
@@ -563,7 +545,6 @@ public struct FileBrowserView: View {
                 get: { viewModel.sortOption },
                 set: { newValue in
                     viewModel.sortOption = newValue
-                    storedSortRaw = newValue.rawValue
                     Task { await viewModel.reload() }
                 }
             )) {
@@ -577,7 +558,6 @@ public struct FileBrowserView: View {
 
             Button {
                 viewModel.sortAscending.toggle()
-                storedSortAscending = viewModel.sortAscending
                 Task { await viewModel.reload() }
             } label: {
                 Label(
@@ -590,7 +570,6 @@ public struct FileBrowserView: View {
                 get: { viewModel.foldersFirst },
                 set: { newValue in
                     viewModel.foldersFirst = newValue
-                    storedFoldersFirst = newValue
                     Task { await viewModel.reload() }
                 }
             )) {
@@ -724,9 +703,4 @@ public struct FileBrowserView: View {
         )
     }
 
-    private func syncSortFromDefaults() {
-        viewModel.sortOption = FileSortOption(rawValue: storedSortRaw) ?? .name
-        viewModel.sortAscending = storedSortAscending
-        viewModel.foldersFirst = storedFoldersFirst
-    }
 }

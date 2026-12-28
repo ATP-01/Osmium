@@ -146,7 +146,8 @@ enum FileLocationCatalog {
                 id: "installed-apps",
                 titleKey: "files.locations.installed_apps",
                 systemImage: "shippingbox.fill",
-                displayPath: "/private/var/containers/Bundle/Application",
+                // 0.3.10: opens data containers; show that path.
+                displayPath: "/private/var/mobile/Containers/Data/Application",
                 access: .installedApps(
                     rootPath: "/private/var/containers/Bundle/Application"
                 )
@@ -262,7 +263,7 @@ enum LocationWriteState: Equatable, Sendable {
 }
 
 /// Stable identity for one Home-banner probe area. Identity and
-/// logic (Wallet evidence, note gating) key off the case, never
+/// logic (Wallet evidence) key off the case, never
 /// off the display string; `displayName` is localized presentation
 /// only and may change wording/locale without breaking coupling.
 enum PrivilegedProbeArea: String, CaseIterable, Sendable {
@@ -490,7 +491,8 @@ final class FileLocationsModel {
         // opens.
         let privileged = locations.filter { location in
             if case .appGroup = location.access { return false }
-            // Installed apps scan on open, never in the probe round.
+            // Installed-apps row mirrors app-data verdict; exclude
+            // to avoid double-counting it here.
             if case .installedApps = location.access { return false }
             // System Group extras are best-effort: a transient
             // MobileGestalt -44 (unverified) must not suppress the

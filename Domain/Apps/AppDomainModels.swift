@@ -815,6 +815,20 @@ public struct CacheExclusionPolicy: Codable, Sendable, Hashable {
         return false
     }
 
+    /// Reverse direction of the protected-prefix check: a
+    /// protected path *under* `path`. Purging `path`'s contents
+    /// would delete the protected subtree inside it, so a clean
+    /// target that merely contains a protected prefix is just
+    /// as excluded as one inside it. Same normalization and
+    /// case folding as `isExcluded`.
+    public func containsProtectedPath(under path: String) -> Bool {
+        let normalized = Self.normalizePath(path)
+        let ancestorPrefix = normalized == "/" ? "/" : normalized + "/"
+        return protectedPathPrefixes.contains {
+            Self.normalizePath($0).hasPrefix(ancestorPrefix)
+        }
+    }
+
     private static func normalizePath(_ path: String) -> String {
         var result = (path as NSString).standardizingPath
         if result.hasPrefix("/var/") {

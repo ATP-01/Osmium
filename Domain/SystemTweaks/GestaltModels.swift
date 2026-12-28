@@ -360,6 +360,10 @@ public struct RegionPreset: Identifiable, Codable, Sendable, Equatable, Hashable
         salesInfo: ""
     )
 
+    public static let restoreOriginal = RegionPreset(
+        id: "restoreOriginal", source: .custom, countryCode: "",
+        title: "Restore Original", code: "", salesInfo: "")
+
     /// GestaltX region presets (preserves HK as ZA / ZA/A).
     public static let gestaltXPresets: [RegionPreset] = [
         .init(id: "gestaltx.US", source: .gestaltX, countryCode: "US", title: "United States", code: "LL", salesInfo: "LL/A"),
@@ -587,6 +591,9 @@ public struct CapabilityPatch: Codable, Sendable, Equatable, Hashable {
     public var wapiChoice: WAPIChoice
     public var rawFieldOperations: [String: GestaltFieldOperation]
     public var confirmedInternalBuildEnable: Bool
+    /// Keys restored to recorded originals (0.3.10 picker
+    /// first option 恢复原值 for region / Dynamic Island).
+    public var restoreOriginalKeys: Set<String>
 
     public init(
         capabilityChoices: [String: PresetChoice] = [:],
@@ -597,7 +604,8 @@ public struct CapabilityPatch: Codable, Sendable, Equatable, Hashable {
         cacheOptionChoice: CacheOptionChoice = .keep,
         wapiChoice: WAPIChoice = .keep,
         rawFieldOperations: [String: GestaltFieldOperation] = [:],
-        confirmedInternalBuildEnable: Bool = false
+        confirmedInternalBuildEnable: Bool = false,
+        restoreOriginalKeys: Set<String> = []
     ) {
         self.capabilityChoices = capabilityChoices
         self.dynamicIslandSubtype = dynamicIslandSubtype
@@ -608,6 +616,7 @@ public struct CapabilityPatch: Codable, Sendable, Equatable, Hashable {
         self.wapiChoice = wapiChoice
         self.rawFieldOperations = rawFieldOperations
         self.confirmedInternalBuildEnable = confirmedInternalBuildEnable
+        self.restoreOriginalKeys = restoreOriginalKeys
     }
 
     public var isEmpty: Bool {
@@ -619,6 +628,29 @@ public struct CapabilityPatch: Codable, Sendable, Equatable, Hashable {
             && cacheOptionChoice == .keep
             && wapiChoice == .keep
             && rawFieldOperations.isEmpty
+            && restoreOriginalKeys.isEmpty
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case capabilityChoices, dynamicIslandSubtype, modelName
+        case modelNumberPresetID, region, cacheOptionChoice, wapiChoice
+        case rawFieldOperations, confirmedInternalBuildEnable
+        case restoreOriginalKeys
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        capabilityChoices = try c.decode([String: PresetChoice].self, forKey: .capabilityChoices)
+        dynamicIslandSubtype = try c.decode(DynamicIslandSubtype.self, forKey: .dynamicIslandSubtype)
+        modelName = try c.decodeIfPresent(String.self, forKey: .modelName)
+        modelNumberPresetID = try c.decodeIfPresent(String.self, forKey: .modelNumberPresetID)
+        region = try c.decodeIfPresent(RegionSelection.self, forKey: .region)
+        cacheOptionChoice = try c.decode(CacheOptionChoice.self, forKey: .cacheOptionChoice)
+        wapiChoice = try c.decode(WAPIChoice.self, forKey: .wapiChoice)
+        rawFieldOperations = try c.decode([String: GestaltFieldOperation].self, forKey: .rawFieldOperations)
+        confirmedInternalBuildEnable = try c.decode(Bool.self, forKey: .confirmedInternalBuildEnable)
+        // Added in 0.3.10; older encoded patches decode as empty.
+        restoreOriginalKeys = try c.decodeIfPresent(Set<String>.self, forKey: .restoreOriginalKeys) ?? []
     }
 
     public var originallyAbsentRemovalKeys: Set<String> {

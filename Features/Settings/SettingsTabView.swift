@@ -43,6 +43,21 @@ public struct SettingsTabView: View {
     public var body: some View {
         List {
             Section {
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(url)
+                    }
+                } label: {
+                    ModuleRow(
+                        "settings.language",
+                        systemImage: "globe",
+                        tint: .blue,
+                        trailingText: currentLanguageName
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.row.language")
+
                 Picker("settings.appearance", selection: Binding(
                     get: { preferences.draft.appearance },
                     set: { preferences.draft.appearance = $0 }
@@ -53,28 +68,6 @@ public struct SettingsTabView: View {
                 }
                 .accessibilityIdentifier("settings.appearance")
 
-                Picker("settings.files.default_sort", selection: Binding(
-                    get: { preferences.draft.fileSort },
-                    set: { preferences.draft.fileSort = $0 }
-                )) {
-                    Text("files.sort.name").tag(FileSortOption.name)
-                    Text("files.sort.date").tag(FileSortOption.modifiedDate)
-                    Text("files.sort.size").tag(FileSortOption.size)
-                    Text("files.sort.kind").tag(FileSortOption.kind)
-                }
-                .accessibilityIdentifier("settings.files.defaultSort")
-
-                Toggle("files.sort.folders_first", isOn: Binding(
-                    get: { preferences.draft.foldersFirst },
-                    set: { preferences.draft.foldersFirst = $0 }
-                ))
-                    .accessibilityIdentifier("settings.files.foldersFirst")
-
-                Toggle("settings.files.confirm_delete", isOn: Binding(
-                    get: { preferences.draft.confirmDelete },
-                    set: { preferences.draft.confirmDelete = $0 }
-                ))
-                    .accessibilityIdentifier("settings.files.confirmDelete")
 
                 if let applyError = preferences.applyError {
                     Text(applyError)
@@ -97,24 +90,8 @@ public struct SettingsTabView: View {
                     .accessibilityIdentifier("settings.preferences.revert")
                 }
 
-                Button {
-                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                        openURL(url)
-                    }
-                } label: {
-                    ModuleRow(
-                        "settings.language",
-                        systemImage: "globe",
-                        tint: .blue,
-                        trailingText: currentLanguageName
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("settings.row.language")
             } header: {
                 Text("settings.section.preferences")
-            } footer: {
-                Text("settings.footer.preferences")
             }
             .disabled(preferences.isApplying)
 
@@ -122,46 +99,24 @@ public struct SettingsTabView: View {
                 NavigationLink(value: AppRoute.module(.systemAccess)) {
                     ModuleRow(
                         "module.e2.system_access",
-                        subtitle: "module.e2.system_access.subtitle",
                         systemImage: "lock.shield.fill",
                         tint: .green
                     )
                 }
                 .accessibilityIdentifier("module.row.systemAccess")
 
-                NavigationLink(value: AppRoute.module(.pairingDiagnostics)) {
-                    ModuleRow(
-                        "module.e3.pairing_diagnostics",
-                        subtitle: "module.e3.pairing_diagnostics.subtitle",
-                        systemImage: "stethoscope",
-                        tint: .orange
-                    )
-                }
-                .accessibilityIdentifier("module.row.pairingDiagnostics")
-
-                NavigationLink(value: AppRoute.module(.shortcutsShare)) {
-                    ModuleRow(
-                        "module.e4.shortcuts_share",
-                        subtitle: "module.e4.shortcuts_share.subtitle",
-                        systemImage: "square.and.arrow.up.fill",
-                        tint: .purple
-                    )
-                }
-                .accessibilityIdentifier("module.row.shortcutsShare")
-            }
-
-            Section("settings.section.advanced_diagnostics") {
                 NavigationLink(value: AppRoute.systemLog) {
                     ModuleRow(
                         "settings.log.title",
-                        subtitle: "settings.log.subtitle",
                         systemImage: "doc.text.magnifyingglass",
                         tint: .gray
                     )
                 }
                 .accessibilityIdentifier("settings.row.systemLog")
 
+
             }
+
 
             Section("settings.section.about") {
                 LabeledContent("settings.version", value: appVersionString)

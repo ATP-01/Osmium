@@ -29,7 +29,6 @@
 "wallet.error.no_replaceable_face" = "This card has no replaceable card face.";
 "wallet.error.original_face_oversize" = "Original card face is too large to restore.";
 "wallet.face.before" = "Before";
-"wallet.face.main_format" = "Main %lld \u00d7 %lld \u00b7 %lld artwork files";
 "wallet.error.photo_read_failed" = "Could not read the photo.";
 "wallet.error.photo_too_large" = "Photo exceeds 32 MB. Please choose another.";
 "wallet.notice.no_readable_cards" = "No readable cards.";
@@ -123,7 +122,6 @@
 "files.kind.file" = "File";
 "files.locations.section.sandbox" = "App Sandbox";
 "files.locations.section.privileged" = "Privileged Directories";
-"files.locations.footer" = "Privileged access depends on the signing certificate. If every privileged location is unavailable, reinstall Osmium with a bundle ID that matches the certificate's application-identifier.";
 "files.locations.documents" = "Osmium Documents";
 "files.locations.mobile_library" = "Mobile Library";
 "files.locations.springboard" = "SpringBoard";
@@ -316,24 +314,18 @@
 "module.c3.cleaner" = "Cleaner";
 "module.c3.cleaner.subtitle" = "Scan and clean other apps’ caches";
 "module.d1.wallet" = "Wallet Cards";
-"module.d1.wallet.subtitle" = "Preview, replace and restore card artwork";
 "module.d2.mobilegestalt" = "MobileGestalt";
 "module.d2.mobilegestalt.subtitle" = "Device capabilities, sales region, and backups";
 "module.d3.system_tweaks" = "System Tweaks";
 "module.d3.system_tweaks.subtitle" = "Display, Home Screen, notifications, and accessibility";
 "module.d4.status_appearance" = "Status Bar & Appearance";
-"module.d4.status_appearance.subtitle" = "Status bar overrides, icon hiding, and visual effects";
 "module.d5.home_icons" = "Home Screen & Icons";
-"module.d5.home_icons.subtitle" = "Layout sorting, icon overrides, and assistant config";
 "module.d6.wallpapers_carplay" = "Wallpapers & CarPlay";
-"module.d6.wallpapers_carplay.subtitle" = "Video wallpaper defaults and CarPlay slots";
 "module.d7.audio_capture" = "Audio & Capture";
-"module.d7.audio_capture.subtitle" = "App sounds, call recording tone, and capture limits";
 "module.d8.launch_keypads" = "Launch & Keypads";
-"module.d8.launch_keypads.subtitle" = "Launch images, dialer theme, and passcode keypad";
 "module.d9.camera" = "Camera";
 "module.d9.camera.subtitle" = "Viewfinder indicators, capture, and recording settings";
-"module.e2.system_access" = "System Access";
+"module.e2.system_access" = "System Access Policy";
 "module.e2.system_access.subtitle" = "App identity, capabilities, and backend routing";
 "module.e3.pairing_diagnostics" = "Pairing & Diagnostics";
 "module.e3.pairing_diagnostics.subtitle" = "Local self-checks and device pairing status";
@@ -630,8 +622,8 @@
 "cleaner.action.scan" = "Scan";
 "cleaner.action.rescan" = "Rescan";
 "cleaner.action.cancel" = "Cancel";
-"cleaner.action.select_all" = "Select All Selectable";
-"cleaner.action.clear_selection" = "Clear Selection";
+"cleaner.action.select_all" = "Select All";
+"cleaner.action.clear_selection" = "Select None";
 "cleaner.action.apply" = "Clean";
 "cleaner.confirm.message_format" = "This permanently deletes the contents of %lld selected cache entries (about %@). Items modified after the scan are kept.";
 "cleaner.confirm.delete" = "Delete";
@@ -805,7 +797,6 @@
 "diagnostics.console.busy" = "Another console session is already active.";
 "diagnostics.console.pairing_missing" = "No readable pairing file is available. Pair first or import a classic pairing record.";
 "diagnostics.console.connect_timeout" = "No console data arrived within %ld seconds.";
-"diagnostics.console.footer" = "Starting requires the native transport and a readable pairing file. Stopping invalidates the current generation and flushes parsed records.";
 "diagnostics.console.state.idle" = "Idle";
 "diagnostics.console.state.connecting" = "Connecting";
 "diagnostics.console.state.streaming" = "Streaming";
@@ -815,7 +806,6 @@
 "diagnostics.check.section" = "Connectivity Quick Checks";
 "diagnostics.check.run_all" = "Run All Quick Checks";
 "diagnostics.check.retry" = "Run This Check";
-"diagnostics.check.footer" = "Each row reports a fresh result. Retry affects only the selected check.";
 "diagnostics.check.signature" = "Code Signature";
 "diagnostics.check.xpc" = "XPC Bridge";
 "diagnostics.check.targetAccess" = "System Group Target Access";
@@ -853,7 +843,6 @@
 "diagnostics.probe.section" = "Advanced Probe Matrix";
 "diagnostics.probe.run_all" = "Run Full Matrix";
 "diagnostics.probe.run" = "Run";
-"diagnostics.probe.footer" = "Unavailable rows cannot be attempted and are excluded from Run Full Matrix. Unavailable is not a success.";
 "diagnostics.probe.category.control" = "Control Group";
 "diagnostics.probe.category.tcp" = "TCP / UDP";
 "diagnostics.probe.category.unix" = "Unix Domain Sockets";
@@ -885,7 +874,6 @@
 "diagnostics.card_probe.section" = "Card Storage Probe";
 "diagnostics.card_probe.state" = "Result";
 "diagnostics.card_probe.run" = "Run Isolated Card Probe";
-"diagnostics.card_probe.footer" = "Writes and rereads a test key only in Osmium-owned scratch storage, then restores the original state. It never touches a real Wallet card.";
 "diagnostics.state.pending" = "Pending";
 "diagnostics.state.running" = "Running";
 "diagnostics.state.passed" = "Passed";
@@ -928,7 +916,6 @@
 "shortcuts.request_timeout" = "Request Timeout";
 "shortcuts.error.policy_mismatch" = "The stored permissions do not match the applied draft. Review the current values and try again.";
 "shortcuts.policy_verified" = "Permissions applied and reread.";
-"shortcuts.permissions_footer" = "Edits stay in this draft until Apply. The on-device dispatcher enforces the stored permissions for every request.";
 "shortcuts.section.action_check" = "Dispatcher Check";
 "shortcuts.action.read_documents" = "Read Documents Through Dispatcher";
 "shortcuts.action.read_verified" = "Dispatcher read Documents and returned %ld entries.";
@@ -939,7 +926,6 @@
 "shortcuts.inbox.verified" = "%@ passed inbox integrity and format checks.";
 "shortcuts.inbox.removed" = "Removed %@ from the inbox.";
 "shortcuts.inbox.confirm_remove" = "Remove this sealed attachment?";
-"shortcuts.inbox.footer" = "In-app only: Osmium has no share extension, so attachments are added here, not from other apps. Verification checks byte count, SHA-256 and payload format. Entries remain staged until an authorized module imports them.";
 "shortcuts.section.share_limits" = "Share Import Limits";
 "shortcuts.limit.wallpaper_pack" = "Wallpaper Pack";
 "shortcuts.limit.inspector_pack" = "Inspector Archive";
@@ -1006,12 +992,10 @@
 "module.e6.config_transfer.subtitle" = "Export your Osmium configuration";
 
 "settings.section.transfer" = "Themes & Configuration Transfer";
-"settings.footer.preferences" = "Changes stay on this page until you tap Apply. Apply writes the values and rereads them before reporting success.";
 "settings.preferences.verified" = "Stored & Verified";
 
 /* Local Themes */
 "themes.section.library" = "Installed Themes";
-"themes.footer.library" = "Selecting a theme only changes this page. Tap Apply to make it active: its accent color tints the whole app.";
 "themes.loading" = "Reading themes…";
 "themes.empty.title" = "No Themes Installed";
 "themes.empty.message" = "Import a .wqtheme file to install a theme. No themes are bundled in this build.";
@@ -1019,7 +1003,6 @@
 "themes.badge.active" = "Active";
 "themes.built_in" = "Built-in";
 "themes.section.import" = "Import Theme";
-"themes.footer.import" = "Choosing a file only parses it and prepares a preview. Nothing is installed until you tap Apply.";
 "themes.action.import" = "Choose .wqtheme File";
 "themes.reading" = "Reading theme file…";
 "themes.import.file" = "File";
@@ -1064,12 +1047,10 @@
 "themes.action.restore_previous" = "Restore Previous Installation";
 "themes.action.restore_default" = "Restore Default Theme";
 "themes.section.outcome" = "Last Result";
-"themes.footer.outcome" = "Results are shown only after the stored state was reread.";
 "themes.message.applied" = "Applied & Verified";
 
 /* Configuration Transfer */
 "config.section.store" = "Configuration Store";
-"config.footer.store" = "Read-only inspection of the current store, its digest and applied migrations.";
 "config.loading" = "Inspecting store…";
 "config.store.schema" = "Schema Version";
 "config.store.digest" = "Store SHA-256";
@@ -1142,7 +1123,6 @@
 "config.journal.state.failed" = "Failed";
 "config.action.resume" = "Resume Interrupted Migration";
 "config.section.export" = "Export & Share";
-"config.footer.export" = "Export writes a verified file to a temporary location for sharing.";
 "config.exporting" = "Exporting…";
 "config.action.export_osmium" = "Export Osmium Bundle";
 "config.action.export_facet" = "Export Facet Portable Settings";
@@ -1171,7 +1151,6 @@
 
 /* Settings Transfer Drafts */
 "themes.section.draft" = "Pending Changes";
-"themes.footer.draft" = "Nothing here is written until you tap Apply. Apply runs these changes in order and rereads storage before reporting success.";
 "themes.draft.empty" = "No pending changes. Select a theme, import a file, or stage a restore.";
 "themes.intent.install" = "Install imported theme";
 "themes.intent.set_active" = "Set active theme";
@@ -1215,7 +1194,7 @@
 "tweaks.backup_date" = "Backup date";
 "tweaks.apps" = "Apps";
 "tweaks.leave_blank_or_enter_0_to_clear" = "Leave blank or enter 0 to clear";
-"tweaks.app_badges" = "App Badges";
+"tweaks.app_badges" = "App Badge Counts";
 "tweaks.app_name_or_identifier" = "App name or identifier";
 "tweaks.device_configuration" = "Device Configuration";
 "tweaks.inspect_device_plist" = "Inspect device plist";
@@ -1290,19 +1269,15 @@
 "tweaks.carrier_signal_and_icons" = "Carrier, signal, and icons";
 "tweaks.appearance" = "Appearance";
 "tweaks.status_bar_and_appearance" = "Status Bar and Appearance";
-"tweaks.status_bar_archive_ios_27_or_later" = "Status bar settings · iOS 27 or later";
-"tweaks.classic_status_bar" = "Classic Status Bar";
 "tweaks.status.replace_warning" = "Only recognized fields are shown. Applying changes replaces the whole status bar setup.";
 "tweaks.remove_current_override_file" = "Restore system default status bar";
 "tweaks.status.removal_warning" = "Restart the device after restoring defaults. Do not reload the Home Screen separately.";
-"tweaks.status.absent" = "Everything is at system defaults.";
 "tweaks.delete" = "Delete";
 "tweaks.preset_name" = "Preset name";
 "tweaks.add_current_settings_as_a_preset" = "Add current settings as a preset";
 "tweaks.import_json_presets" = "Import JSON presets";
 "tweaks.export_all_presets" = "Export all presets";
 "tweaks.local_presets" = "Local Presets";
-"tweaks.presets.instructions" = "Tap a preset to load it. Apply saves the list and any status bar changes. Enable the back link manually after import.";
 "tweaks.presets.verified" = "Local presets verified. Device settings are unchanged.";
 "tweaks.fill_in_all_enabled_custom_text_fields" = "Fill in all enabled custom text fields.";
 "tweaks.status.text_limits" = "Classic status bar limits are 63 bytes for time, 99 bytes per carrier or label, and 255 bytes for the back link.";
@@ -2061,14 +2036,12 @@
 /* 0.3.5 */
 "cleaner.scanning" = "Scanning app caches…";
 "home.respring.title" = "Restart SpringBoard";
-"home.respring.subtitle" = "Home Screen goes black briefly and reloads; no logout, no reboot";
 "home.respring.confirm.title" = "Restart SpringBoard?";
 "home.respring.confirm.message" = "The Home Screen will go black briefly and reload; unsaved work may be lost.";
 "home.respring.running.title" = "Refreshing SpringBoard…";
 "home.respring.running.message" = "Your device may briefly return to the Lock Screen.";
 "home.respring.timeout.title" = "Respring did not finish.";
 "home.respring.timeout.message" = "This OS build may not support the technique. You can close this screen and try a manual restart later.";
-"home.access.wallet.write_unverified" = "Wallet Passes: read verified · write unverified";
 "files.locations.probe.readable_write_unverified" = "Readable · write unverified";
 
 /* Gemini R1 residuals: appearance/wallet errors + cleaner notes/failures */
@@ -2196,5 +2169,12 @@
 "tweaks.gestalt.compat.needs_ios27" = "This capability needs iOS 27 or later.";
 "tweaks.gestalt.compat.siri_on_device" = "Unknown: changing the on-device Siri capability type on this model is unverified and may affect the Siri interface.";
 "tweaks.gestalt.compat.always_listening_siri" = "Unknown: always-listening Hey Siri hardware is present on this model, but what this flag changes is unverified.";
-"tweaks.gestalt.compat.internal_risk" = "Software flag that takes effect on this model; some services may behave differently while it is on.";
 "tweaks.gestalt.compat.unknown_device" = "Unknown: compatibility for this device model has not been verified.";
+"wallet.crop.title" = "Crop";
+"wallet.crop.reset" = "Reset";
+"wallet.crop.done" = "Done";
+"tweaks.hide_format" = "Hide %@";
+"tweaks.catalog.internal.subtitle" = "Shows Apple Internal feature menus";
+"tweaks.catalog.storage.subtitle" = "Marks the system as an internal build";
+"tweaks.catalog.srd.subtitle" = "Marks the device as a Security Research Device";
+"tweaks.catalog.internalSettings.subtitle" = "Shows internal settings bundles";
