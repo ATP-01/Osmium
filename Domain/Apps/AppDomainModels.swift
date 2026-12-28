@@ -964,6 +964,18 @@ public struct CacheScanReport: Codable, Sendable, Hashable {
     public let totalHardLinkDuplicatesSkipped: Int
     public let completed: Bool
     public let cancelled: Bool
+    /// Some scope was never scanned at all (root refused,
+    /// lease ended mid-walk, crash logs unscanned, guests
+    /// unchecked, identity-unreadable containers with no
+    /// row, invalid custom targets) as opposed to merely
+    /// containing enumerated locked limited rows. The UI
+    /// may only say "scan finished, N locked" when this is
+    /// false; deriving that from note text misreported
+    /// every unscanned scope that also had a limited row
+    /// (agy 0.3.9 P1). Conservative default: a report whose
+    /// producer did not say is treated as unscanned unless
+    /// it completed.
+    public let hasUnscannedScope: Bool
     public let notes: [String]
     /// When the scan started; cleaning skips items modified after this.
     public let scannedAt: Date?
@@ -978,6 +990,7 @@ public struct CacheScanReport: Codable, Sendable, Hashable {
         totalHardLinkDuplicatesSkipped: Int = 0,
         completed: Bool,
         cancelled: Bool,
+        hasUnscannedScope: Bool? = nil,
         notes: [String] = [],
         scannedAt: Date? = nil
     ) {
@@ -990,8 +1003,77 @@ public struct CacheScanReport: Codable, Sendable, Hashable {
         self.totalHardLinkDuplicatesSkipped = totalHardLinkDuplicatesSkipped
         self.completed = completed
         self.cancelled = cancelled
+        self.hasUnscannedScope = hasUnscannedScope ?? !completed
         self.notes = notes
         self.scannedAt = scannedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case entries, checkedContainers, limitedContainers
+        case excludedCount, totalReclaimableLogicalBytes
+        case totalReclaimableAllocatedBytes
+        case totalHardLinkDuplicatesSkipped, completed
+        case cancelled, hasUnscannedScope, notes, scannedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        entries = try c.decode([CacheScanEntry].self, forKey: .entries)
+        checkedContainers = try c.decode(
+            Int.self, forKey: .checkedContainers)
+        limitedContainers = try c.decode(
+            Int.self, forKey: .limitedContainers)
+        excludedCount = try c.decode(Int.self, forKey: .excludedCount)
+        totalReclaimableLogicalBytes = try c.decode(
+            UInt64.self, forKey: .totalReclaimableLogicalBytes)
+        totalReclaimableAllocatedBytes = try c.decode(
+            UInt64.self, forKey: .totalReclaimableAllocatedBytes)
+        totalHardLinkDuplicatesSkipped = try c.decodeIfPresent(
+            Int.self, forKey: .totalHardLinkDuplicatesSkipped) ?? 0
+        completed = try c.decode(Bool.self, forKey: .completed)
+        cancelled = try c.decode(Bool.self, forKey: .cancelled)
+        // Pre-0.3.9 reports carry no structured scope flag:
+        // an incomplete one must not claim "finished with
+        // locked rows" on no evidence.
+        hasUnscannedScope = try c.decodeIfPresent(
+            Bool.self, forKey: .hasUnscannedScope) ?? !completed
+        notes = try c.decodeIfPresent(
+            [String].self, forKey: .notes) ?? []
+        scannedAt = try c.decodeIfPresent(
+            Date.self, forKey: .scannedAt)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(entries, forKey: .entries)
+        try c.encode(checkedContainers, forKey: .checkedContainers)
+        try c.encode(limitedContainers, forKey: .limitedContainers)
+        try c.encode(excludedCount, forKey: .excludedCount)
+        try c.encode(
+            totalReclaimableLogicalBytes,
+            forKey: .totalReclaimableLogicalBytes)
+        try c.encode(
+            totalReclaimableAllocatedBytes,
+            forKey: .totalReclaimableAllocatedBytes)
+        try c.encode(
+            totalHardLinkDuplicatesSkipped,
+            forKey: .totalHardLinkDuplicatesSkipped)
+        try c.encode(completed, forKey: .completed)
+        try c.encode(cancelled, forKey: .cancelled)
+        try c.encode(hasUnscannedScope, forKey: .hasUnscannedScope)
+        try c.encode(notes, forKey: .notes)
+        try c.encodeIfPresent(scannedAt, forKey: .scannedAt)
+    }
+
+    /// Entries the user can actually clean right now: the
+    /// honest "the other N" beside the locked limited rows.
+    /// checkedContainers - limitedContainers mixed scopes
+    /// (limited includes custom/crash/identity/guest counts
+    /// outside checked; checked includes excluded rows).
+    public var cleanableEntryCount: Int {
+        entries.filter {
+            !$0.limited && !$0.excluded && $0.identityVerified
+        }.count
     }
 }
 

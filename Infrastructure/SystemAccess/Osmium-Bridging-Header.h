@@ -1,5 +1,6 @@
 #pragma once
 #import "Upstream/OSMSystemAccessBridge.h"
+#import "Upstream/GXHotd0gAccess.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

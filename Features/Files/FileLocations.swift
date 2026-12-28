@@ -53,13 +53,13 @@ struct FileLocation: Identifiable, Hashable, Sendable {
     let openPath: String
     let access: FileLocationAccess
     /// Display policy (Yuhao): unverified privileged locations
-    /// show the green writable badge, except configuration
-    /// profiles. This catalog property is the policy point —
-    /// derived from the location ID here, then passed
-    /// explicitly by callers (audit R2, gate L5).
-    var allowsAssumedWritable: Bool {
-        id != "configuration-profiles-container"
-    }
+    /// show the green writable badge. This catalog property
+    /// is the policy point, passed explicitly by callers
+    /// (audit R2, gate L5). (The configuration-profiles entry
+    /// that used to be the exception was removed in 0.3.9 at
+    /// Yuhao's direction; its access code stays below for a
+    /// possible restore.)
+    var allowsAssumedWritable: Bool { true }
 
     init(
         id: String,
@@ -143,22 +143,6 @@ enum FileLocationCatalog {
                 )
             ),
             FileLocation(
-                id: "configuration-profiles-container",
-                titleKey: "files.locations.configuration_profiles_container",
-                systemImage: "doc.badge.gearshape.fill",
-                displayPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles",
-                // Leaf grant (0.3.7): acquiring .../Library was
-                // refused -5 on device while the MobileGestalt
-                // leaf (.../Library/Caches) granted fine; the
-                // proven route grants the ConfigurationProfiles
-                // leaf itself, where the profile plists live.
-                openPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles",
-                access: .systemGroup(
-                    identifier: "systemgroup.com.apple.configurationprofiles",
-                    rootPath: "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles"
-                )
-            ),
-            FileLocation(
                 id: "installed-apps",
                 titleKey: "files.locations.installed_apps",
                 systemImage: "shippingbox.fill",
@@ -229,8 +213,7 @@ enum LocationWriteState: Equatable, Sendable {
     /// Privileged location acquired + listed, no write
     /// attempted yet. Yuhao (2026-12-28): these all accept
     /// writes on device, show the green readable·writable
-    /// badge — except configuration profiles, which stay
-    /// honest until a real write lands (audit G2/A4). This
+    /// badge (audit G2/A4). This
     /// is a display policy, not evidence: a real write
     /// failure downgrades to `unverified`/`readOnly`.
     case assumedWritable
@@ -254,11 +237,10 @@ enum LocationWriteState: Equatable, Sendable {
     }
 
     /// Display policy: an unverified privileged location
-    /// shows assumed-writable when the caller allows it
-    /// (configuration profiles never do — Yuhao:
-    /// 描述文件除外）. The catalog is the policy point:
+    /// shows assumed-writable when the caller allows it.
+    /// The catalog is the policy point:
     /// `FileLocation.allowsAssumedWritable` derives the flag
-    /// from the location ID (profiles excluded), and callers
+    /// from the location, and callers
     /// pass it through explicitly from there (audit R2).
     func assumingWritable(
         allowed: Bool
@@ -449,12 +431,23 @@ final class PrivilegedProbeCache: @unchecked Sendable {
     }
 }
 
+/// Real probe-round progress (0.3.9). `waitingForTurn` is the
+/// queued-behind-banner phase: indeterminate, because this
+/// round has not started asking the daemon yet.
+struct ProbeProgress: Equatable, Sendable {
+    var completed: Int
+    var total: Int
+    var currentTitle: String?
+    var waitingForTurn: Bool
+}
+
 @MainActor
 @Observable
 final class FileLocationsModel {
     let locations: [FileLocation]
     private(set) var probes: [String: FileLocationProbe] = [:]
     private(set) var isProbing = false
+    private(set) var probeProgress: ProbeProgress?
     /// Generation the in-flight round started under, and whether a
     /// re-entry arrived after a route switch cleared the cache
     /// mid-round. Without this, the old-route verdict latches on
@@ -539,11 +532,10 @@ final class FileLocationsModel {
 
     /// Locations probed only when the user opens them, never in
     /// the automatic home/files round (0.3.8): installed apps
-    /// (CSStore scan) and configuration profiles (SystemGroup
-    /// leaf whose refusal armed the global backoff and poisoned
-    /// every container acquire on device).
+    /// (CSStore scan). (Configuration profiles joined this set
+    /// in 0.3.8 and its entry was removed entirely in 0.3.9.)
     nonisolated static let onDemandProbeIDs: Set<String> = [
-        "installed-apps", "configuration-profiles-container"
+        "installed-apps"
     ]
 
     /// Cache replay must not overwrite a manually-obtained
@@ -552,11 +544,10 @@ final class FileLocationsModel {
     /// and the immutable ID set, so nonisolated: callers
     /// and tests need no MainActor hop (Swift 6).
     /// Note: nothing yet writes a manual on-demand verdict
-    /// back into `probes` when the user opens e.g.
-    /// configuration profiles (the browser owns that
-    /// acquire and has no callback into this model), so
-    /// the row badge stays .notProbed after a manual open
-    /// until a write-back seam is added.
+    /// back into `probes` when the user opens installed
+    /// apps (that page owns its scan), so the row badge
+    /// stays .notProbed after a manual open until a
+    /// write-back seam is added.
     nonisolated static func mergeCachedProbes(
         _ cached: [String: FileLocationProbe],
         preserving current: [String: FileLocationProbe]
@@ -568,6 +559,15 @@ final class FileLocationsModel {
             }
         }
         return merged
+    }
+
+    /// Locations this round will actually probe (on-demand
+    /// and structural roots excluded): the progress total.
+    var probeTotal: Int {
+        locations.filter {
+            !Self.structurallyUnavailableIDs.contains($0.id)
+                && !Self.onDemandProbeIDs.contains($0.id)
+        }.count
     }
 
     func probeAll(force: Bool = false) async {
@@ -608,6 +608,9 @@ final class FileLocationsModel {
             }
             let generation = probeCache.currentGeneration
             probeRoundGeneration = generation
+            probeProgress = ProbeProgress(
+                completed: 0, total: probeTotal,
+                currentTitle: nil, waitingForTurn: true)
             // Mark probing at claim/join time, not when the round
             // starts: queued behind a banner round (or joining
             // another model's round) must not present old-route
@@ -625,6 +628,7 @@ final class FileLocationsModel {
                 await claim.task.value
                 probeCache.clearLocationsTask(id: claim.id)
                 isProbing = false
+                probeProgress = nil
                 if pendingProbeRecheck,
                    probeCache.currentGeneration != generation {
                     pendingProbeRecheck = false
@@ -639,6 +643,7 @@ final class FileLocationsModel {
             isProbing = true
             await claim.task.value
             isProbing = false
+            probeProgress = nil
             if pendingProbeRecheck,
                probeCache.currentGeneration != generation {
                 pendingProbeRecheck = false
@@ -703,6 +708,10 @@ final class FileLocationsModel {
             if case .systemGroup = $0.access { return true }
             return false
         }
+        var probeDone = 0
+        probeProgress = ProbeProgress(
+            completed: 0, total: probeTotal,
+            currentTitle: nil, waitingForTurn: false)
         for location in probeOrder {
             if Self.structurallyUnavailableIDs.contains(location.id) {
                 probes[location.id] = .unavailable(
@@ -711,11 +720,10 @@ final class FileLocationsModel {
                 )
                 continue
             }
-            // On-demand locations (installed apps CSStore scan,
-            // configuration profiles leaf) probe on open only;
-            // probing them every round hammers the daemon for
-            // a list nobody asked to see yet, and a profiles
-            // refusal must not poison the round (0.3.8).
+            // On-demand locations (installed apps CSStore
+            // scan) probe on open only; probing them every
+            // round hammers the daemon for a list nobody
+            // asked to see yet (0.3.8).
             if Self.onDemandProbeIDs.contains(location.id) {
                 // Preserve a manually-obtained on-demand
                 // verdict; only a first round or an explicit
@@ -731,11 +739,31 @@ final class FileLocationsModel {
                    location, with: transientStopAncestor) {
                 probes[location.id] = .unverified(
                     message: transientStopMessage)
+                // Skipped by transient stop still counts as
+                // decided this round: progress stays monotonic
+                // to total/total instead of stalling.
+                probeDone += 1
+                probeProgress = ProbeProgress(
+                    completed: probeDone, total: probeTotal,
+                    currentTitle: NSLocalizedString(
+                        location.titleKey, comment: ""),
+                    waitingForTurn: false)
                 continue
             }
             probes[location.id] = .probing
+            probeProgress = ProbeProgress(
+                completed: probeDone, total: probeTotal,
+                currentTitle: NSLocalizedString(
+                    location.titleKey, comment: ""),
+                waitingForTurn: false)
             let outcome = await probeOutcome(location)
             probes[location.id] = outcome.probe
+            probeDone += 1
+            probeProgress = ProbeProgress(
+                completed: probeDone, total: probeTotal,
+                currentTitle: NSLocalizedString(
+                    location.titleKey, comment: ""),
+                waitingForTurn: false)
             if outcome.stopRound,
                case .unverified(let message) = outcome.probe {
                 transientStopMessage = message
@@ -757,8 +785,7 @@ final class FileLocationsModel {
         // cache and re-probe everything every minute.
         let hasUnverified = fallbackFromUnverified
             || probes.contains { id, probe in
-                guard id != "mobilegestalt-container",
-                      id != "configuration-profiles-container"
+                guard id != "mobilegestalt-container"
                 else { return false }
                 if case .unverified = probe { return true }
                 return false
@@ -964,7 +991,9 @@ final class FileLocationsModel {
                     let daemonBacked = Self
                         .isDaemonBacked(location.access)
                     return (.unverified(
-                        message: error.localizedDescription),
+                        message: SystemAccessErrorPresentation
+                            .present(error, target: location.access)
+                            .alertText),
                         daemonBacked && PrivilegedAccessModel
                             .isTransient(error),
                         daemonBacked && PrivilegedAccessModel
@@ -974,12 +1003,16 @@ final class FileLocationsModel {
                     format: NSLocalizedString(
                         "files.locations.probe.granted_not_listable_format",
                         comment: ""),
-                    error.localizedDescription)), false, false)
+                    SystemAccessErrorPresentation
+                        .present(error, target: location.access)
+                        .alertText)), false, false)
             }
         } catch {
             if error is CancellationError {
                 return (.unverified(
-                    message: error.localizedDescription),
+                    message: SystemAccessErrorPresentation
+                        .present(error, target: location.access)
+                        .alertText),
                     false, false)
             }
             if PrivilegedAccessModel.isTransient(error) {
@@ -987,12 +1020,16 @@ final class FileLocationsModel {
                 // same-ancestor children would re-ask the
                 // daemon — full stop, no continuation.
                 return (.unverified(
-                    message: error.localizedDescription),
+                    message: SystemAccessErrorPresentation
+                        .present(error, target: location.access)
+                        .alertText),
                     Self.isDaemonBacked(location.access),
                     false)
             }
             return (.unavailable(
-                message: error.localizedDescription),
+                message: SystemAccessErrorPresentation
+                    .present(error, target: location.access)
+                    .alertText),
                 false, false)
         }
     }
@@ -1130,8 +1167,13 @@ enum PrivilegedDirectoryAccess {
             for structural in ["/private/var/containers/Shared/SystemGroup",
                                "/private/var/containers/Bundle/Application"] {
                 if path == structural {
+                    // -9 (outside every root), not -6: -6 is
+                    // the daemon-timeout code, and the
+                    // presentation/transient layers read it as
+                    // "retry later" for a root that can never
+                    // acquire (gate stage 4).
                     throw SystemAccessError.acquisitionFailed(
-                        route: route, code: -6,
+                        route: route, code: -9,
                         reason: NSLocalizedString(
                             "files.locations.probe.root_unavailable", comment: ""))
                 }
@@ -1317,10 +1359,21 @@ final class PrivilegedDirectoryModel {
 
     private(set) var entries: [PrivilegedEntry] = []
     private(set) var isLoading = false
+    /// Load phase for stage text (0.3.9): one acquire + one
+    /// list, no countable total, so indeterminate by design.
+    enum LoadStage: Equatable, Sendable {
+        case acquiring
+        case listing
+    }
+    private(set) var loadStage: LoadStage?
     private var reloadQueued = false
     private(set) var routeName: String?
     private(set) var writeState: LocationWriteState?
     var errorMessage: String?
+    /// Structured form of the load failure (localized
+    /// headline/explanation + folded technical detail).
+    private(set) var errorPresentation:
+        SystemAccessErrorPresentation?
     var statusMessage: String?
 
     private let access: any SystemAccess
@@ -1367,10 +1420,16 @@ final class PrivilegedDirectoryModel {
         }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        errorPresentation = nil
+        loadStage = .acquiring
+        defer {
+            isLoading = false
+            loadStage = nil
+        }
         do {
             let (lease, listed) = try await withLease { lease in
-                (lease, try await lease.list())
+                self.loadStage = .listing
+                return (lease, try await lease.list())
             }
             entries = listed.map { entry in
                 PrivilegedEntry(
@@ -1424,11 +1483,18 @@ final class PrivilegedDirectoryModel {
                 }
             }
             errorMessage = nil
+            errorPresentation = nil
         } catch is CancellationError {
             // Navigated away mid-load: not a failure verdict.
             return
         } catch {
             entries = []
+            // Inline card carries the localized presentation;
+            // errorMessage keeps the raw diagnostic for any
+            // caller that still reads it, but the view no
+            // longer mirrors load failures into an alert.
+            errorPresentation = SystemAccessErrorPresentation
+                .present(error, target: locationAccess)
             errorMessage = error.localizedDescription
         }
     }
@@ -1448,7 +1514,8 @@ final class PrivilegedDirectoryModel {
             if case SystemAccessError.alreadyExists = error {
                 await load()
             }
-            return error.localizedDescription
+            return SystemAccessErrorPresentation
+                .present(error, target: locationAccess).alertText
         }
         do {
             // Verified only after write + readback hit. A
@@ -1479,7 +1546,8 @@ final class PrivilegedDirectoryModel {
             } catch is CancellationError {
                 writeState = .unverified
                 await load()
-                return CancellationError().localizedDescription
+                return SystemAccessErrorPresentation
+                    .present(CancellationError()).alertText
             }
             statusMessage = nil
             writeState = readBack ? .verified : .unverified
@@ -1506,7 +1574,8 @@ final class PrivilegedDirectoryModel {
                 }
             }
             await load()
-            return error.localizedDescription
+            return SystemAccessErrorPresentation
+                .present(error, target: locationAccess).alertText
         }
     }
 
@@ -1525,7 +1594,8 @@ final class PrivilegedDirectoryModel {
             if case SystemAccessError.alreadyExists = error {
                 await load()
             }
-            return error.localizedDescription
+            return SystemAccessErrorPresentation
+                .present(error, target: locationAccess).alertText
         }
         do {
             let data = Data(content.utf8)
@@ -1595,7 +1665,8 @@ final class PrivilegedDirectoryModel {
                 }
             }
             await load()
-            return error.localizedDescription
+            return SystemAccessErrorPresentation
+                .present(error, target: locationAccess).alertText
         }
     }
 
@@ -1637,6 +1708,10 @@ final class PrivilegedDirectoryModel {
             return try await operation(try await currentLease())
         } catch SystemAccessError.expired, SystemAccessError.closed {
             lease = nil
+            // Re-acquiring: the stage label must not keep
+            // claiming "listing" while a fresh grant is
+            // being negotiated (only load() sets a stage).
+            if loadStage != nil { loadStage = .acquiring }
             return try await operation(try await currentLease())
         }
     }
@@ -1688,6 +1763,8 @@ final class PrivilegedAccessModel {
     }
 
     private(set) var state: State = .checking
+    /// Determinate 5-area probe progress while checking.
+    private(set) var progress: ProbeProgress?
     /// Last line of the bridge diagnostics log in Documents, when present.
     private(set) var lastLogLine: String?
 
@@ -1730,10 +1807,15 @@ final class PrivilegedAccessModel {
         while true {
             if !force, let cached = probeCache.bannerState() {
                 state = cached
+                progress = nil
                 return
             }
             isChecking = true
             state = .checking
+            progress = ProbeProgress(
+                completed: 0,
+                total: PrivilegedProbeArea.allCases.count,
+                currentTitle: nil, waitingForTurn: true)
             // Shield the probe from caller cancellation. The banner's
             // SwiftUI `.task` is cancelled whenever the view disappears or
             // its identity changes; device evidence 2026-12-25 showed that
@@ -1752,6 +1834,7 @@ final class PrivilegedAccessModel {
                 await claim.task.value
                 probeCache.clearBannerTask(id: claim.id)
                 isChecking = false
+                progress = nil
                 if pendingCheckRecheck,
                    probeCache.currentGeneration != generation {
                     pendingCheckRecheck = false
@@ -1762,6 +1845,10 @@ final class PrivilegedAccessModel {
             }
             await claim.task.value
             isChecking = false
+            // Joiner: performCheck ran on the claiming
+            // instance and cleared ITS progress; this
+            // instance's waiting progress must clear too.
+            progress = nil
             if pendingCheckRecheck,
                probeCache.currentGeneration != generation {
                 pendingCheckRecheck = false
@@ -1829,11 +1916,31 @@ final class PrivilegedAccessModel {
         // (Grok R2 Med4): list() uses the same bridge, so -2 /
         // timeout there is the same not-answering daemon.
         var transientStop = false
+        var probeDone = 0
+        progress = ProbeProgress(
+            completed: 0, total: probes.count,
+            currentTitle: nil, waitingForTurn: false)
         for probe in probes {
             if transientStop {
                 transient.insert(probe.area)
                 unverified.append(probe.area)
+                probeDone += 1
+                progress = ProbeProgress(
+                    completed: probeDone, total: probes.count,
+                    currentTitle: probe.area.displayName,
+                    waitingForTurn: false)
                 continue
+            }
+            progress = ProbeProgress(
+                completed: probeDone, total: probes.count,
+                currentTitle: probe.area.displayName,
+                waitingForTurn: false)
+            defer {
+                probeDone += 1
+                progress = ProbeProgress(
+                    completed: probeDone, total: probes.count,
+                    currentTitle: probe.area.displayName,
+                    waitingForTurn: false)
             }
             do {
                 let lease = try await acquire(probe.kind)
@@ -1870,7 +1977,8 @@ final class PrivilegedAccessModel {
                         reachable.append(probe.area)
                     }
                     if firstFailure == nil {
-                        firstFailure = error.localizedDescription
+                        firstFailure = SystemAccessErrorPresentation
+                            .present(error).alertText
                     }
                 }
             } catch is CancellationError {
@@ -1887,7 +1995,9 @@ final class PrivilegedAccessModel {
                 unverified.append(probe.area)
                 transientStop = true
                 if firstFailure == nil {
-                    firstFailure = SystemAccessError.timedOut.localizedDescription
+                    firstFailure = SystemAccessErrorPresentation
+                        .present(SystemAccessError.timedOut)
+                        .alertText
                 }
             } catch {
                 if Self.isTransient(error) {
@@ -1900,7 +2010,8 @@ final class PrivilegedAccessModel {
                 } else {
                     denied.append(probe.area)
                 }
-                if firstFailure == nil { firstFailure = error.localizedDescription }
+                if firstFailure == nil { firstFailure = SystemAccessErrorPresentation
+                            .present(error).alertText }
             }
         }
         // A hard Wallet denial (grant refused, or grant landed
@@ -1947,6 +2058,7 @@ final class PrivilegedAccessModel {
             state, generation: generation,
             ttl: transient.isEmpty ? PrivilegedProbeCache.ttl
                                    : PrivilegedProbeCache.transientTTL)
+        progress = nil
         lastLogLine = readLastLogLine()
     }
 
@@ -1994,7 +2106,14 @@ final class PrivilegedAccessModel {
         switch error {
         case SystemAccessError.timedOut:
             return true
-        case SystemAccessError.acquisitionFailed(_, let code, _):
+        case SystemAccessError.acquisitionFailed(
+            let route, let code, _):
+            // worse_query -2/-6 are a missing library / NULL
+            // token, not a daemon stall (gate stage 4, same
+            // dispatch as the presentation layer). The MG
+            // range (-44) can still arrive on this route via
+            // the MobileGestalt path and stays transient.
+            if route == .worseQuery, code > -21 { return false }
             return [-2, -6, -10, -44].contains(code)
         default:
             return false
@@ -2005,8 +2124,24 @@ final class PrivilegedAccessModel {
         switch error {
         case SystemAccessError.timedOut:
             return true
-        case SystemAccessError.acquisitionFailed(_, let code, _):
-            return [-2, -6, -10, -44].contains(code)
+        case SystemAccessError.acquisitionFailed(
+            let route, let code, _):
+            // Same set the presentation layer calls transient
+            // (agy 0.3.9): daemon-load codes plus consume /
+            // token-mismatch codes (-8 hotd0g, -24/-25
+            // SystemGroup, -46 MG), where a fresh token can
+            // succeed and hammering the remaining areas with
+            // the same broken token shape helps nobody.
+            // backendUnavailable is scope, never transient.
+            // Route-aware (gate stage 4): worse_query reuses
+            // -2/-6 for library/token failures the
+            // presentation layer calls hard scope; stopping
+            // the round as "daemon busy" over them both
+            // skipped remaining areas and disagreed with
+            // the message shown for the same failure.
+            if route == .worseQuery, code > -21 { return false }
+            return [-2, -6, -8, -10, -24, -25, -44, -46]
+                .contains(code)
         case SystemAccessError.posix(let code):
             return code == EMFILE || code == ENFILE
         default:

@@ -56,6 +56,19 @@ void GXSetAccessRoute(GXAccessRoute route);
 /// "auto" / "hotd0g" / "worse_query".
 NSString *GXAccessRouteName(GXAccessRoute route);
 
+/// Carrier-learning outcome for one resolve attempt (0.3.9).
+/// Only a token that resolved to the requested path AND
+/// consumed successfully counts as success; a token that
+/// resolved back to the carrier (discard, e.g.
+/// .GlobalPreferences via the Caches carrier) is neutral,
+/// never a success.
+typedef NS_ENUM(NSInteger, GXCarrierOutcome) {
+    GXCarrierOutcomeSuccess = 0,
+    GXCarrierOutcomeRefused = 1,
+    GXCarrierOutcomeDiscarded = 2,
+    GXCarrierOutcomeTransient = 3,
+};
+
 @interface GXHotd0gAccess : NSObject
 
 + (BOOL)supported;
@@ -97,6 +110,13 @@ NSString *GXAccessRouteName(GXAccessRoute route);
 
 /// Which sub-route a path would use: "photos", "fid" or "none".
 + (NSString *)plannedRouteForPath:(NSString *)path;
+
+/// Pure carrier ordering: anchors sorted by learned score
+/// descending, original order kept on ties (stable).
++ (NSArray<NSString *> *)orderedCarrierAnchors:(NSArray<NSString *> *)anchors
+                                        scores:(NSDictionary<NSString *, NSNumber *> *)scores;
+/// Pure score update for one outcome.
++ (NSInteger)carrierScore:(NSInteger)score afterOutcome:(GXCarrierOutcome)outcome;
 
 + (NSDictionary<NSString *, id> *)diagnostics;
 + (NSString *)descriptionForError:(int64_t)code;

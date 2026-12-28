@@ -24,10 +24,34 @@ struct InstalledApp: Identifiable, Hashable, Sendable {
 @MainActor
 @Observable
 final class InstalledAppsModel {
+    /// Candidate-stage progress (0.3.9). Candidates are
+    /// hit-or-short-circuit with wildly uneven costs, so the
+    /// stage is text, not a 1/3 bar; only the InternalDaemon
+    /// container walk has a real total.
+    struct Progress: Equatable, Sendable {
+        var stageKey: String
+        var candidateIndex: Int
+        var candidateCount: Int
+        var scannedContainers: Int?
+        var totalContainers: Int?
+    }
+
     private(set) var apps: [InstalledApp] = []
     private(set) var isLoading = false
+    private(set) var progress: Progress?
     private(set) var errorMessage: String?
+    /// Localized failure headline/explanation + folded raw
+    /// detail for every candidate that was tried.
+    private(set) var failurePresentation:
+        SystemAccessErrorPresentation?
+    private(set) var failureDetails: [String] = []
     private var loaded = false
+    /// The InternalDaemon walk hit its deadline before every
+    /// listed container was checked: lsd may sit in the
+    /// unscanned remainder, so a nil result from that
+    /// candidate is a transient incomplete, never proof the
+    /// store is absent (gate stage 8).
+    private var internalDaemonWalkIncomplete = false
     /// Process-wide scan cache: re-entering the page must not
     /// re-walk containers and re-parse the store every time.
     private static var cachedApps: [InstalledApp] = []
@@ -35,6 +59,13 @@ final class InstalledAppsModel {
     private static var cachedRoute: AccessRoute?
     private static var failedAt: Date?
     private static var failedRoute: AccessRoute?
+    /// The failure verdict itself, replayed verbatim inside
+    /// the 60 s window: recomputing from no failures rewrote
+    /// a transient timeout as a hard refusal and dropped
+    /// the technical detail (agy 0.3.9 P2).
+    private static var cachedFailurePresentation:
+        SystemAccessErrorPresentation?
+    private static var cachedFailureDetails: [String] = []
 
     private let access: any SystemAccess
     private let routes: SystemAccessRouteStore
@@ -56,6 +87,8 @@ final class InstalledAppsModel {
         }
         if Self.failedRoute != nil, Self.failedRoute != routes.route {
             Self.failedAt = nil; Self.failedRoute = nil
+            Self.cachedFailurePresentation = nil
+            Self.cachedFailureDetails = []
         }
         if !force, let cachedAt = Self.cachedAt,
            Self.cachedRoute == routes.route,
@@ -70,19 +103,29 @@ final class InstalledAppsModel {
            Date().timeIntervalSince(failedAt) < 60 {
             apps = []
             loaded = true
-            errorMessage = String(
-                format: NSLocalizedString(
-                    "files.installed_apps.unavailable_format", comment: ""),
-                NSLocalizedString(
-                    "files.installed_apps.empty", comment: ""))
+            failurePresentation = Self.cachedFailurePresentation
+                ?? Self.failurePresentation(failures: [])
+            failureDetails = Self.cachedFailureDetails
+            errorMessage = failurePresentation?.headline
             return
         }
         let scanRoute = routes.route
+        internalDaemonWalkIncomplete = false
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
-        var failures: [String] = []
-        for candidate in Self.candidates {
+        failurePresentation = nil
+        failureDetails = []
+        defer {
+            isLoading = false
+            progress = nil
+        }
+        var failures: [any Error] = []
+        for (index, candidate) in Self.candidates.enumerated() {
+            progress = Progress(
+                stageKey: candidate.stageKey,
+                candidateIndex: index + 1,
+                candidateCount: Self.candidates.count,
+                scannedContainers: nil, totalContainers: nil)
             do {
                 if let snapshot = try await scan(candidate, route: scanRoute) {
                     let found = Self.apps(from: snapshot)
@@ -96,12 +139,27 @@ final class InstalledAppsModel {
                     Self.cachedAt = Date()
                     Self.cachedRoute = scanRoute
                     Self.failedAt = nil
+                    Self.failedRoute = nil
+                    Self.cachedFailurePresentation = nil
+                    Self.cachedFailureDetails = []
                     return
+                }
+                if internalDaemonWalkIncomplete {
+                    // Recorded, not thrown: the remaining
+                    // candidates may still hold the store,
+                    // but if none does, the verdict is
+                    // retry-later, not empty/refused over a
+                    // walk that never finished.
+                    internalDaemonWalkIncomplete = false
+                    // timedOut, not a -6 acquisition code:
+                    // -6 means hard refusal on worse_query,
+                    // and this walk is route-agnostic.
+                    failures.append(SystemAccessError.timedOut)
                 }
             } catch is CancellationError {
                 return
             } catch {
-                failures.append(error.localizedDescription)
+                failures.append(error)
                 // Transient daemon load: stop instead of piling
                 // the remaining candidates onto a loaded daemon.
                 if PrivilegedAccessModel.isTransient(error) { break }
@@ -122,17 +180,81 @@ final class InstalledAppsModel {
             Self.failedRoute = nil
         }
         loaded = true
-        errorMessage = String(
-            format: NSLocalizedString(
-                "files.installed_apps.unavailable_format", comment: ""),
-            failures.first ?? NSLocalizedString(
-                "files.installed_apps.empty", comment: ""))
+        failurePresentation = Self.failurePresentation(
+            failures: failures,
+            candidateCount: Self.candidates.count)
+        failureDetails = failures.map(\.localizedDescription)
+        if apps.isEmpty {
+            Self.cachedFailurePresentation = failurePresentation
+            Self.cachedFailureDetails = failureDetails
+        } else {
+            Self.cachedFailurePresentation = nil
+            Self.cachedFailureDetails = []
+        }
+        errorMessage = failurePresentation?.headline
+    }
+
+    /// Honest degradation: every candidate hard-refused is a
+    /// channel-scope verdict with the App Data alternative;
+    /// a transient daemon failure is retry-later. Neither
+    /// mentions Bundle ID — App Data working on the same
+    /// device already proves the signing is fine.
+    nonisolated static func failurePresentation(
+        failures: [any Error], candidateCount: Int = 3
+    ) -> SystemAccessErrorPresentation {
+        let presentations = failures.map {
+            SystemAccessErrorPresentation.present($0)
+        }
+        // The denied copy says every system location was
+        // tried and refused: that verdict needs a hard
+        // refusal from each candidate. One refusal plus
+        // candidates that simply held no store is the
+        // neutral case below (gate stage 2).
+        let allHard = presentations.count == candidateCount
+            && presentations.allSatisfy(\.isHardRefusal)
+        let anyTransient = presentations.contains(
+            where: \.isTransient)
+        if allHard {
+            return SystemAccessErrorPresentation(
+                headline: NSLocalizedString(
+                    "files.installed_apps.denied.title", comment: ""),
+                explanation: NSLocalizedString(
+                    "files.installed_apps.denied.detail", comment: ""),
+                technicalDetail: failures
+                    .map(\.localizedDescription)
+                    .joined(separator: "\n"),
+                category: .outOfScope, code: nil)
+        }
+        if anyTransient {
+            return SystemAccessErrorPresentation(
+                headline: NSLocalizedString(
+                    "files.installed_apps.transient.title", comment: ""),
+                explanation: NSLocalizedString(
+                    "files.error.retry_later", comment: ""),
+                technicalDetail: failures
+                    .map(\.localizedDescription)
+                    .joined(separator: "\n"),
+                category: .transientDaemon, code: nil)
+        }
+        // Neither all-hard nor transient (or no failure was
+        // recorded at all): neutral wording. Claiming the
+        // system refused all 3 locations here invented a
+        // verdict the attempts never produced.
+        return SystemAccessErrorPresentation(
+            headline: NSLocalizedString(
+                "files.installed_apps.empty", comment: ""),
+            explanation: NSLocalizedString(
+                "files.installed_apps.unknown.detail", comment: ""),
+            technicalDetail: failures
+                .map(\.localizedDescription)
+                .joined(separator: "\n"),
+            category: .filesystem, code: nil)
     }
 
     /// Pure mapping from a parsed store to the list, split out so
     /// tests can pin it: only records with a verified bundle path
     /// under the Bundle root are listed.
-    static func apps(from snapshot: LaunchServicesSnapshot) -> [InstalledApp] {
+    nonisolated static func apps(from snapshot: LaunchServicesSnapshot) -> [InstalledApp] {
         snapshot.bundlePaths.compactMap { bundleID, path in
             let clean = path.hasSuffix("/") ? String(path.dropLast()) : path
             let prefix = "/private/var/containers/Bundle/Application/"
@@ -167,11 +289,36 @@ final class InstalledAppsModel {
         case mobileLibraryCaches
         /// Named System Group container for lsd, when present.
         case lsdSystemGroup
+
+        var stageKey: String {
+            switch self {
+            case .internalDaemonRoot:
+                return "files.installed_apps.stage.internal_daemon"
+            case .mobileLibraryCaches:
+                return "files.installed_apps.stage.mobile_caches"
+            case .lsdSystemGroup:
+                return "files.installed_apps.stage.lsd_group"
+            }
+        }
     }
 
     private static let candidates: [Candidate] = [
         .internalDaemonRoot, .mobileLibraryCaches, .lsdSystemGroup
     ]
+
+    /// Every listed InternalDaemon directory is walk work.
+    /// No truncation cap: capping at 256 and reporting the
+    /// capped count as the progress total showed a fake
+    /// 256/256 full bar and could cut lsd's container out
+    /// of the walk entirely (gate stage 7). The 30 s
+    /// deadline bounds the walk; the total stays the real
+    /// listed count, and an unfinished walk is recorded
+    /// as incomplete instead of reading as scanned.
+    nonisolated static func internalDaemonContainers(
+        from entries: [AccessEntry]
+    ) -> [AccessEntry] {
+        entries.filter(\.isDirectory)
+    }
 
     private func scan(_ candidate: Candidate, route: AccessRoute) async throws
         -> LaunchServicesSnapshot?
@@ -185,12 +332,39 @@ final class InstalledAppsModel {
             // container would fall through to a daemon acquire
             // per missing directory.
             do {
-                let entries = try await lease.list()
-                    .filter(\.isDirectory).prefix(256)
+                let entries = Self.internalDaemonContainers(
+                    from: try await lease.list())
                 let deadline = Date().addingTimeInterval(30)
-                for entry in entries {
+                for (entryIndex, entry) in entries.enumerated() {
+                    // Real total now known: determinate walk.
+                    progress = Progress(
+                        stageKey:
+                            "files.installed_apps.stage.containers",
+                        candidateIndex: 1,
+                        candidateCount: Self.candidates.count,
+                        scannedContainers: entryIndex,
+                        totalContainers: entries.count)
                     try Task.checkCancellation()
-                    guard Date() < deadline else { break }
+                    guard Date() < deadline else {
+                        internalDaemonWalkIncomplete = true
+                        break
+                    }
+                    // Count this container once its check is
+                    // decided, so a full walk reaches
+                    // total/total instead of stalling at
+                    // total-1 (gate stage 2). Registered
+                    // after the deadline/cancel guards: an
+                    // unstarted container is not scanned.
+                    defer {
+                        progress = Progress(
+                            stageKey:
+                                "files.installed_apps.stage.containers",
+                            candidateIndex: 1,
+                            candidateCount:
+                                Self.candidates.count,
+                            scannedContainers: entryIndex + 1,
+                            totalContainers: entries.count)
+                    }
                     guard try await isLaunchServicesContainer(
                         entry.file.relativePath, lease: lease)
                     else { continue }
@@ -236,10 +410,10 @@ final class InstalledAppsModel {
     }
 
     /// Metadata check under the held ancestor lease: a child lease
-    /// walks descriptors inside the one grant, so scanning up to
-    /// 256 containers costs zero extra daemon acquisitions (a
+    /// walks descriptors inside the one grant, so scanning every
+    /// listed container costs zero extra daemon acquisitions (a
     /// per-container acquire evicted the ancestor cache and could
-    /// issue 256 daemon requests).
+    /// issue one daemon request per container).
     private func isLaunchServicesContainer(
         _ name: String, lease: any AccessLease
     ) async throws -> Bool {
@@ -385,6 +559,19 @@ public struct InstalledAppsView: View {
         self.router = router
     }
 
+    private var loadingText: String {
+        guard let progress = model.progress else {
+            return NSLocalizedString(
+                "files.installed_apps.scanning", comment: "")
+        }
+        return String(
+            format: NSLocalizedString(
+                "files.installed_apps.stage_format", comment: ""),
+            Int64(progress.candidateIndex),
+            Int64(progress.candidateCount),
+            NSLocalizedString(progress.stageKey, comment: ""))
+    }
+
     private var visibleApps: [InstalledApp] {
         guard !searchText.isEmpty else { return model.apps }
         return model.apps.filter {
@@ -397,11 +584,26 @@ public struct InstalledAppsView: View {
         Group {
             if model.isLoading && model.apps.isEmpty {
                 VStack(spacing: 10) {
-                    ProgressView()
-                    Text("files.installed_apps.scanning")
+                    if let progress = model.progress,
+                       let scanned = progress.scannedContainers,
+                       let total = progress.totalContainers,
+                       total > 0 {
+                        ProgressView(
+                            value: Double(scanned),
+                            total: Double(total))
+                            .frame(maxWidth: 260)
+                        Text("\(scanned) / \(total)")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ProgressView()
+                    }
+                    Text(loadingText)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
+                .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.apps.isEmpty {
                 VStack(spacing: 10) {
@@ -409,16 +611,61 @@ public struct InstalledAppsView: View {
                         .font(.title)
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
-                    Text(model.errorMessage
-                        ?? NSLocalizedString(
-                            "files.installed_apps.empty", comment: ""))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                    if let presentation = model.failurePresentation {
+                        Text(presentation.headline)
+                            .font(.headline)
+                            .multilineTextAlignment(.center)
+                        Text(presentation.explanation)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        if !model.failureDetails.isEmpty {
+                            DisclosureGroup(
+                                "files.error.technical_detail") {
+                                VStack(
+                                    alignment: .leading, spacing: 4) {
+                                    ForEach(
+                                        model.failureDetails,
+                                        id: \.self) { detail in
+                                        Text(detail)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                            }
+                            .font(.footnote)
+                        }
+                    } else {
+                        Text(model.errorMessage
+                            ?? NSLocalizedString(
+                                "files.installed_apps.empty",
+                                comment: ""))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
                     Button("files.locations.reprobe") {
                         Task { await model.load(force: true) }
                     }
                     .buttonStyle(.bordered)
+                    // The container list the user most likely
+                    // wanted is reachable even when the
+                    // LaunchServices store is not.
+                    Button("files.installed_apps.open_app_data") {
+                        router.push(
+                            .privilegedDirectory(
+                                access: .privateDirectory(
+                                    rootPath:
+                                        "/private/var/mobile/Containers/Data/Application"),
+                                path:
+                                    "/private/var/mobile/Containers/Data/Application",
+                                allowsAssumedWritable: true),
+                            in: .home)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier(
+                        "files.installedApps.openAppData")
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

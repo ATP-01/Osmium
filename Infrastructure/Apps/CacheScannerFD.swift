@@ -88,8 +88,12 @@ extension CacheScanner {
         appDataLease: any AccessLease,
         roots: AppContainerRoots,
         displayNames: [String: String] = [:],
-        cancellation: AppCancellationToken? = nil
+        cancellation: AppCancellationToken? = nil,
+        onProgress: CacheProgressCallback? = nil
     ) async throws -> FDEnumeration {
+        // Root listing is one daemon-backed call with no
+        // countable total: indeterminate stage text only.
+        onProgress?(CacheOperationProgress(stage: .listingContainers))
         // A root-lease failure here aborts the scan: continuing
         // would count every container as unreadable and present a
         // dead lease as an empty catalog.
@@ -117,7 +121,15 @@ extension CacheScanner {
         var unidentified = 0
         var cancelled = cancellation?.isCancelled == true
         var liveContainerHostSeen = false
-        for entry in entries {
+        onProgress?(CacheOperationProgress(
+            stage: .identifyingContainers,
+            completed: 0, total: entries.count))
+        for (entryIndex, entry) in entries.enumerated() {
+            // Real count: containers already identified before
+            // this one (final  total/total emitted after loop).
+            onProgress?(CacheOperationProgress(
+                stage: .identifyingContainers,
+                completed: entryIndex, total: entries.count))
             if cancellation?.isCancelled == true {
                 cancelled = true
                 break
@@ -227,6 +239,11 @@ extension CacheScanner {
                 dataContainerPath: containerPath,
                 dataIdentity: identity,
                 metadataSource: identified?.1 ?? .directoryName))
+        }
+        if !cancelled {
+            onProgress?(CacheOperationProgress(
+                stage: .identifyingContainers,
+                completed: entries.count, total: entries.count))
         }
         return FDEnumeration(
             instances: instances,
@@ -365,7 +382,8 @@ extension CacheScanner {
         instances: [AppInstance],
         exclusions: CacheExclusionPolicy,
         minimumDisplayBytes: UInt64,
-        cancellation: AppCancellationToken? = nil
+        cancellation: AppCancellationToken? = nil,
+        onProgress: CacheProgressCallback? = nil
     ) async -> CacheScanReport {
         let scannedAt = Date()
         var entries: [CacheScanEntry] = []
@@ -378,12 +396,24 @@ extension CacheScanner {
         var notes: [String] = []
 
         let deduplicated = Self.deduplicatedInstances(instances)
+        let measureTotal = deduplicated.filter {
+            !$0.isGroupContainer
+        }.count
+        var measuredBytes: UInt64 = 0
+        onProgress?(CacheOperationProgress(
+            stage: .measuringCaches,
+            completed: 0, total: measureTotal, bytesSoFar: 0))
         for (instanceIndex, instance) in deduplicated.enumerated() {
             if cancellation?.isCancelled == true {
                 cancelled = true
                 break
             }
             if instance.isGroupContainer { continue }
+            onProgress?(CacheOperationProgress(
+                stage: .measuringCaches,
+                completed: checked, total: measureTotal,
+                currentLabel: instance.displayName,
+                bytesSoFar: measuredBytes))
             checked += 1
             let containerName = (instance.dataContainerPath as NSString)
                 .lastPathComponent
@@ -600,6 +630,13 @@ extension CacheScanner {
             let total = max(
                 cacheMeasure.allocatedBytes &+ tempMeasure.allocatedBytes,
                 cacheMeasure.logicalBytes &+ tempMeasure.logicalBytes)
+            // Allocated caliber of listed rows only, as in
+            // the plain scanner (gate stage 2).
+            if !limited && !isExcluded,
+               total >= minimumDisplayBytes {
+                measuredBytes &+= cacheMeasure.allocatedBytes
+                    &+ tempMeasure.allocatedBytes
+            }
             if total >= minimumDisplayBytes || limited || isExcluded {
                 entries.append(CacheScanEntry(
                     // Canonical container suffix, matching the
@@ -633,7 +670,17 @@ extension CacheScanner {
             }
         }
 
+        if !cancelled {
+            onProgress?(CacheOperationProgress(
+                stage: .measuringCaches,
+                completed: checked, total: measureTotal,
+                bytesSoFar: measuredBytes))
+        }
         if !cancelled, let crashLogLease {
+            // One unknown-depth tree: indeterminate, never
+            // folded into the container percentage.
+            onProgress?(CacheOperationProgress(
+                stage: .scanningCrashLogs))
             let outcome = await Self.crashLogEntryFD(
                 lease: crashLogLease, isLeaf: crashLogLeaseIsLeaf,
                 cancellation: cancellation)
@@ -671,6 +718,7 @@ extension CacheScanner {
             completed: !cancelled && !leaseEnded
                 && limitedCount == 0,
             cancelled: cancelled,
+            hasUnscannedScope: leaseEnded,
             notes: notes,
             scannedAt: scannedAt)
     }
@@ -1023,7 +1071,8 @@ extension CacheScanner {
         customTargets: [CacheCustomTarget],
         exclusions: CacheExclusionPolicy,
         noteUnmatchedTargets: Bool = true,
-        cancellation: AppCancellationToken? = nil
+        cancellation: AppCancellationToken? = nil,
+        onProgress: CacheProgressCallback? = nil
     ) async -> CustomScanFDResult {
         var entries: [CacheScanEntry] = []
         var limitedCount = 0
@@ -1058,6 +1107,15 @@ extension CacheScanner {
         }
         let deduplicated = Self.deduplicatedInstances(instances)
             .filter { !$0.isGroupContainer }
+        // Only containers with a matching custom target are
+        // work; counting all 419 would fake the total.
+        let customTotal = deduplicated.filter {
+            !matchingTargets(for: $0).isEmpty
+        }.count
+        var customDone = 0
+        onProgress?(CacheOperationProgress(
+            stage: .scanningCustomTargets,
+            completed: 0, total: customTotal))
         for (instanceIndex, instance) in deduplicated.enumerated() {
             if cancellation?.isCancelled == true {
                 cancelled = true
@@ -1065,6 +1123,11 @@ extension CacheScanner {
             }
             let rawMatching = matchingTargets(for: instance)
             guard !rawMatching.isEmpty else { continue }
+            onProgress?(CacheOperationProgress(
+                stage: .scanningCustomTargets,
+                completed: customDone, total: customTotal,
+                currentLabel: instance.displayName))
+            customDone += 1
             matchedTargets += rawMatching.count
             let matching = Self.deduplicatedCustomTargets(rawMatching)
             let containerName = (instance.dataContainerPath as NSString)
@@ -1295,6 +1358,11 @@ extension CacheScanner {
                     comment: ""),
                 Int64(customTargets.count - matchedTargets)))
         }
+        if !cancelled && !incomplete {
+            onProgress?(CacheOperationProgress(
+                stage: .scanningCustomTargets,
+                completed: customTotal, total: customTotal))
+        }
         return CustomScanFDResult(
             entries: entries, limitedCount: limitedCount,
             duplicates: duplicates,
@@ -1340,7 +1408,8 @@ extension CacheScanner {
         // (or never configured) and must not delete.
         activeCustomTargets: [CacheCustomTarget] = [],
         cancellation: AppCancellationToken? = nil,
-        scannedAt: Date? = nil
+        scannedAt: Date? = nil,
+        onProgress: CacheProgressCallback? = nil
     ) async -> CacheCleanResult {
         var deletedLogical: UInt64 = 0
         var deletedAllocated: UInt64 = 0
@@ -1352,11 +1421,19 @@ extension CacheScanner {
         var remaining: [String: UInt64] = [:]
         var cancelled = cancellation?.isCancelled == true
 
-        for entry in entries {
+        onProgress?(CacheOperationProgress(
+            stage: .cleaningEntries,
+            completed: 0, total: entries.count, bytesSoFar: 0))
+        for (entryIndex, entry) in entries.enumerated() {
             if cancellation?.isCancelled == true {
                 cancelled = true
                 break
             }
+            onProgress?(CacheOperationProgress(
+                stage: .cleaningEntries,
+                completed: entryIndex, total: entries.count,
+                currentLabel: entry.displayName,
+                bytesSoFar: deletedAllocated))
             // Exclusions re-checked at container AND target level:
             // scan excludes a custom target by its subpath
             // (container + relative), so clean must too — checking
@@ -1870,6 +1947,12 @@ extension CacheScanner {
                 cleanedIDs.append(entry.id)
             }
             if cancelled { break }
+        }
+        if !cancelled {
+            onProgress?(CacheOperationProgress(
+                stage: .cleaningEntries,
+                completed: entries.count, total: entries.count,
+                bytesSoFar: deletedAllocated))
         }
         return CacheCleanResult(
             deletedLogicalBytes: deletedLogical,

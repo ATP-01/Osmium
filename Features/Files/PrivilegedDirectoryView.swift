@@ -35,6 +35,18 @@ public struct PrivilegedDirectoryView: View {
             VStack(alignment: .leading, spacing: 16) {
                 pathHeader
 
+                if model.isLoading {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(model.loadStage == .listing
+                            ? "files.privileged.loading.listing"
+                            : "files.privileged.loading.acquiring")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityIdentifier("files.privileged.loading")
+                }
                 if let errorMessage = model.errorMessage {
                     errorCard(errorMessage)
                 } else if model.entries.isEmpty && !model.isLoading {
@@ -84,9 +96,10 @@ public struct PrivilegedDirectoryView: View {
         .refreshable {
             await model.load()
         }
-        .onChange(of: model.errorMessage) { _, failure in
-            if let failure { alertFailure = failure }
-        }
+        // Load failure renders inline (errorCard) with the
+        // localized presentation; mirroring it into a blocking
+        // alert too was the 0.3.8 double-bombardment. Explicit
+        // write failures still alert via the creation sheet.
         .failureAlert(message: $alertFailure)
         .task(id: model.path) {
             await model.load()
@@ -162,13 +175,44 @@ public struct PrivilegedDirectoryView: View {
             Label("files.privileged.unavailable", systemImage: "lock.fill")
                 .font(.headline)
                 .foregroundStyle(.red)
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-            Text("files.locations.unavailable.message")
+            if let presentation = model.errorPresentation {
+                Text(presentation.headline)
+                    .font(.subheadline.weight(.medium))
+                if !presentation.explanation.isEmpty {
+                    Text(presentation.explanation)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                DisclosureGroup("files.error.technical_detail") {
+                    Text(presentation.technicalDetail)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(
+                            maxWidth: .infinity,
+                            alignment: .leading)
+                }
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+            } else {
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            // Bundle ID hint only on a global all-areas hard
+            // refusal for a non-SystemGroup target (0.3.9):
+            // a single directory failing while Home is green
+            // must never prescribe reinstalling.
+            if SystemAccessErrorPresentation.showsBundleIDHint(
+                target: model.locationAccess,
+                bannerState: PrivilegedProbeCache.shared
+                    .bannerState(),
+                currentFailureIsHardRefusal:
+                    model.errorPresentation?.isHardRefusal == true) {
+                Text("files.error.bundle_id_hint")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             Button("files.locations.reprobe") {
                 Task { await model.load() }
             }

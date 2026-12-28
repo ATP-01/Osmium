@@ -56,16 +56,50 @@ public struct PrivilegedAccessBanner: View {
         }
     }
 
+    private var checkingText: String {
+        guard let progress = model.progress else {
+            return NSLocalizedString("home.access.checking", comment: "")
+        }
+        if progress.waitingForTurn {
+            return NSLocalizedString(
+                "home.access.checking.waiting", comment: "")
+        }
+        if let title = progress.currentTitle {
+            return String(
+                format: NSLocalizedString(
+                    "home.access.checking.area_format", comment: ""),
+                title)
+        }
+        return NSLocalizedString("home.access.checking", comment: "")
+    }
+
     public var body: some View {
         Group {
             switch model.state {
             case .checking:
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("home.access.checking")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        if model.progress?.waitingForTurn != false {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(checkingText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        if let progress = model.progress,
+                           !progress.waitingForTurn {
+                            Text("\(progress.completed) / \(progress.total)")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let progress = model.progress,
+                       !progress.waitingForTurn, progress.total > 0 {
+                        ProgressView(
+                            value: Double(progress.completed),
+                            total: Double(progress.total))
+                    }
                 }
                 .accessibilityIdentifier("home.access.checking")
             case .granted(let routeName):

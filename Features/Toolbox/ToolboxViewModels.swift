@@ -996,6 +996,15 @@ public final class CleanerViewModel {
     public private(set) var lastCleanResult: CacheCleanResult?
     public private(set) var isScanning = false
     public private(set) var isApplying = false
+    /// Live scan/clean progress (0.3.9): real stage counts
+    /// from the engines, throttled before they reach here.
+    public private(set) var progress: CacheOperationProgress?
+    /// Cancel tapped, engine unwinding: bar frozen, button
+    /// disabled, stage text switches to cancelling.
+    public private(set) var isCancelling = false
+    private var progressThrottler: CacheProgressThrottler?
+    private var progressOperationID: UUID?
+    private var lastProgressSequence: UInt64 = 0
     public private(set) var errorMessage: String?
     public private(set) var outcome: Outcome?
     /// Automatic entry-scan failure, inline only (no alert for
@@ -1200,7 +1209,52 @@ public final class CleanerViewModel {
     }
 
     public func cancelRunningWork() {
+        guard isScanning || isApplying, !isCancelling else { return }
+        isCancelling = true
+        // Freeze the bar at the last published count; late
+        // engine events must not advance it after cancel.
+        progressThrottler?.stopAccepting()
         cancellation?.cancel()
+    }
+
+    /// Fresh throttler for one operation. Publishing hops to
+    /// the main actor; the generation check inside the
+    /// throttler plus the isScanning/isApplying guard here
+    /// keep a late delivery from overwriting the end state.
+    private func makeProgressThrottler() -> CacheProgressThrottler {
+        // Ownership token for this operation: a main-actor
+        // delivery queued by a previous operation must not
+        // overwrite the next operation's progress, and the
+        // throttler sequence keeps deliveries monotonic even
+        // when a flush lands after a newer immediate publish.
+        let operationID = UUID()
+        progressOperationID = operationID
+        lastProgressSequence = 0
+        let throttler = CacheProgressThrottler {
+            [weak self] progress, sequence in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.progressOperationID == operationID,
+                      sequence > self.lastProgressSequence,
+                      self.isScanning || self.isApplying,
+                      !self.isCancelling
+                else { return }
+                self.lastProgressSequence = sequence
+                self.progress = progress
+            }
+        }
+        progressThrottler = throttler
+        return throttler
+    }
+
+    private func endProgress(_ throttler: CacheProgressThrottler) {
+        throttler.invalidate()
+        if progressThrottler === throttler {
+            progressThrottler = nil
+            progressOperationID = nil
+        }
+        progress = nil
+        isCancelling = false
     }
 
     private var currentScanConfiguration: ScanConfiguration {
@@ -1333,7 +1387,11 @@ public final class CleanerViewModel {
         if !automatic { autoLoadError = nil }
         let token = AppCancellationToken()
         cancellation = token
+        let throttler = makeProgressThrottler()
+        progress = CacheOperationProgress(
+            stage: .acquiringAuthorization)
         defer {
+            endProgress(throttler)
             isScanning = false
             if cancellation === token { cancellation = nil }
         }
@@ -1354,7 +1412,8 @@ public final class CleanerViewModel {
                         let outcome = try await engine.scanCaches(
                             session: active,
                             request: request,
-                            cancellation: token
+                            cancellation: token,
+                            onProgress: { throttler.submit($0) }
                         )
                         return (outcome, active.grant.crashLogPaths, active.grant.crashLogUnavailableReason)
                     }
@@ -1446,14 +1505,18 @@ public final class CleanerViewModel {
         outcome = nil
         let token = AppCancellationToken()
         cancellation = token
+        let throttler = makeProgressThrottler()
+        progress = CacheOperationProgress(
+            stage: .acquiringAuthorization,
+            stepIndex: 1, stepCount: 2)
         defer {
+            endProgress(throttler)
             isApplying = false
             cancellation = nil
         }
 
         let entriesToClean = selectedEntries
         guard !entriesToClean.isEmpty else {
-            isApplying = false
             return
         }
 
@@ -1493,7 +1556,8 @@ public final class CleanerViewModel {
                                 scannedAt: scannedAt
                             ),
                             rescan: rescanRequest,
-                            cancellation: token
+                            cancellation: token,
+                            onProgress: { throttler.submit($0) }
                         )
                         return (outcome, active.grant.crashLogPaths, active.grant.crashLogUnavailableReason)
                     }
@@ -1655,6 +1719,7 @@ public final class CleanerViewModel {
                     previous.totalHardLinkDuplicatesSkipped,
                 completed: false,
                 cancelled: true,
+                hasUnscannedScope: true,
                 notes: (previous.notes + rescan.notes).reduce(
                     into: [String]()
                 ) { if !$0.contains($1) { $0.append($1) } },
@@ -1770,6 +1835,8 @@ public final class CleanerViewModel {
                 previous.totalHardLinkDuplicatesSkipped,
             completed: previous.completed && rescan.completed,
             cancelled: rescan.cancelled,
+            hasUnscannedScope: previous.hasUnscannedScope
+                || rescan.hasUnscannedScope,
             notes: (previous.notes + rescan.notes).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } },
             scannedAt: previous.scannedAt
         )
