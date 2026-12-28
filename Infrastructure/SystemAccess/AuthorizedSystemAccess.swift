@@ -239,6 +239,21 @@ final class AncestorGrantCache: @unchecked Sendable {
         return nil
     }
 
+    /// Non-retaining coverage peek (Gemini R2 P3-2): the
+    /// app-root provider asks whether a root acquire would
+    /// be cache-served before deciding a transient parent
+    /// failure stops the round.
+    func hasGrantCovering(path: String, route: AccessRoute) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = ContinuousClock.now
+        return entries.contains { key, entry in
+            entry.expiresAt > now
+                && (route == .auto || route == entry.route)
+                && (path == key || path.hasPrefix(key + "/"))
+        }
+    }
+
     func negativeError(for path: String, route: AccessRoute) -> SystemAccessError? {
         lock.lock()
         defer { lock.unlock() }

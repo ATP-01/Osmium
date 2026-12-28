@@ -289,7 +289,7 @@ public struct FileLocationsView: View {
     @ViewBuilder
     private func probeLine(for location: FileLocation) -> some View {
         switch model.probes[location.id] ?? .notProbed {
-        case .notProbed where location.id == "installed-apps":
+        case .notProbed where FileLocationsModel.onDemandProbeIDs.contains(location.id):
             badge("files.locations.probe.tap_to_scan", tone: .neutral)
         case .notProbed where model.isProbing:
             // Queued behind the banner round: probing, not idle.

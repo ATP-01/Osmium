@@ -350,7 +350,10 @@ final class WalletCardsPathTests: XCTestCase {
 final class SystemAppRootAccessProviderTests: XCTestCase {
     @MainActor
     private func makeProvider(
-        failuresByPath: [String: SystemAccessError]
+        failuresByPath: [String: SystemAccessError],
+        // Cold cache by default: deterministic regardless of
+        // what earlier tests left in the shared grant cache.
+        grantCoverage: @escaping @Sendable (String, AccessRoute) -> Bool = { _, _ in false }
     ) throws -> (
         provider: SystemAppRootAccessProvider,
         access: AppearanceAccessSpy,
@@ -374,7 +377,8 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
             root: temporaryRoot, failuresByPath: failuresByPath)
         let roots = AppContainerRoots(deviceID: "test-device")
         let provider = SystemAppRootAccessProvider(
-            access: access, routes: routes, roots: roots)
+            access: access, routes: routes, roots: roots,
+            grantCoverage: grantCoverage)
         return (provider, access, roots)
     }
 
@@ -485,10 +489,15 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
         }
     }
 
-    /// Parent hard refusal falls back to per-root acquires;
-    /// parent transient stops the round with no root asks.
+    /// Parent hard refusal falls back to per-root acquires
+    /// (0.3.8: speculative parent must not stop the round).
+    /// Parent transient failure on a cold cache stops the
+    /// round instead (Gemini R2 P3-2): uncovered roots are
+    /// not re-asked against a not-answering daemon, both
+    /// are reported with the parent's transient reason,
+    /// and the round throws denied.
     @MainActor
-    func testContainersParentRefusalFallbackAndTransientStop()
+    func testContainersParentFailureFallsBackToRoots()
         async throws
     {
         let roots = AppContainerRoots(deviceID: "test-device")
@@ -516,20 +525,59 @@ final class SystemAppRootAccessProviderTests: XCTestCase {
             ])
         do {
             _ = try await provider2.acquireAppRoots()
-            XCTFail("transient parent must stop the round")
-        } catch AppRootAccessError.denied {
-            // expected
+            XCTFail("cold-cache transient parent failure must stop the round")
+        } catch AppRootAccessError.denied(let reasons) {
+            XCTAssertTrue(reasons.contains(
+                PrivilegedProbeArea.appData.displayName), reasons)
+            XCTAssertTrue(reasons.contains(
+                PrivilegedProbeArea.appGroups.displayName), reasons)
+            XCTAssertTrue(reasons.contains(
+                busy.localizedDescription), reasons)
         }
+        // Neither root (nor CrashReporter) was re-asked.
         let acquired2 = await acquiredPaths(access2)
         XCTAssertEqual(acquired2, ["/private/var/mobile/Containers"])
-        for lease in await access2.leases {
-            do {
-                _ = try await lease.list()
-                XCTFail("leases must close on denied throw")
-            } catch {
-                XCTAssertEqual(error as? SystemAccessError, .closed)
-            }
-        }
+    }
+
+    /// Parent transient failure with warm cache: covered
+    /// roots (and covered CrashReporter) still proceed
+    /// with no daemon ask; the uncovered root is skipped
+    /// with the transient reason (Gemini R2 P3-2).
+    @MainActor
+    func testContainersParentTransientFallsBackToCacheCoveredRoots()
+        async throws
+    {
+        let roots = AppContainerRoots(deviceID: "test-device")
+        let covered: Set<String> = [
+            roots.applicationDataRoot,
+            AppCrashLogLocation.directoryPath
+        ]
+        let busy = SystemAccessError.acquisitionFailed(
+            route: .hotd0g, code: -2, reason: "did not answer")
+        let (provider, access, _) = try makeProvider(
+            failuresByPath: [
+                "/private/var/mobile/Containers": busy
+            ],
+            grantCoverage: { path, _ in covered.contains(path) })
+        let grant = try await provider.acquireAppRoots()
+        XCTAssertEqual(grant.rootStates.map(\.granted),
+                       [true, false])
+        XCTAssertEqual(
+            grant.rootStates.last?.reason, busy.localizedDescription)
+        XCTAssertNotNil(grant.appDataLease)
+        XCTAssertNil(grant.appGroupLease)
+        // CrashReporter is cache-covered too: not skipped
+        // by the transient stop, same as the covered root.
+        XCTAssertEqual(grant.crashLogPaths,
+                       [AppCrashLogLocation.directoryPath])
+        XCTAssertNil(grant.crashLogUnavailableReason)
+        let acquired = await acquiredPaths(access)
+        XCTAssertEqual(acquired, [
+            "/private/var/mobile/Containers",
+            roots.applicationDataRoot,
+            AppCrashLogLocation.directoryPath
+        ])
+        await provider.releaseAppRoots(grant)
     }
 
     /// Med2: App Data granted, App Groups answers -2: the grant

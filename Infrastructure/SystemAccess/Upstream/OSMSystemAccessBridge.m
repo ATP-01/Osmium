@@ -90,30 +90,54 @@ static NSString *OSMAncestorRootForPath(NSString *path) {
 static int64_t OSMAcquireViaHotd0g(NSString *path, NSInteger *actualRoute, NSError **error) {
     OSMSetRoute(actualRoute, OSMAccessRouteHotd0g);
     NSDate *backoffBefore = [GXHotd0gAccess retryBackoffDeadline];
+    // 0.3.8: exact Containers parent first tries the direct
+    // bookmark (Samae pattern: grant the parent, land on a
+    // direct bookmark) before our Photos traversal shape.
+    NSString *canonicalEarly = path.stringByStandardizingPath;
+    if ([canonicalEarly hasPrefix:@"/var/"]) {
+        canonicalEarly = [@"/private" stringByAppendingString:canonicalEarly];
+    }
+    // Cold start (no strategy probed yet): skip direct.
+    // It pins strategy 0 and its transient early-return
+    // would truncate the full strategy probe; acquirePath
+    // below scans every strategy (Gemini R1 P1-3).
+    if ([canonicalEarly isEqualToString:@"/private/var/mobile/Containers"] &&
+        [GXHotd0gAccess hasProbedStrategy]) {
+        int64_t direct = [GXHotd0gAccess acquireDirectBookmarkPath:path
+                                   armBackoffOnTransientFailure:YES];
+        if (direct >= 0) return direct;
+        // Transient direct failure on a known strategy:
+        // daemon not answering; a full strategy scan right
+        // behind it only double-/triple-hits it, and the
+        // backoff it armed stands (never cleared here —
+        // clearing re-armed the hammer). Hard refusal
+        // falls through to Photos.
+        if (direct == GXHotd0gErrorConnect ||
+            direct == GXHotd0gErrorTimeout ||
+            direct == GXHotd0gErrorBackoff) {
+            // Deadline mapping applies on this early exit
+            // too (Gemini R1 P2-7).
+            if (OSMSystemAccessDeadlineExceeded()) {
+                if (error) *error = OSMAccessError(-2, @"Acquisition deadline exceeded.");
+                return -2;
+            }
+            if (error) *error = OSMAccessError((NSInteger)direct,
+                                               [GXHotd0gAccess descriptionForError:direct]);
+            return direct;
+        }
+    }
     int64_t handle = [GXHotd0gAccess acquirePath:path];
     if (handle >= 0) return handle;
     if (OSMSystemAccessDeadlineExceeded()) {
         if (error) *error = OSMAccessError(-2, @"Acquisition deadline exceeded.");
         return -2;
     }
-    // Speculative Containers-parent attempt (0.3.7 audit A1):
-    // the cleaner tries the parent first and falls back to the
-    // per-root acquires on hard refusal. A backoff armed by
-    // that speculative attempt must not kill the fallback (or
-    // the whole app for 60s); clear only what it armed itself.
-    NSString *canonicalPath = path.stringByStandardizingPath;
-    if ([canonicalPath hasPrefix:@"/var/"]) {
-        canonicalPath = [@"/private" stringByAppendingString:canonicalPath];
-    }
-    // Transient failures (daemon not answering) keep the
-    // backoff: the caller stops the round instead of falling
-    // back, and clearing it would let the next probe hammer
-    // a dead daemon (audit R2). Only a hard refusal clears.
-    if ([canonicalPath isEqualToString:@"/private/var/mobile/Containers"] &&
-        handle != GXHotd0gErrorConnect &&
-        handle != GXHotd0gErrorTimeout) {
-        [GXHotd0gAccess clearRetryBackoffArmedSince:backoffBefore];
-    }
+    // Containers parent is speculative, but a transient
+    // failure (-2/-6) arms the backoff and it STANDS
+    // (Gemini R1 P1-3): clearing it let the cleaner's
+    // per-root fallback re-hit a not-answering daemon.
+    // Hard refusal arms nothing, so the fallback still
+    // proceeds; cache-served roots never reach here.
     NSString *ancestor = OSMAncestorRootForPath(path);
     // Clear only a backoff the leaf attempt itself armed: the
     // ancestor attempt is the whole point of the fallback, don't let
@@ -121,7 +145,20 @@ static int64_t OSMAcquireViaHotd0g(NSString *path, NSInteger *actualRoute, NSErr
     // that rejected the leaf keeps blocking the ancestor too —
     // clearing it unconditionally defeated the 60s backoff for every
     // ancestor-covered path.
-    if (ancestor && [GXHotd0gAccess clearRetryBackoffArmedSince:backoffBefore]) {
+    // Transient leaf failure (-2/-6/-10): daemon not
+    // answering; clearing its backoff to immediately ask
+    // again for the ancestor double-hits it (0.3.8 audit).
+    if (ancestor &&
+        handle != GXHotd0gErrorConnect &&
+        handle != GXHotd0gErrorTimeout &&
+        handle != GXHotd0gErrorBackoff) {
+        // Clear a backoff the leaf itself armed, but never
+        // gate the ancestor attempt on the clear result:
+        // the gate blocked exactly the cases the fallback
+        // exists for and let through cases it meant to
+        // stop (Gemini R1 P0-2). A pre-existing backoff
+        // still short-circuits inside acquirePath.
+        [GXHotd0gAccess clearRetryBackoffArmedSince:backoffBefore];
         int64_t ancestorHandle = [GXHotd0gAccess acquirePath:ancestor];
         if (ancestorHandle >= 0) return ancestorHandle;
     }

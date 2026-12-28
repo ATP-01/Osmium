@@ -535,9 +535,51 @@ final class FileLocationsModel {
     /// once per probe round without an acquisition. Narrower known
     /// subtargets (MobileGestalt cache container, app containers via
     /// Data/Application) remain reachable through their own features.
-    static let structurallyUnavailableIDs: Set<String> = []
+    nonisolated static let structurallyUnavailableIDs: Set<String> = []
+
+    /// Locations probed only when the user opens them, never in
+    /// the automatic home/files round (0.3.8): installed apps
+    /// (CSStore scan) and configuration profiles (SystemGroup
+    /// leaf whose refusal armed the global backoff and poisoned
+    /// every container acquire on device).
+    nonisolated static let onDemandProbeIDs: Set<String> = [
+        "installed-apps", "configuration-profiles-container"
+    ]
+
+    /// Cache replay must not overwrite a manually-obtained
+    /// on-demand verdict with the round's .notProbed
+    /// placeholder (Gemini R2 P3-1). Pure over its inputs
+    /// and the immutable ID set, so nonisolated: callers
+    /// and tests need no MainActor hop (Swift 6).
+    /// Note: nothing yet writes a manual on-demand verdict
+    /// back into `probes` when the user opens e.g.
+    /// configuration profiles (the browser owns that
+    /// acquire and has no callback into this model), so
+    /// the row badge stays .notProbed after a manual open
+    /// until a write-back seam is added.
+    nonisolated static func mergeCachedProbes(
+        _ cached: [String: FileLocationProbe],
+        preserving current: [String: FileLocationProbe]
+    ) -> [String: FileLocationProbe] {
+        var merged = cached
+        for id in onDemandProbeIDs {
+            if let verdict = current[id], verdict != .notProbed {
+                merged[id] = verdict
+            }
+        }
+        return merged
+    }
 
     func probeAll(force: Bool = false) async {
+        // Gemini R2 P3-1: force resets on-demand verdicts
+        // synchronously at entry, not whenever the queued
+        // round eventually runs — a stale manual verdict
+        // must not pose as current behind a joined round.
+        if force {
+            for id in Self.onDemandProbeIDs {
+                probes[id] = .notProbed
+            }
+        }
         // Same-model re-entry (double-tap before the button
         // disables) must not queue a second full round; the
         // in-flight round already updates this model.
@@ -548,7 +590,7 @@ final class FileLocationsModel {
                 // the recheck is queued behind the running round.
                 for location in locations
                 where !Self.structurallyUnavailableIDs.contains(location.id)
-                    && location.id != "installed-apps" {
+                    && !Self.onDemandProbeIDs.contains(location.id) {
                     probes[location.id] = .probing
                 }
             }
@@ -561,7 +603,7 @@ final class FileLocationsModel {
         // the joined round's cached verdict when one exists.
         while true {
             if !force, let cached = probeCache.locationProbes() {
-                probes = cached
+                probes = Self.mergeCachedProbes(cached, preserving: probes)
                 return
             }
             let generation = probeCache.currentGeneration
@@ -572,11 +614,11 @@ final class FileLocationsModel {
             // verdicts as current (stage 13).
             for location in locations
             where !Self.structurallyUnavailableIDs.contains(location.id)
-                && location.id != "installed-apps" {
+                && !Self.onDemandProbeIDs.contains(location.id) {
                 probes[location.id] = .probing
             }
             let claim = probeCache.claimLocationsTask {
-                await self.performProbeAll(generation: generation)
+                await self.performProbeAll(generation: generation, force: force)
             }
             if claim.claimed {
                 isProbing = true
@@ -605,7 +647,8 @@ final class FileLocationsModel {
             pendingProbeRecheck = false
             if !force {
                 if let cached = probeCache.locationProbes() {
-                    probes = cached
+                    probes = Self.mergeCachedProbes(
+                        cached, preserving: probes)
                     return
                 }
                 // Joined round left no cached verdict (transient or
@@ -615,11 +658,11 @@ final class FileLocationsModel {
         }
     }
 
-    private func performProbeAll(generation: Int) async {
+    private func performProbeAll(generation: Int, force: Bool) async {
         // No stale verdict presented as current during re-probe.
         for location in locations
         where !Self.structurallyUnavailableIDs.contains(location.id)
-            && location.id != "installed-apps" {
+            && !Self.onDemandProbeIDs.contains(location.id) {
             probes[location.id] = .probing
         }
         // Med2, same discipline as the banner/app-root rounds:
@@ -668,10 +711,20 @@ final class FileLocationsModel {
                 )
                 continue
             }
-            // CSStore scan runs on open only; probing it every
-            // round would hammer the daemon for a list nobody
-            // asked to see yet.
-            if location.id == "installed-apps" { continue }
+            // On-demand locations (installed apps CSStore scan,
+            // configuration profiles leaf) probe on open only;
+            // probing them every round hammers the daemon for
+            // a list nobody asked to see yet, and a profiles
+            // refusal must not poison the round (0.3.8).
+            if Self.onDemandProbeIDs.contains(location.id) {
+                // Preserve a manually-obtained on-demand
+                // verdict; only a first round or an explicit
+                // force resets it (Gemini R1 P3-8).
+                if force || probes[location.id] == nil {
+                    probes[location.id] = .notProbed
+                }
+                continue
+            }
             if let transientStopMessage,
                Self.isDaemonBacked(location.access),
                !Self.sharesAncestorGrant(
@@ -989,14 +1042,26 @@ enum PrivilegedDirectoryAccess {
                 switch accessError {
                 case .timedOut, .backendUnavailable, .expired, .closed:
                     throw error
-                case .acquisitionFailed(_, let code, _)
-                    where code == -2:
-                    // Wallet leaf: daemon-not-answering (-2) is
-                    // transient load (device 2026-12-27, worked
-                    // before); one backed-off retry on a user tap
-                    // only (probes never retry), past the 5s
-                    // negative cache so it reaches the daemon.
-                    guard allowTransientRetry,
+                case .acquisitionFailed(_, let code, let reason)
+                    where code == -2 || code == -6
+                        || code == -10 || code == -44:
+                    // Transient daemon-load codes (incl. -2
+                    // not-answering, Gemini R1 P2-6): no leaf
+                    // retry (double daemon ask under load,
+                    // probes too). Sole exception: Wallet
+                    // leaf -2 on a user tap gets one backed-off
+                    // retry past the 5s negative cache
+                    // (device 2026-12-27, worked before).
+                    // Gemini R2 P2-1: only a non-backoff -2
+                    // may retry — a genuine not-answering -2
+                    // armed the 60s backoff, so sleeping 6s
+                    // only converts it to -10. Deadline -2
+                    // (bridge marker in reason, same marker
+                    // the negative cache keys off) armed
+                    // nothing and keeps the retry.
+                    guard code == -2, allowTransientRetry,
+                          reason.localizedCaseInsensitiveContains(
+                              "deadline"),
                           case .passes = target else { throw error }
                     try await Task.sleep(for: .seconds(6))
                     return try await access.acquire(
@@ -1007,11 +1072,6 @@ enum PrivilegedDirectoryAccess {
                         timeout: .seconds(12),
                         lifetime: .seconds(15 * 60)
                     )
-                case .acquisitionFailed(_, let code, _)
-                    where code == -6 || code == -44:
-                    // Transient daemon-load codes: no leaf retry
-                    // (double daemon ask under load, probes too).
-                    throw error
                 case .posix(let code)
                     where code == EMFILE || code == ENFILE:
                     // Descriptor exhaustion: a leaf retry needs
@@ -1918,7 +1978,7 @@ final class PrivilegedAccessModel {
 
     /// Daemon-load failures that say nothing about the grant itself:
     /// timeouts and bridge codes -2 (VoiceShortcuts did not answer),
-    /// -6 (daemon refused) and -44 (MG race lost). Descriptor
+    /// -6 (daemon timeout), -10 (backoff) and -44 (MG race lost). Descriptor
     /// exhaustion (EMFILE/ENFILE) is the local form of the same
     /// no-verdict shape: the grant was never really tested, and
     /// acquiring the remaining areas only fails the same way, so
@@ -1935,7 +1995,7 @@ final class PrivilegedAccessModel {
         case SystemAccessError.timedOut:
             return true
         case SystemAccessError.acquisitionFailed(_, let code, _):
-            return [-2, -6, -44].contains(code)
+            return [-2, -6, -10, -44].contains(code)
         default:
             return false
         }
@@ -1946,7 +2006,7 @@ final class PrivilegedAccessModel {
         case SystemAccessError.timedOut:
             return true
         case SystemAccessError.acquisitionFailed(_, let code, _):
-            return [-2, -6, -44].contains(code)
+            return [-2, -6, -10, -44].contains(code)
         case SystemAccessError.posix(let code):
             return code == EMFILE || code == ENFILE
         default:

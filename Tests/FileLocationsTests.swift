@@ -1076,12 +1076,17 @@ final class FileLocationsTests: XCTestCase {
         // the refused SystemGroup/Bundle roots never are, and the
         // installed-apps CSStore scan runs on open only.
         XCTAssertNotNil(model.probes["mobilegestalt-container"])
-        XCTAssertNotNil(model.probes["configuration-profiles-container"])
-        XCTAssertNil(model.probes["installed-apps"])
+        // 0.3.8: profiles probe on open only, never automatic.
+        XCTAssertEqual(model.probes["configuration-profiles-container"],
+                       .notProbed)
+        XCTAssertTrue(FileLocationsModel.onDemandProbeIDs
+            .contains("configuration-profiles-container"))
+        XCTAssertEqual(model.probes["installed-apps"], .notProbed)
         let acquisitions = await spy.acquisitions
         XCTAssertFalse(acquisitions.contains {
             $0.contains("Shared/SystemGroup\"") || $0.contains("Bundle/Application\"")
-        }, "structural roots must not be probed: \(acquisitions)")
+                || $0.contains("configurationprofiles")
+        }, "structural roots/profiles must not be probed: \(acquisitions)")
         let firstCount = await spy.acquisitionCount()
         await model.probeAll()
         let cachedCount = await spy.acquisitionCount()
@@ -1089,6 +1094,29 @@ final class FileLocationsTests: XCTestCase {
         await model.probeAll(force: true)
         let forcedCount = await spy.acquisitionCount()
         XCTAssertGreaterThan(forcedCount, firstCount)
+    }
+
+    /// Gemini R2 P3-1: cache replay preserves a manual
+    /// on-demand verdict over the cached .notProbed.
+    func testMergeCachedProbesPreservesOnDemandVerdict() {
+        let cached: [String: FileLocationProbe] = [
+            "configuration-profiles-container": .notProbed,
+            "installed-apps": .notProbed,
+            "springboard": .unavailable(message: "cached")
+        ]
+        let current: [String: FileLocationProbe] = [
+            "configuration-profiles-container":
+                .unavailable(message: "manual"),
+            "springboard": .partial(message: "stale")
+        ]
+        let merged = FileLocationsModel.mergeCachedProbes(
+            cached, preserving: current)
+        XCTAssertEqual(
+            merged["configuration-profiles-container"],
+            .unavailable(message: "manual"))
+        XCTAssertEqual(merged["installed-apps"], .notProbed)
+        XCTAssertEqual(
+            merged["springboard"], .unavailable(message: "cached"))
     }
 
     /// Stage 4: banner/locations rounds on one cache serialize
@@ -1153,8 +1181,7 @@ final class FileLocationsTests: XCTestCase {
             "no acquisition after transient failure: \(acquisitions)")
         for id in ["mobile-library", "springboard", "preferences",
                    "app-data-containers", "app-group-containers",
-                   "mobilegestalt-container",
-                   "configuration-profiles-container", "passes-cards"] {
+                   "mobilegestalt-container", "passes-cards"] {
             guard case .unverified = model.probes[id] ?? .notProbed
             else {
                 return XCTFail(
@@ -1203,8 +1230,7 @@ final class FileLocationsTests: XCTestCase {
             "no acquisition after list EMFILE: \(acquisitions)")
         for id in ["mobile-library", "springboard", "preferences",
                    "app-data-containers", "app-group-containers",
-                   "mobilegestalt-container",
-                   "configuration-profiles-container", "passes-cards"] {
+                   "mobilegestalt-container", "passes-cards"] {
             guard case .unverified = model.probes[id] ?? .notProbed
             else {
                 return XCTFail(
@@ -1250,7 +1276,7 @@ final class FileLocationsTests: XCTestCase {
 
     func testIsTransientCodes() {
         XCTAssertTrue(PrivilegedAccessModel.isTransient(SystemAccessError.timedOut))
-        for code in [-2, -6, -44] {
+        for code in [-2, -6, -10, -44] {
             XCTAssertTrue(PrivilegedAccessModel.isTransient(
                 SystemAccessError.acquisitionFailed(route: .hotd0g, code: code, reason: "x")))
         }

@@ -806,17 +806,26 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
     private let access: any SystemAccess
     private let routes: SystemAccessRouteStore
     private let roots: AppContainerRoots
+    /// Non-retaining ancestor-coverage peek: would acquiring
+    /// this path be cache-served with no daemon ask? Injected
+    /// so tests can model warm/cold cache deterministically
+    /// instead of depending on the shared cache's contents.
+    private let grantCoverage: @Sendable (String, AccessRoute) -> Bool
     private var heldLeases: [ObjectIdentifier: [any AccessLease]] = [:]
 
     @MainActor init(
         access: any SystemAccess = AuthorizedSystemAccess(),
         routes: SystemAccessRouteStore = .shared,
         roots: AppContainerRoots? = nil,
-        deviceID: String = SystemDeviceIdentity.current
+        deviceID: String = SystemDeviceIdentity.current,
+        grantCoverage: @escaping @Sendable (String, AccessRoute) -> Bool = {
+            AncestorGrantCache.shared.hasGrantCovering(path: $0, route: $1)
+        }
     ) {
         self.access = access
         self.routes = routes
         self.roots = roots ?? AppContainerRoots(deviceID: deviceID)
+        self.grantCoverage = grantCoverage
     }
 
     func acquireAppRoots() async throws -> AppAuthorizedRootGrant {
@@ -879,9 +888,8 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
         // subtree token covers Data/Application and
         // Shared/AppGroup children, and the root acquires below
         // are then served from the ancestor cache with no extra
-        // daemon asks. A hard refusal of the parent falls back
-        // to the per-root acquires exactly as before; a
-        // transient failure stops the round (Med2).
+        // daemon asks. Any parent failure falls back to the
+        // per-root acquires (0.3.8).
         let containersParent = "/private/var/mobile/Containers"
         if roots.applicationDataRoot.hasPrefix(containersParent + "/"),
            roots.appGroupRoot.hasPrefix(containersParent + "/") {
@@ -893,14 +901,25 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
                 for lease in leases.reversed() { await lease.close() }
                 throw CancellationError()
             } catch {
+                // 0.3.8: the parent grant is speculative. A
+                // hard refusal must not stop the round:
+                // per-root acquires below are the designed
+                // fallback. A transient failure is different
+                // (Gemini R2 P3-2): swallowing it made cold
+                // roots re-ask a not-answering daemon (double
+                // timeout) and drift the headline code from
+                // the parent's -2/-6 to backoff -10. Record
+                // it as the transient stop; cache-covered
+                // roots below still proceed with no daemon
+                // ask, preserving the per-root fallback.
                 if PrivilegedAccessModel.isTransient(error) {
                     transientStopReason = error.localizedDescription
                 }
-                // Hard refusal: per-root fallback below.
             }
         }
         for root in namedRoots {
-            if let transientStopReason {
+            if let transientStopReason,
+               !grantCoverage(root.path, route) {
                 rootStates.append(AppRootAccessState(
                     name: root.kind.displayName, path: root.path, granted: false,
                     reason: transientStopReason
@@ -958,10 +977,15 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
         var crashLogUnavailableReason: String?
         var crashLogLease: (any AccessLease)?
         var crashLogLeafLease: (any AccessLease)?
-        if let transientStopReason {
+        if let transientStopReason,
+           !grantCoverage(AppCrashLogLocation.directoryPath, route),
+           !grantCoverage(AppCrashLogLocation.libraryRootPath, route) {
             // Med2: no CrashReporter acquisition this round
             // either; report it unavailable with the same
             // transient reason instead of asking again.
+            // Cache-covered crash logs still proceed, same
+            // as the two container roots above: serving
+            // them asks the daemon nothing.
             crashLogUnavailableReason = transientStopReason
         } else {
             do {
@@ -1062,7 +1086,7 @@ actor SystemAppRootAccessProvider: AppRootAccessProvider {
         }
         if case .acquisitionFailed(_, let code, _) =
             error as? SystemAccessError {
-            return code == -2
+            return code == -2 || code == -6 || code == -10
         }
         if case .posix(let code) = error as? SystemAccessError {
             return code == EMFILE || code == ENFILE
